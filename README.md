@@ -85,7 +85,7 @@ Traditional Spec-Driven Development (SDD) assumes you can write a perfect specif
 - `skills/` — Open Agent Skills (`SKILL.md` with YAML frontmatter, written in capability terms for any harness, including `adopt-rule0`, `looking-for-trouble`, `rule0-diff-audit`, `session-shutdown-check`, `close-the-worktree`, `pr-integration-train`, `work-queue`, `spec-distill-and-audit`, and `presentation-prep`).
 - `enforcement/` — Portable Git hooks (`pre-commit`, `pre-push`) and reusable GitHub Actions CI (`rule0-ci.yml`).
 - `adapters/antigravity/` — Optional Antigravity plugin bundle, lifecycle hooks (`PreInvocation`/`PreToolUse`/`Stop`), and `/swarm` Mode A orchestration.
-- `examples/` — Reference `.agents/rule0.json` and repo-check plugins for single-package (`examples/single-package/`) and monorepo (`examples/monorepo/`) profiles, plus pure-stdlib custom tracker templates (`examples/trackers/linear_tracker.py`, `examples/trackers/beads_tracker.py`).
+- `examples/` — Starter `.agents/rule0.json` manifests for Level 1 (`examples/minimal/`), single-package (`examples/single-package/`), and monorepo (`examples/monorepo/`) profiles, pure-stdlib custom tracker templates (`examples/trackers/linear_tracker.py`, `examples/trackers/beads_tracker.py`), and opt-in Level-3 `AGENTS.md` rules (`examples/agents-md/level3-sdlc.md`).
 - `tests/` — Dual-profile unit test suite covering Profile A (`src/`+`scripts/`) and Profile B (`backend/`+`frontend/`+worktrees).
 
 ## Quick Verification

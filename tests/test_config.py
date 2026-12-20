@@ -18,6 +18,15 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(self_cfg.repo_name, "rule0")
         self.assertIn("rule0", self_cfg.rule0.scan_dirs)
 
+        minimal_cfg = load_config(
+            REPO_ROOT,
+            config_path=REPO_ROOT / "examples" / "minimal" / "rule0.json",
+        )
+        self.assertEqual(minimal_cfg.repo_name, "my-service")
+        self.assertFalse(minimal_cfg.rule0.enforce_dependabot_gate)
+        self.assertEqual(minimal_cfg.queue.area_labels, {})
+        self.assertFalse(minimal_cfg.spec.enforce_module_coverage)
+
         single_cfg = load_config(
             REPO_ROOT,
             config_path=REPO_ROOT / "examples" / "single-package" / "rule0.json",

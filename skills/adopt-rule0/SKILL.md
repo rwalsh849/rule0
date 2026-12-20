@@ -30,7 +30,7 @@ Inspect the repository layout, build/test configuration, CI workflows, deploymen
    - Virtual environments (`venv_candidates`) and minimum Python version (`min_python_version`) — or `spec.source_extensions` / `rule0.extra_check_commands` for non-Python stacks
    - *(Level 3 only)* Natural subsystem boundaries (`queue.area_labels`), cross-cutting `queue.seam_files`, and `queue.tracker_backend` (`github`, `local`, or `custom`)
    - Deployment artifacts (Dockerfiles, release bundles, packaged wheels/archives) that require the **Dev-Governance Air-Gap** (excluding `.rule0/`, `.agents/`, `docs/agents/`)
-2. Draft a **minimal** `.agents/rule0.json` containing only the sections for the chosen level (referencing `.rule0/examples/single-package/rule0.json` or `.rule0/examples/monorepo/rule0.json`) and validate it fail-closed:
+2. Draft a **minimal** `.agents/rule0.json` containing only the sections for the chosen level (starting from `.rule0/examples/minimal/rule0.json` for Level 1, or `.rule0/examples/single-package/rule0.json` / `.rule0/examples/monorepo/rule0.json` for Level 3) and validate it fail-closed:
    ```bash
    python3 -c "import sys; from pathlib import Path; sys.path.insert(0, '.rule0'); from rule0.config import load_config; print(load_config(Path('.'), require_config=True).repo_name)"
    ```
@@ -74,4 +74,4 @@ python3 .rule0/rule0/guard.py --repo-root . --list-data-swallowers <scan_dirs>
 
 1. Install portable Git hooks (`sh .rule0/enforcement/git-hooks/install_hooks.sh`) and wire `.rule0/enforcement/github-actions/rule0-ci.yml` (ensuring `submodules: recursive` on `actions/checkout`).
 2. Add `.rule0/`, `.agents/`, and `docs/agents/` to `.dockerignore` (set `check_dockerignore_airgap: true` when a `Dockerfile` exists) and any deploy archive exclusion list (verify via `--check-bundle <archive_or_dir>`).
-3. Add a compact root `AGENTS.md` (`< 24,000` bytes) linking `.rule0/standards/*`, `.agents/rule0.json` (and `docs/agents/DOMAIN_PROBES.md` when created at Level 2+), then run `rule0/guard.py --repo-root . --check --no-cache` to verify exit code `0`.
+3. Add a compact root `AGENTS.md` (`< 24,000` bytes) linking `.rule0/standards/*`, `.agents/rule0.json` (and `docs/agents/DOMAIN_PROBES.md` when created at Level 2+; at Level 3, optionally append `.rule0/examples/agents-md/level3-sdlc.md`), then run `rule0/guard.py --repo-root . --check --no-cache` to verify exit code `0`.

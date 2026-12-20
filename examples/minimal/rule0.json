@@ -1,0 +1,9 @@
+{
+  "schema_version": "1.0",
+  "repo_name": "my-service",
+  "rule0": {
+    "scan_dirs": ["src", "scripts"],
+    "strict_src_dirs": ["src"],
+    "enforce_dependabot_gate": false
+  }
+}
