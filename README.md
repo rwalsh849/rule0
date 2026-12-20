@@ -15,7 +15,7 @@ Works out of the box with **Antigravity, Claude Code, OpenAI Codex, Devin, Curso
 Paste this prompt into your AI coding agent inside any new or existing ("brownfield") repository:
 
 ```markdown
-Attach https://github.com/rwalsh849/rule0.git as a Git submodule at `.rule0` pinned to `v0.10.0`,
+Attach https://github.com/rwalsh849/rule0.git as a Git submodule at `.rule0` pinned to `v0.11.0`,
 then follow `.rule0/skills/adopt-rule0/SKILL.md` end-to-end:
 1. Discover this repo's architecture and generate `.agents/rule0.json` (plus `.agents/skills.json`
    and, if using Antigravity, `.agents/plugins.json`).
@@ -34,7 +34,7 @@ before committing or merging to `main`.
 
 ```bash
 git submodule add https://github.com/rwalsh849/rule0.git .rule0
-git -C .rule0 checkout v0.10.0
+git -C .rule0 checkout v0.11.0
 python3 .rule0/rule0/guard.py --repo-root . --baseline-report --json
 sh .rule0/enforcement/git-hooks/install_hooks.sh
 ```
