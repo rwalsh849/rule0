@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import json
+import math
 from pathlib import Path
 import shlex
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
@@ -795,15 +796,24 @@ def _parse_worktree_section(raw: Mapping[str, Any]) -> WorktreeConfig:
     )
 
 
+def _reject_bad_json_constant(const_str: str) -> Any:
+    raise ConfigError(f"Non-finite JSON constant forbidden in Rule 0 config: {const_str!r}")
+
+
 def _parse_ledger_section(raw: Mapping[str, Any]) -> LedgerConfig:
     _reject_unknown_keys(raw, _KNOWN_LEDGER_KEYS, "ledger")
     defaults = LedgerConfig()
     jump_pp = defaults.jump_warning_pp
     if "jump_warning_pp" in raw:
         raw_jump = raw["jump_warning_pp"]
-        if isinstance(raw_jump, bool) or not isinstance(raw_jump, (int, float)) or float(raw_jump) < 1.0:
+        if (
+            isinstance(raw_jump, bool)
+            or not isinstance(raw_jump, (int, float))
+            or not math.isfinite(float(raw_jump))
+            or float(raw_jump) < 1.0
+        ):
             raise ConfigError(
-                f"Config field 'ledger.jump_warning_pp' must be a number >= 1, got {raw_jump!r}"
+                f"Config field 'ledger.jump_warning_pp' must be a finite number >= 1, got {raw_jump!r}"
             )
         jump_pp = float(raw_jump)
     return LedgerConfig(
@@ -899,7 +909,7 @@ def load_config(
 
     try:
         raw_text = resolved_path.read_text(encoding="utf-8")
-        raw_doc = json.loads(raw_text)
+        raw_doc = json.loads(raw_text, parse_constant=_reject_bad_json_constant)
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ConfigError(f"Failed to parse Rule 0 config {resolved_path}: {exc}") from exc
 

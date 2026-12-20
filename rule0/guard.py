@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import glob
 import hashlib
 import importlib.util
 import inspect
@@ -950,11 +951,13 @@ def build_adoption_advice(
                     }
                 )
         if jump_msgs:
+            suffix = f" (+{len(jump_msgs) - 1} more)" if len(jump_msgs) > 1 else ""
             recommendations.append(
                 {
                     "id": "ledger_metric_jump",
                     "level": 2,
-                    "reason": jump_msgs[0],
+                    "reason": f"{jump_msgs[0]}{suffix}",
+                    "advisories": jump_msgs,
                     "suggestion": "Run `rule0-split-audit` against train/eval manifests and lock `train_groups` on promoted checkpoints.",
                 }
             )
@@ -982,8 +985,12 @@ def _discover_ledger_files(root: Path, cfg: ProjectConfig) -> List[Path]:
             found.append(resolved)
 
     for pattern in cfg.spec.ledger_paths:
-        for match in sorted(root_res.glob(pattern)):
-            _add_if_inside(match)
+        if Path(pattern).is_absolute():
+            for match_str in sorted(glob.glob(pattern, recursive=True)):
+                _add_if_inside(Path(match_str))
+        else:
+            for match in sorted(root_res.glob(pattern)):
+                _add_if_inside(match)
     if cfg.ledger.default_ledger_relpath:
         _add_if_inside(root_res / cfg.ledger.default_ledger_relpath)
     return found

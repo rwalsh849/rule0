@@ -347,6 +347,38 @@ class TestRule0SelfChecks(unittest.TestCase):
             )
             self.assertEqual(self.self_checks.audit_repo(root, None), [])
 
+    def test_cli_script_sys_path_bootstrap_and_real_clis_run_direct(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write_minimal_repo(root)
+            (root / "rule0" / "guard.py").write_text(
+                "from rule0.config import load_config\n\ndef main():\n    return 0\n",
+                encoding="utf-8",
+            )
+            (root / "pyproject.toml").write_text(
+                '[project]\nname = "rule0"\nversion = "0.11.0"\n\n[project.scripts]\nrule0-guard = "rule0.guard:main"\n',
+                encoding="utf-8",
+            )
+            viols = self.self_checks.audit_repo(root, None)
+            self.assertTrue(any("[SelfCheckCLIBootstrap]" in v and "guard.py" in v for v in viols))
+
+        # Every real rule0 CLI with `def main(` must run directly as `python3 rule0/<mod>.py --help`
+        import os
+        import sys
+
+        clean_env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        for cli_name in ("guard.py", "spec.py", "ledger.py", "split_audit.py", "queue.py", "train.py", "worktree.py"):
+            cli_path = REPO_ROOT / "rule0" / cli_name
+            proc = subprocess.run(
+                [sys.executable, str(cli_path), "--help"],
+                cwd=str(REPO_ROOT / "tests"),
+                env=clean_env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, f"{cli_name} --help failed: {proc.stderr}")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -299,6 +299,37 @@ class TestLedgerCore(unittest.TestCase):
             self.assertIn("jump-suspect", jumps[0])
             self.assertIn("[LedgerMetricJumpAdvisory]", jumps[0])
 
+            # Bare string train_groups rejected in lock_checkpoint
+            with self.assertRaises(ValueError):
+                lock_checkpoint(
+                    "bad_tg",
+                    run_id="base-clean",
+                    component="detector",
+                    artifact_relpaths=["models/det.bin"],
+                    train_groups="site_a",  # type: ignore[arg-type]
+                    bench_dir=bench,
+                    repo_root=root,
+                    vault_root=vault,
+                )
+
+            # Tampered locked_checkpoints.json content_sha256 fails closed
+            import json as _json
+
+            lock_file = bench / "locked_checkpoints.json"
+            ldoc = _json.loads(lock_file.read_text(encoding="utf-8"))
+            ldoc["locks"][0]["train_groups"] = ["site_other"]
+            lock_file.write_text(_json.dumps(ldoc), encoding="utf-8")
+            tamp_res = verify_eval_against_locked_checkpoint("base_v1", ["site_a"], bench_dir=bench)
+            self.assertFalse(tamp_res["ok"])
+            self.assertIn("eval_group_count", tamp_res)
+            self.assertTrue(any("content_sha256" in i for i in tamp_res["issues"]))
+
+            # Unknown lock_id includes counts consistently
+            unk_res = verify_eval_against_locked_checkpoint("nope", ["site_a"], bench_dir=bench)
+            self.assertFalse(unk_res["ok"])
+            self.assertIn("eval_group_count", unk_res)
+            self.assertIn("train_group_count", unk_res)
+
 
 if __name__ == "__main__":
     unittest.main()

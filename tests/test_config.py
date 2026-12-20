@@ -364,6 +364,15 @@ class TestConfig(unittest.TestCase):
             self.assertEqual(lcfg.split_audit_legacy_run_ids, ("old-run-1",))
             self.assertEqual(lcfg.jump_warning_pp, 15.0)
 
+            # Non-finite JSON constants (NaN / Infinity) fail closed
+            for raw_bad in (
+                '{"schema_version": "1.0", "ledger": {"jump_warning_pp": NaN}}',
+                '{"schema_version": "1.0", "ledger": {"jump_warning_pp": Infinity}}',
+            ):
+                cfg_path.write_text(raw_bad, encoding="utf-8")
+                with self.assertRaises(ConfigError, msg=f"Expected ConfigError for {raw_bad}"):
+                    load_config(root, require_config=True)
+
 
 if __name__ == "__main__":
     unittest.main()

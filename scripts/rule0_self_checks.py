@@ -23,6 +23,8 @@ Enforces non-negotiable release & documentation parity invariants:
   10. `docs/agents/DOMAIN_PROBES.md` exists and is non-empty.
   11. Every public `rule0/*.py` module defining top-level `def main(` has a corresponding
       `rule0.<mod>:main` console script in `pyproject.toml` `[project.scripts]`.
+  12. Every public `rule0/*.py` CLI module that imports `rule0.*` at module scope includes
+      the `if __package__ in (None, ""):` `sys.path` bootstrap so direct script execution works.
 """
 
 from __future__ import annotations
@@ -658,6 +660,34 @@ def _check_pyproject_cli_scripts(root: Path, violations: List[str]) -> None:
             )
 
 
+def _check_cli_script_sys_path_bootstrap(root: Path, violations: List[str]) -> None:
+    rule0_dir = root / "rule0"
+    if not rule0_dir.is_dir():
+        return
+    for py_file in sorted(rule0_dir.glob("*.py")):
+        if py_file.name == "__init__.py" or py_file.name.startswith("_"):
+            continue
+        try:
+            source = py_file.read_text(encoding="utf-8")
+            tree = ast.parse(source, filename=py_file.name)
+        except (OSError, UnicodeDecodeError, SyntaxError) as exc:
+            violations.append(f"[SelfCheckCLIBootstrap] Failed parsing rule0/{py_file.name}: {exc}")
+            continue
+        has_main = any(isinstance(node, ast.FunctionDef) and node.name == "main" for node in tree.body)
+        if not has_main:
+            continue
+        imports_rule0 = any(
+            (isinstance(node, ast.Import) and any(a.name.startswith("rule0") for a in node.names))
+            or (isinstance(node, ast.ImportFrom) and (node.module or "").startswith("rule0"))
+            for node in tree.body
+        )
+        if imports_rule0 and "if __package__ in (None," not in source:
+            violations.append(
+                f"[SelfCheckCLIBootstrap] CLI module `rule0/{py_file.name}` imports `rule0.*` at top level "
+                "without `if __package__ in (None, \"\"):` sys.path bootstrap for direct script execution"
+            )
+
+
 def audit_repo(repo_root: Path, config: Any) -> List[str]:
     """Run all `rule0` self-enforcement invariants."""
     _ = config
@@ -680,4 +710,5 @@ def audit_repo(repo_root: Path, config: Any) -> List[str]:
     _check_ci_workflow_hygiene_and_parity(root, violations)
     _check_domain_probes_present(root, violations)
     _check_pyproject_cli_scripts(root, violations)
+    _check_cli_script_sys_path_bootstrap(root, violations)
     return violations

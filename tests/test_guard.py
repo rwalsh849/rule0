@@ -1060,6 +1060,23 @@ class TestRule0GuardDualProfile(unittest.TestCase):
             rec_ids = [r["id"] for r in advice["recommendations"]]
             self.assertIn("ledger_metric_jump", rec_ids)
 
+            # Absolute path inside spec.ledger_paths must not raise NotImplementedError
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "rule0": {"scan_dirs": [], "check_runtime_airgap": False},
+                        "spec": {"ledger_paths": [str(ledger)]},
+                        "ledger": {"require_split_audit_for_promoted": True, "jump_warning_pp": 20.0},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            viols_abs = audit_repo_rule0_invariants(root, use_cache=False)
+            self.assertTrue(any("[LedgerSplitAuditMissing]" in v for v in viols_abs), viols_abs)
+            advice_abs = build_adoption_advice(root)
+            self.assertIn("ledger_metric_jump", [r["id"] for r in advice_abs["recommendations"]])
+
 
 if __name__ == "__main__":
     unittest.main()

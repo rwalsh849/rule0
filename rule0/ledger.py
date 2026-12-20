@@ -18,8 +18,14 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
+
+if __package__ in (None, ""):
+    _THIS_ROOT = str(Path(__file__).resolve().parent.parent)
+    if _THIS_ROOT not in sys.path:
+        sys.path.insert(0, _THIS_ROOT)
 
 from rule0.split_audit import verify_eval_groups_disjoint, verify_split_audit_block
 
@@ -534,18 +540,36 @@ def lock_checkpoint(
         "artifacts": artifact_specs,
         "code_files": code_specs,
     }
-    raw_sa = run_record.get("split_audit") if isinstance(run_record.get("split_audit"), dict) else {}
-    eff_train_groups = train_groups if train_groups is not None else raw_sa.get("train_groups")
-    if isinstance(eff_train_groups, (list, tuple)):
-        cleaned_groups = sorted({str(g).strip() for g in eff_train_groups if str(g).strip()})
-        if cleaned_groups:
-            entry["train_groups"] = cleaned_groups
+    raw_sa = run_record.get("split_audit")
+    sa_dict: Dict[str, Any] = {}
+    if raw_sa is not None:
+        sa_errors = verify_split_audit_block(raw_sa, require_verified=True, context=f"run {run_id!r} split_audit")
+        if sa_errors:
+            raise ValueError(f"Cannot lock checkpoint {lock_id!r} with invalid/unverified split_audit: {sa_errors[0]}")
+        sa_dict = raw_sa
+    eff_train_groups = train_groups if train_groups is not None else sa_dict.get("train_groups")
+    if eff_train_groups is not None:
+        if isinstance(eff_train_groups, (str, bytes)) or not isinstance(eff_train_groups, (list, tuple, set, frozenset)):
+            raise ValueError(
+                f"train_groups must be a sequence of non-empty strings, got {type(eff_train_groups).__name__}"
+            )
+        cleaned_list: List[str] = []
+        for grp in eff_train_groups:
+            if not isinstance(grp, str) or not grp.strip():
+                raise ValueError(f"train_groups elements must be non-empty strings, got {grp!r}")
+            cleaned_list.append(grp.strip())
+        if cleaned_list:
+            entry["train_groups"] = sorted(set(cleaned_list))
     eff_manifest_sha = (
         train_split_manifest_sha256
         if train_split_manifest_sha256 is not None
-        else raw_sa.get("train_split_manifest_sha256")
+        else sa_dict.get("train_split_manifest_sha256")
     )
-    if isinstance(eff_manifest_sha, str) and eff_manifest_sha.strip():
+    if eff_manifest_sha is not None:
+        if not isinstance(eff_manifest_sha, str) or not eff_manifest_sha.strip():
+            raise ValueError(
+                f"train_split_manifest_sha256 must be a non-empty string, got {eff_manifest_sha!r}"
+            )
         entry["train_split_manifest_sha256"] = eff_manifest_sha.strip()
     entry["content_sha256"] = compute_canonical_json_sha256(_lock_payload_for_hash(entry))
 
@@ -608,9 +632,10 @@ def verify_eval_against_locked_checkpoint(
     *,
     bench_dir: Path,
 ) -> Dict[str, Any]:
-    """Fail-closed check verifying `eval_groups ∩ locked_checkpoint.train_groups == ∅`."""
+    """Fail-closed check verifying checkpoint integrity hash and `eval_groups ∩ train_groups == ∅`."""
     locks = load_locked_checkpoints(bench_dir)
     entry = next((lk for lk in locks if str(lk.get("lock_id") or "") == lock_id), None)
+    eval_count = len(eval_groups) if isinstance(eval_groups, (list, tuple, set, frozenset)) else 0
     if entry is None:
         return {
             "ok": False,
@@ -618,10 +643,29 @@ def verify_eval_against_locked_checkpoint(
             "run_id": "",
             "artifact_sha256s": [],
             "overlap_groups": [],
+            "eval_group_count": eval_count,
+            "train_group_count": 0,
             "issues": [f"Unknown checkpoint lock_id {lock_id!r} in {bench_dir / LOCKED_CHECKPOINTS_FILENAME}"],
         }
-    res = verify_eval_groups_disjoint(eval_groups, entry.get("train_groups") or [])
+    expected_sha = compute_canonical_json_sha256(_lock_payload_for_hash(entry))
+    stored_sha = entry.get("content_sha256")
     artifact_shas = [str(spec.get("sha256") or "") for spec in (entry.get("artifacts") or ()) if isinstance(spec, dict)]
+    if not isinstance(stored_sha, str) or not stored_sha.strip() or stored_sha.strip() != expected_sha:
+        raw_tg = entry.get("train_groups")
+        train_count = len(raw_tg) if isinstance(raw_tg, (list, tuple, set, frozenset)) else 0
+        return {
+            "ok": False,
+            "lock_id": lock_id,
+            "run_id": str(entry.get("run_id") or ""),
+            "artifact_sha256s": artifact_shas,
+            "overlap_groups": [],
+            "eval_group_count": eval_count,
+            "train_group_count": train_count,
+            "issues": [
+                f"Checkpoint lock {lock_id!r}: content_sha256 missing or mismatch (manifest tampered)"
+            ],
+        }
+    res = verify_eval_groups_disjoint(eval_groups, entry.get("train_groups"))
     return {
         "lock_id": lock_id,
         "run_id": str(entry.get("run_id") or ""),
@@ -652,7 +696,10 @@ def audit_ledger_split_provenance(
             )
             continue
         for err in verify_split_audit_block(sa, require_verified=True, context=f"{ledger_path.name} Row {idx} ({rid})"):
-            issues.append(f"[LedgerSplitAuditInvalid] {err}")
+            if err.startswith("[SplitAuditInvalid]"):
+                issues.append(err.replace("[SplitAuditInvalid]", "[LedgerSplitAuditInvalid]", 1))
+            else:
+                issues.append(f"[LedgerSplitAuditInvalid] {err}")
     return issues
 
 

@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
@@ -24,6 +25,11 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, 
 VALID_HASH_ALGORITHMS: Tuple[str, ...] = ("sha256", "md5")
 _MAX_OVERLAP_SAMPLES = 20
 _READ_CHUNK_BYTES = 65536
+_STRICT_HEX_RE = re.compile(r"^[0-9a-f]+$")
+
+
+def _reject_bad_json_constant(const_str: str) -> Any:
+    raise ValueError(f"Non-finite JSON constant forbidden: {const_str!r}")
 
 
 def _atomic_write_text(path: Path, content: str) -> None:
@@ -82,9 +88,11 @@ def compute_content_hash(path: Path, algorithm: str = "sha256") -> str:
 
 def hamming_distance_hex(h1: str, h2: str) -> int:
     """Return Hamming distance between two equal-length non-empty hexadecimal digest strings."""
-    s1 = str(h1 or "").strip().lower()
-    s2 = str(h2 or "").strip().lower()
-    if not s1 or not s2 or len(s1) != len(s2):
+    if not isinstance(h1, str) or not isinstance(h2, str):
+        raise ValueError(f"Perceptual hashes must be hex strings, got {h1!r} and {h2!r}")
+    s1 = h1.strip().lower()
+    s2 = h2.strip().lower()
+    if not s1 or not s2 or len(s1) != len(s2) or not _STRICT_HEX_RE.match(s1) or not _STRICT_HEX_RE.match(s2):
         raise ValueError(f"Perceptual hashes must be equal-length non-empty hex strings, got {h1!r} and {h2!r}")
     return (int(s1, 16) ^ int(s2, 16)).bit_count()
 
@@ -183,11 +191,18 @@ def _collect_split_state(
             phash = str(raw_phash).strip().lower()
         elif perceptual_hash_fn is not None and resolved_path is not None:
             try:
-                phash = str(perceptual_hash_fn(resolved_path) or "").strip().lower()
+                raw_computed = perceptual_hash_fn(resolved_path)
             except (OSError, ValueError) as exc:
                 issues.append(f"{record_label}: perceptual_hash_fn failed ({exc})")
                 continue
+            phash = str(raw_computed or "").strip().lower()
+            if not phash:
+                issues.append(f"{record_label}: perceptual_hash_fn returned empty hash")
+                continue
         if phash:
+            if not _STRICT_HEX_RE.match(phash):
+                issues.append(f"{record_label}: invalid perceptual hex hash {phash!r}")
+                continue
             perceptual_entries.append((record_label, phash))
 
     return content_hashes, groups, manifest_pairs, perceptual_entries
@@ -208,7 +223,7 @@ def audit_splits(
     alg = str(hash_algorithm or "").strip().lower()
     if alg not in VALID_HASH_ALGORITHMS:
         raise ValueError(f"Unsupported hash algorithm {hash_algorithm!r}; expected one of {VALID_HASH_ALGORITHMS}")
-    if isinstance(perceptual_max_hamming, bool) or perceptual_max_hamming < 0:
+    if isinstance(perceptual_max_hamming, bool) or not isinstance(perceptual_max_hamming, int) or perceptual_max_hamming < 0:
         raise ValueError(f"perceptual_max_hamming must be a non-negative integer, got {perceptual_max_hamming!r}")
 
     issues: List[str] = []
@@ -314,15 +329,24 @@ def verify_split_audit_block(
             issues.append(f"[SplitAuditInvalid] {context}: '{list_field}' must be a list of non-empty strings")
 
     stored_sha = block.get("audit_sha256")
-    if stored_sha is not None:
-        if not isinstance(stored_sha, str) or not stored_sha.strip():
-            issues.append(f"[SplitAuditInvalid] {context}: 'audit_sha256' must be a non-empty string")
-        else:
+    if stored_sha is None:
+        if require_verified:
+            issues.append(f"[SplitAuditInvalid] {context}: missing required 'audit_sha256'")
+    elif not isinstance(stored_sha, str) or not stored_sha.strip():
+        issues.append(f"[SplitAuditInvalid] {context}: 'audit_sha256' must be a non-empty string")
+    else:
+        try:
             expected_sha = compute_split_audit_sha256(block)
+        except (TypeError, ValueError) as exc:
+            issues.append(f"[SplitAuditInvalid] {context}: failed computing audit_sha256 ({exc})")
+        else:
             if stored_sha.strip() != expected_sha:
                 issues.append(
                     f"[SplitAuditInvalid] {context}: audit_sha256 mismatch (stored={stored_sha!r}, expected={expected_sha!r})"
                 )
+
+    if "issues" in block and not isinstance(block["issues"], list):
+        issues.append(f"[SplitAuditInvalid] {context}: 'issues' must be a list")
 
     if require_verified:
         if zv is not True:
@@ -335,24 +359,53 @@ def verify_split_audit_block(
             issues.append(f"[SplitAuditInvalid] {context}: perceptual_overlaps must be 0")
         if isinstance(block.get("issues"), list) and block["issues"]:
             issues.append(f"[SplitAuditInvalid] {context}: split_audit carries unresolved issues: {block['issues'][:3]}")
-        if isinstance(block.get("train_groups"), list) and not block["train_groups"]:
+        tg = block.get("train_groups")
+        eg = block.get("eval_groups")
+        if isinstance(tg, list) and not tg:
             issues.append(f"[SplitAuditInvalid] {context}: train_groups must be non-empty")
-        if isinstance(block.get("eval_groups"), list) and not block["eval_groups"]:
+        if isinstance(eg, list) and not eg:
             issues.append(f"[SplitAuditInvalid] {context}: eval_groups must be non-empty")
+        if (
+            isinstance(tg, list)
+            and isinstance(eg, list)
+            and all(isinstance(x, str) and x.strip() for x in tg)
+            and all(isinstance(x, str) and x.strip() for x in eg)
+        ):
+            grp_overlap = sorted({x.strip() for x in tg} & {x.strip() for x in eg})
+            if grp_overlap:
+                issues.append(
+                    f"[SplitAuditInvalid] {context}: train_groups and eval_groups overlap: {grp_overlap[:10]}"
+                )
     return issues
 
 
+def _normalize_group_list(raw: Any, field_name: str, issues: List[str]) -> List[str]:
+    if isinstance(raw, (str, bytes)) or not isinstance(raw, (list, tuple, set, frozenset)):
+        issues.append(f"{field_name} must be a list/sequence of non-empty strings, got {type(raw).__name__}")
+        return []
+    cleaned: Set[str] = set()
+    for idx, item in enumerate(raw, start=1):
+        if not isinstance(item, str) or not item.strip():
+            issues.append(f"{field_name}[{idx}] must be a non-empty string, got {item!r}")
+            continue
+        cleaned.add(item.strip())
+    return sorted(cleaned)
+
+
 def verify_eval_groups_disjoint(
-    eval_groups: Sequence[str],
-    locked_train_groups: Sequence[str],
+    eval_groups: Any,
+    locked_train_groups: Any,
 ) -> Dict[str, Any]:
     """Fail-closed check that `eval_groups ∩ locked_train_groups == ∅` (both sets must be non-empty)."""
-    eval_set = sorted({str(g).strip() for g in eval_groups if str(g).strip()})
-    train_set = sorted({str(g).strip() for g in locked_train_groups if str(g).strip()})
     issues: List[str] = []
-    if not eval_set:
+    eval_set = _normalize_group_list(eval_groups, "eval_groups", issues)
+    train_set = _normalize_group_list(locked_train_groups, "locked train_groups", issues)
+    if not eval_set and not issues:
         issues.append("eval_groups is empty")
-    if not train_set:
+    elif isinstance(eval_groups, (list, tuple, set, frozenset)) and not eval_set:
+        if not any("eval_groups is empty" in i for i in issues):
+            issues.append("eval_groups is empty")
+    if not train_set and isinstance(locked_train_groups, (list, tuple, set, frozenset)):
         issues.append("locked train_groups is empty (cannot verify zero-shot disjointness)")
     overlaps = sorted(set(eval_set) & set(train_set))
     if overlaps:
@@ -387,12 +440,12 @@ def load_records_manifest(
             stripped = line.strip()
             if not stripped:
                 continue
-            item = json.loads(stripped)
+            item = json.loads(stripped, parse_constant=_reject_bad_json_constant)
             if not isinstance(item, dict):
                 raise ValueError(f"Expected JSON object at {path}:{lineno}, got {type(item).__name__}")
             raw_items.append(item)
     else:
-        parsed = json.loads(text)
+        parsed = json.loads(text, parse_constant=_reject_bad_json_constant)
         if isinstance(parsed, list):
             raw_items = parsed
         elif isinstance(parsed, dict) and isinstance(parsed.get("records"), list):
@@ -412,8 +465,11 @@ def load_records_manifest(
             ("content_hash", hash_field),
             ("perceptual_hash", perceptual_field),
         ):
-            if src_key in item and canonical_key not in rec:
-                rec[canonical_key] = item[src_key]
+            if src_key != canonical_key:
+                if src_key in item:
+                    rec[canonical_key] = item[src_key]
+                else:
+                    rec.pop(canonical_key, None)
         normalized.append(rec)
     return normalized
 
@@ -427,6 +483,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--path-field", default="path")
     parser.add_argument("--group-field", default="group")
     parser.add_argument("--label-field", default="label_path")
+    parser.add_argument("--hash-field", default="content_hash")
+    parser.add_argument("--perceptual-field", default="perceptual_hash")
     parser.add_argument("--perceptual-max-hamming", type=int, default=0)
     parser.add_argument("--allow-missing-groups", action="store_true")
     parser.add_argument("--output", type=Path, default=None, help="Optional path to write canonical JSON output atomically")
@@ -439,24 +497,56 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         path_field=args.path_field,
         group_field=args.group_field,
         label_field=args.label_field,
+        hash_field=args.hash_field,
+        perceptual_field=args.perceptual_field,
     )
 
     if args.verify_checkpoint_lock is not None:
         if not args.lock_id:
             raise ValueError("--verify-checkpoint-lock requires --lock-id")
-        lock_doc = json.loads(args.verify_checkpoint_lock.read_text(encoding="utf-8"))
+        lock_doc = json.loads(
+            args.verify_checkpoint_lock.read_text(encoding="utf-8"),
+            parse_constant=_reject_bad_json_constant,
+        )
         locks = lock_doc.get("locks") if isinstance(lock_doc, dict) else None
         if not isinstance(locks, list):
             raise ValueError(f"Malformed locked checkpoints manifest: {args.verify_checkpoint_lock}")
         entry = next((lk for lk in locks if isinstance(lk, dict) and str(lk.get("lock_id") or "") == args.lock_id), None)
         if entry is None:
             raise ValueError(f"Unknown lock_id {args.lock_id!r} in {args.verify_checkpoint_lock}")
-        eval_groups = [str(r.get("group") or "").strip() for r in eval_records if str(r.get("group") or "").strip()]
-        result: Dict[str, Any] = {
-            "mode": "verify_checkpoint_lock",
-            "lock_id": args.lock_id,
-            **verify_eval_groups_disjoint(eval_groups, entry.get("train_groups") or []),
-        }
+
+        pre_issues: List[str] = []
+        stored_sha = entry.get("content_sha256")
+        expected_sha = _canonical_json_sha256({k: v for k, v in entry.items() if k != "content_sha256"})
+        if not isinstance(stored_sha, str) or not stored_sha.strip() or stored_sha.strip() != expected_sha:
+            pre_issues.append(f"Checkpoint lock {args.lock_id!r}: content_sha256 missing or mismatch (manifest tampered)")
+
+        eval_groups: List[str] = []
+        for idx, rec in enumerate(eval_records, start=1):
+            raw_grp = rec.get("group")
+            if isinstance(raw_grp, str) and raw_grp.strip():
+                eval_groups.append(raw_grp.strip())
+            elif not args.allow_missing_groups:
+                pre_issues.append(f"eval[{idx}]: missing required group key")
+
+        if pre_issues:
+            raw_tg = entry.get("train_groups")
+            train_count = len(raw_tg) if isinstance(raw_tg, (list, tuple, set, frozenset)) else 0
+            result: Dict[str, Any] = {
+                "mode": "verify_checkpoint_lock",
+                "lock_id": args.lock_id,
+                "ok": False,
+                "overlap_groups": [],
+                "eval_group_count": len(set(eval_groups)),
+                "train_group_count": train_count,
+                "issues": pre_issues,
+            }
+        else:
+            result = {
+                "mode": "verify_checkpoint_lock",
+                "lock_id": args.lock_id,
+                **verify_eval_groups_disjoint(eval_groups, entry.get("train_groups")),
+            }
         rendered = json.dumps(result, indent=2, ensure_ascii=False) + "\n"
         if args.output is not None:
             _atomic_write_text(args.output, rendered)
@@ -470,6 +560,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         path_field=args.path_field,
         group_field=args.group_field,
         label_field=args.label_field,
+        hash_field=args.hash_field,
+        perceptual_field=args.perceptual_field,
     )
     audit = audit_splits(
         train_records,

@@ -221,6 +221,124 @@ class TestSplitAudit(unittest.TestCase):
             self.assertEqual(rc_lock_bad, 1)
             self.assertEqual(verify_eval_groups_disjoint(["site_a"], ["site_a"])["overlap_groups"], ["site_a"])
 
+    def test_cold_audit_fail_closed_edge_cases(self) -> None:
+        # 1. Missing or null audit_sha256 fails closed when require_verified=True
+        base_ok = {
+            "schema_version": "1.0",
+            "zero_leakage_verified": True,
+            "content_hash_overlaps": 0,
+            "group_overlaps": 0,
+            "perceptual_overlaps": 0,
+            "train_groups": ["g_train"],
+            "eval_groups": ["g_eval"],
+            "issues": [],
+        }
+        self.assertTrue(any("missing required 'audit_sha256'" in i for i in verify_split_audit_block(base_ok)))
+        self.assertTrue(
+            any("missing required 'audit_sha256'" in i for i in verify_split_audit_block({**base_ok, "audit_sha256": None}))
+        )
+
+        # 2. Overlapping train_groups / eval_groups fails closed even if group_overlaps claims 0
+        from rule0.split_audit import compute_split_audit_sha256, load_records_manifest
+
+        lying = {**base_ok, "eval_groups": ["g_train"]}
+        lying["audit_sha256"] = compute_split_audit_sha256(lying)
+        self.assertTrue(any("overlap" in i for i in verify_split_audit_block(lying)))
+
+        # 3. Bare string or [None] rejected in verify_eval_groups_disjoint
+        self.assertFalse(verify_eval_groups_disjoint(["g_eval"], "g_train")["ok"])
+        self.assertFalse(verify_eval_groups_disjoint([None], ["g_train"])["ok"])
+
+        # 4. Strict hex check rejects signed/prefixed inputs
+        with self.assertRaises(ValueError):
+            hamming_distance_hex("-001", "0001")
+        with self.assertRaises(ValueError):
+            hamming_distance_hex("0x01", "0x02")
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # 5. Custom --group-field overrides existing 'group' key and fails closed when missing
+            mf = root / "custom.json"
+            mf.write_text(
+                json.dumps(
+                    [
+                        {"path": "a.bin", "group": "animal", "site_id": "site_01"},
+                        {"path": "b.bin", "group": "animal"},
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            loaded = load_records_manifest(mf, group_field="site_id")
+            self.assertEqual(loaded[0]["group"], "site_01")
+            self.assertNotIn("group", loaded[1])
+
+            # 6. CLI --verify-checkpoint-lock rejects tampered lock & missing eval group
+            bench = root / "experiments"
+            vault = root / "vault"
+            (root / "models").mkdir()
+            bench.mkdir()
+            (root / "models" / "m.bin").write_bytes(b"w")
+            (root / "t.bin").write_bytes(b"tb")
+            (root / "e.bin").write_bytes(b"eb")
+            audit_ok = audit_splits(
+                [{"path": root / "t.bin", "group": "site_a"}],
+                [{"path": root / "e.bin", "group": "site_b"}],
+            )
+            upsert_experiment_run(
+                {"run_id": "r1", "status": "promoted", "metrics": {"acc": 0.9}, "split_audit": audit_ok},
+                ledger_path=bench / "ledger.jsonl",
+            )
+            lock_checkpoint(
+                "lk1",
+                run_id="r1",
+                component="m",
+                artifact_relpaths=["models/m.bin"],
+                bench_dir=bench,
+                repo_root=root,
+                vault_root=vault,
+            )
+
+            # Missing group in eval manifest fails closed without --allow-missing-groups
+            eval_missing_grp = root / "eval_missing.json"
+            eval_missing_grp.write_text(
+                json.dumps([{"path": "e.bin", "group": "site_b"}, {"path": "e.bin"}]),
+                encoding="utf-8",
+            )
+            with redirect_stdout(io.StringIO()):
+                rc_mg = split_audit_main(
+                    [
+                        "--eval-manifest",
+                        str(eval_missing_grp),
+                        "--verify-checkpoint-lock",
+                        str(bench / "locked_checkpoints.json"),
+                        "--lock-id",
+                        "lk1",
+                    ]
+                )
+            self.assertEqual(rc_mg, 1)
+
+            # Tampered content_sha256 fails closed in CLI
+            lock_file = bench / "locked_checkpoints.json"
+            doc = json.loads(lock_file.read_text(encoding="utf-8"))
+            doc["locks"][0]["train_groups"] = ["site_fake"]
+            lock_file.write_text(json.dumps(doc), encoding="utf-8")
+            eval_clean = root / "eval_clean.json"
+            eval_clean.write_text(json.dumps([{"path": "e.bin", "group": "site_a"}]), encoding="utf-8")
+            out_buf = io.StringIO()
+            with redirect_stdout(out_buf):
+                rc_tamp = split_audit_main(
+                    [
+                        "--eval-manifest",
+                        str(eval_clean),
+                        "--verify-checkpoint-lock",
+                        str(lock_file),
+                        "--lock-id",
+                        "lk1",
+                    ]
+                )
+            self.assertEqual(rc_tamp, 1)
+            self.assertIn("content_sha256", out_buf.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()
