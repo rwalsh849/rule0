@@ -2,6 +2,23 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
+## 0.12.0 — Dogfooded Self-SDID Spec, Non-Intrusive Advisor, Upgrade Skill, Hosted Reusable CI & Safe Hook Installer
+
+- **Dogfooded 5-Layer SDID Self-Spec (`spec/`, `.agents/rule0.json`, `.github/workflows/ci.yml`):**
+  - Added `rule0`'s own clean-room `spec/` tree (`architecture/system_graph.json`, `schemas/{rule0_config,issue_record,system_graph}.schema.json`, `CAP-001`–`CAP-007`, `DEC-001`–`DEC-006` covering agent-toolkit and public-library stewardship principles, `CONTRACT-001`–`CONTRACT-002`, and compiled `SPEC_INDEX.md` / `spec_graph.json`), enforced mechanically by `spec.enforce_graph_imports`, `spec.enforce_module_coverage`, `spec.enforce_unique_module_ownership`, and `spec.require_spec_touch_on_new_module` (#21).
+- **Non-Intrusive Capability Advisor & Upgrade Skill (`rule0/guard.py`, `skills/upgrade-rule0/SKILL.md`):**
+  - Added read-only `build_adoption_advice()` / `--advise` (zero noise on `--check` / `--check-diff`) surfacing `dockerignore_airgap`, `ratchet_tighten`, `agents_md_bloat` (`> 8,000` bytes or `>= 3` fenced blocks), `polyglot_extensibility`, `sdid_module_coverage`, `sdid_ledger_verify`, and fail-closed `sdid_system_graph_corrupt` (#20).
+- **Hosted Reusable CI, Safe Hook Installer & Release Sync (`scripts/rule0_self_checks.py`, `.github/workflows/rule0-ci.yml`, `enforcement/git-hooks/install_hooks.sh`):**
+  - Added hosted `on: workflow_call` workflow at `.github/workflows/rule0-ci.yml`, made `install_hooks.sh` repo-relative (`pwd -P`) and fail-closed against clobbering existing `core.hooksPath` without `--force`, synced `rule0/__init__.py` & `pyproject.toml`, and enforced all 8 release version surfaces + mandatory `### Upgrade Notes` in `scripts/rule0_self_checks.py` (#20).
+- **Thin-Router `AGENTS.md` Templates & Upstream Contribution Loop (`examples/agents-md/`, `CONTRIBUTING.md`, `.github/`):**
+  - Added `examples/agents-md/minimal-root-AGENTS.md`, tightened `level3-sdlc.md`, added `CONTRIBUTING.md` + PR/issue templates, formalized the agent-facing *Upstream Candidate* loop (`LOOKING_FOR_TROUBLE.md`, `ssc`), fixed `RULE0.md` heading numbering (`## 5`), added `"summary"` to `bootstrap.py`, and added the *"Stop yelling at your LLM."* tagline to `README.md` (#20, #21).
+
+### Upgrade Notes
+- **Drop-in backwards compatible** for existing consumers pinned to `v0.11.1` (if upgrading from `v0.10.x` or earlier, also read `## 0.11.1` Upgrade Notes below regarding the lean 3-rule `adapters/antigravity/rules/AGENTS.md`).
+- **Fixes `rule0.__version__` mismatch** present in `v0.11.1` (`"0.10.0"` → `"0.12.0"`), now mechanically enforced across all 8 release files.
+- **GitHub Actions reusable workflow:** Switch `uses:` references to `rwalsh849/rule0/.github/workflows/rule0-ci.yml@v0.12.0` (or copy `.rule0/enforcement/github-actions/rule0-ci.yml` into your `.github/workflows/`).
+- **Optional after bumping:** Run `python3 .rule0/rule0/guard.py --repo-root . --advise` (via `.rule0/skills/upgrade-rule0/SKILL.md`) to see tailored opt-in suggestions (e.g., Thin-Router `AGENTS.md` trimming, `dockerignore_airgap`, or `ratchet_tighten`).
+
 ## 0.11.1 — Incremental Adoption Ladder, Lean Antigravity Core, Self-Checks & CI
 
 - **Incremental Adoption Ladder (`README.md`, `skills/adopt-rule0/SKILL.md`, `examples/minimal/rule0.json`):**

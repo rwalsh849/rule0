@@ -1,5 +1,7 @@
 # rule0
 
+> **Stop yelling at your LLM.** Turn recurring agent failure modes into zero-dependency, fail-closed mechanical checks instead of louder prose.
+
 Shared, harness-agnostic standards, Open Agent Skills, pure-stdlib mechanical enforcement CLIs, and optional harness adapters for disciplined agentic software engineering.
 
 ## Why This Repo Exists
@@ -27,7 +29,7 @@ Works out of the box with **Antigravity, Claude Code, OpenAI Codex, Devin, Curso
 Paste this prompt into your AI coding agent inside any new or existing ("brownfield") repository (pick Level 1, 2, or 3 — defaults to Level 1 unless you ask for more):
 
 ```markdown
-Attach https://github.com/rwalsh849/rule0.git as a Git submodule at `.rule0` pinned to `v0.11.1`,
+Attach https://github.com/rwalsh849/rule0.git as a Git submodule at `.rule0` pinned to `v0.12.0`,
 then follow `.rule0/skills/adopt-rule0/SKILL.md` at **Level 1** (or specify Level 2 / Level 3):
 1. Discover this repo's layout and generate a minimal `.agents/rule0.json` (only sections needed for
    the chosen level; plus `.agents/skills.json` and, if using Antigravity, `.agents/plugins.json`).
@@ -45,7 +47,7 @@ Stop and present the baseline report and verification output for review before c
 
 ```bash
 git submodule add https://github.com/rwalsh849/rule0.git .rule0
-git -C .rule0 checkout v0.11.1
+git -C .rule0 checkout v0.12.0
 python3 .rule0/rule0/guard.py --repo-root . --baseline-report --json
 sh .rule0/enforcement/git-hooks/install_hooks.sh
 ```
