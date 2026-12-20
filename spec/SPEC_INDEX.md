@@ -6,13 +6,13 @@
 
 | ID | Name | Tier | Depends On | Forbidden Deps | Capabilities | Purpose |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `config_core` | Fail-Closed Config Core | `core` | - | ledger_engine, spec_engine, guard_engine, queue_tracker, train_engine, worktree_runtime | CAP-001 | Load and strictly validate `.agents/rule0.json` / `.rule0.json` manifests into immutable typed dataclasses with zero internal dependencies. |
+| `config_core` | Fail-Closed Config Core | `core` | - | ledger_engine, spec_engine, guard_engine, queue_tracker, train_engine, worktree_runtime | CAP-001 | Load and strictly validate `.agents/rule0.json` / `.rule0.json` manifests into immutable typed dataclasses, and provide the zero-dependency Python 3.9->3.12 hook re-exec bootstrap (`rule0/hook_python.py`). |
 | `guard_engine` | Rule 0 AST/Diff Guard & Advisor | `service` | config_core, spec_engine | queue_tracker, train_engine, worktree_runtime | CAP-002 | Enforce deterministic AST/diff invariants, brownfield one-way ratchets, dev-governance air-gap, external check commands, lifecycle hooks, and read-only `--advise` discovery. |
 | `ledger_engine` | Experiment Ledger & Checkpoint Vault | `data` | - | config_core, spec_engine, guard_engine, queue_tracker, train_engine, worktree_runtime | CAP-004 | Maintain append-only finite JSONL experiment ledgers, deterministic Markdown summaries, and tamper-evident SHA-256 checkpoint vaults with zero internal dependencies. |
 | `queue_tracker` | Pluggable Issue Tracker & Work Queue | `service` | config_core | guard_engine, spec_engine, ledger_engine, train_engine, worktree_runtime | CAP-005 | Coordinate parallel local and remote workers using normalized issue records, target-file overlap locking, `blocked_by` DAG enforcement, and pluggable GitHub/local/custom backends. |
 | `spec_engine` | SDID Clean-Room Spec Engine | `domain` | config_core, ledger_engine | guard_engine, queue_tracker, train_engine, worktree_runtime | CAP-003 | Validate 5-layer clean-room `spec/` repositories, compile deterministic indexes, enforce architectural import boundaries and module coverage, and retrieve minimal `--context-for` subgraphs. |
 | `train_engine` | Rolling Integration Train | `service` | config_core | guard_engine, spec_engine, ledger_engine, queue_tracker, worktree_runtime | CAP-006 | Run safe `--no-ff` integration train sweeps against a configured integration branch with drift-cap enforcement, validation gates, and automatic rollback on failure. |
-| `worktree_runtime` | Cross-Platform Hook Runtime & Worktrees | `runtime` | config_core | guard_engine, spec_engine, ledger_engine, queue_tracker, train_engine | CAP-007 | Provide Python 3.9->3.12 hook re-exec, symlink/junction-safe worktree cleanup preserving shared Git config, and fail-safe session start bootstrap. |
+| `worktree_runtime` | Cross-Platform Hook Runtime & Worktrees | `runtime` | config_core | guard_engine, spec_engine, ledger_engine, queue_tracker, train_engine | CAP-007 | Provide symlink/junction-safe worktree cleanup preserving shared Git config and fail-safe session start bootstrap. |
 
 ## Schemas
 
@@ -32,7 +32,7 @@
 | `CAP-004` | Append-Only Experiment Ledger & Tamper-Evident Checkpoint Vault | `active` | `ledger_engine` | `data` | - | DEC-001, DEC-004 | - |
 | `CAP-005` | Pluggable Multi-Worker Issue Tracker & Work Queue | `active` | `queue_tracker` | `service` | spec/schemas/issue_record.schema.json, spec/schemas/rule0_config.schema.json | DEC-001, DEC-004, DEC-006 | spec/contracts/CONTRACT-001-plugin-security.md |
 | `CAP-006` | Rolling `--no-ff` Integration Train Orchestrator | `active` | `train_engine` | `service` | spec/schemas/rule0_config.schema.json | DEC-001, DEC-004 | - |
-| `CAP-007` | Cross-Platform Hook Python Bootstrap & Safe Worktree Lifecycle | `active` | `worktree_runtime` | `runtime` | spec/schemas/rule0_config.schema.json | DEC-001, DEC-004, DEC-006 | spec/contracts/CONTRACT-002-release-and-upgrade.md |
+| `CAP-007` | Safe Worktree Lifecycle & Session Bootstrap | `active` | `worktree_runtime` | `runtime` | spec/schemas/rule0_config.schema.json | DEC-001, DEC-004, DEC-006 | spec/contracts/CONTRACT-002-release-and-upgrade.md |
 
 ## Decisions & Reopen Triggers
 

@@ -46,6 +46,10 @@ def _write_minimal_repo(
     (root / "rule0").mkdir(parents=True, exist_ok=True)
     (root / "examples" / "trackers").mkdir(parents=True, exist_ok=True)
     (root / "enforcement" / "github-actions").mkdir(parents=True, exist_ok=True)
+    (root / ".github" / "workflows").mkdir(parents=True, exist_ok=True)
+    (root / "spec" / "schemas").mkdir(parents=True, exist_ok=True)
+    (root / ".agents").mkdir(parents=True, exist_ok=True)
+    (root / "docs" / "agents").mkdir(parents=True, exist_ok=True)
     (root / "skills" / "adopt-rule0").mkdir(parents=True, exist_ok=True)
     (root / "adapters" / "antigravity" / "plugin.json").write_text(
         json.dumps({"name": "rule0", "version": version}),
@@ -72,8 +76,35 @@ def _write_minimal_repo(
     readme_line = f"Pin to `{readme_pin}`.\n" if readme_pin else "No pin here.\n"
     harness_line = f"Pin to `{harness_pin}`.\n" if harness_pin else "No pin here.\n"
     eff_adopt_pin = f"v{version}" if adopt_pin is None else adopt_pin
+    wf_body = (
+        "name: Rule 0 Gate (Reusable)\n"
+        "permissions:\n"
+        "  contents: read\n"
+        "jobs:\n"
+        "  check:\n"
+        "    runs-on: ubuntu-latest\n"
+        "    steps:\n"
+        "      - name: Run\n"
+        "        env:\n"
+        "          RULE0_DIR: ${{ inputs.rule0_path }}\n"
+        "        run: |\n"
+        '          echo "$RULE0_DIR"\n'
+    )
     (root / "enforcement" / "github-actions" / "rule0-ci.yml").write_text(
-        f"# uses: rwalsh849/rule0/.github/workflows/rule0-ci.yml@v{version}\n",
+        f"# uses: rwalsh849/rule0/.github/workflows/rule0-ci.yml@v{version}\n{wf_body}",
+        encoding="utf-8",
+    )
+    (root / ".github" / "workflows" / "rule0-ci.yml").write_text(wf_body, encoding="utf-8")
+    (root / "spec" / "schemas" / "rule0_config.schema.json").write_text(
+        (REPO_ROOT / "spec" / "schemas" / "rule0_config.schema.json").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    (root / ".agents" / "rule0.json").write_text(
+        json.dumps({"schema_version": "1.0"}),
+        encoding="utf-8",
+    )
+    (root / "docs" / "agents" / "DOMAIN_PROBES.md").write_text(
+        "# Domain Probes\n\n- Probe 1\n",
         encoding="utf-8",
     )
     (root / "skills" / "adopt-rule0" / "SKILL.md").write_text(
@@ -232,6 +263,61 @@ class TestRule0SelfChecks(unittest.TestCase):
             dec.parent.mkdir(parents=True, exist_ok=True)
             dec.write_text("Caught at v0.10.0.\n", encoding="utf-8")
             self.assertEqual(self.self_checks.audit_repo(root, None), [])
+
+    def test_config_schema_parity_and_instance_validation_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write_minimal_repo(root)
+            self.assertEqual(self.self_checks.audit_repo(root, None), [])
+
+            # Unknown key in .agents/rule0.json fails closed
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps({"schema_version": "1.0", "bogus_key": True}),
+                encoding="utf-8",
+            )
+            viols_unknown = self.self_checks.audit_repo(root, None)
+            self.assertTrue(any("[SelfCheckConfigSchema]" in v and "bogus_key" in v for v in viols_unknown))
+
+            # Missing key in schema fails closed
+            (root / ".agents" / "rule0.json").write_text(json.dumps({"schema_version": "1.0"}), encoding="utf-8")
+            schema_path = root / "spec" / "schemas" / "rule0_config.schema.json"
+            schema = json.loads(schema_path.read_text(encoding="utf-8"))
+            del schema["properties"]["ledger"]["properties"]["mlflow_uri_env_var"]
+            schema_path.write_text(json.dumps(schema), encoding="utf-8")
+            viols_missing = self.self_checks.audit_repo(root, None)
+            self.assertTrue(
+                any("[SelfCheckConfigSchema]" in v and "mlflow_uri_env_var" in v for v in viols_missing)
+            )
+
+    def test_ci_workflow_parity_and_input_injection_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write_minimal_repo(root)
+
+            # Drifted workflow body fails closed
+            hosted = root / ".github" / "workflows" / "rule0-ci.yml"
+            orig_body = hosted.read_text(encoding="utf-8")
+            hosted.write_text(orig_body.replace("permissions:\n  contents: read\n", ""), encoding="utf-8")
+            viols_drift = self.self_checks.audit_repo(root, None)
+            self.assertTrue(any("[SelfCheckCIWorkflow]" in v and "drifted" in v for v in viols_drift))
+
+            # Direct ${{ inputs.* }} interpolation inside run: fails closed
+            injected = orig_body.replace('echo "$RULE0_DIR"', 'echo "${{ inputs.rule0_path }}"')
+            hosted.write_text(injected, encoding="utf-8")
+            (root / "enforcement" / "github-actions" / "rule0-ci.yml").write_text(
+                f"# uses: rwalsh849/rule0/.github/workflows/rule0-ci.yml@v0.11.0\n{injected}",
+                encoding="utf-8",
+            )
+            viols_inj = self.self_checks.audit_repo(root, None)
+            self.assertTrue(any("[SelfCheckCIWorkflow]" in v and "inputs.*" in v for v in viols_inj))
+
+    def test_missing_domain_probes_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write_minimal_repo(root)
+            (root / "docs" / "agents" / "DOMAIN_PROBES.md").unlink()
+            viols = self.self_checks.audit_repo(root, None)
+            self.assertTrue(any("[SelfCheckDomainProbes]" in v and "DOMAIN_PROBES.md" in v for v in viols))
 
 
 if __name__ == "__main__":

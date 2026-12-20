@@ -10,7 +10,7 @@ This repository is the shared, harness-agnostic foundation for disciplined agent
 - **Spec-Driven Iterative Development (SDID):** [`standards/SDID.md`](standards/SDID.md) — validated via `rule0/spec.py` and audited via `skills/spec-distill-and-audit/SKILL.md`.
 - **Self-Spec (`spec/`):** [`spec/SPEC_INDEX.md`](spec/SPEC_INDEX.md) — pull minimal edit context via `python3 rule0/spec.py --repo-root . --context-for <path_or_id>`.
 - **GitHub Workflow, Clickable Links & Human Gates:** [`standards/GITHUB_WORKFLOW.md`](standards/GITHUB_WORKFLOW.md).
-- **Proactive Audits ("Looking for Trouble"):** [`standards/LOOKING_FOR_TROUBLE.md`](standards/LOOKING_FOR_TROUBLE.md).
+- **Proactive Audits ("Looking for Trouble"):** [`standards/LOOKING_FOR_TROUBLE.md`](standards/LOOKING_FOR_TROUBLE.md) — dogfooded probes in [`docs/agents/DOMAIN_PROBES.md`](docs/agents/DOMAIN_PROBES.md).
 - **Parallel Work Queue & Rolling Integration Train:** [`standards/WORK_QUEUE_AND_TRAIN.md`](standards/WORK_QUEUE_AND_TRAIN.md).
 - **Experiment Ledger & Golden Checkpoint Vault:** [`standards/EXPERIMENT_LEDGER.md`](standards/EXPERIMENT_LEDGER.md).
 - **ML Hill-Climbing & Model Lifecycle:** [`standards/ML_HILL_CLIMBING.md`](standards/ML_HILL_CLIMBING.md).

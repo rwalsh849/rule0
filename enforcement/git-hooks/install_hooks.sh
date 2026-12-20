@@ -41,6 +41,37 @@ if [ -n "$EXISTING" ] && [ "$EXISTING" != "$HOOKS_PATH" ] && [ "$FORCE" -ne 1 ];
   exit 1
 fi
 
+if [ -z "$EXISTING" ] && [ "$FORCE" -ne 1 ]; then
+  GIT_COMMON_DIR="$(git -C "$REPO_ROOT" rev-parse --git-common-dir)"
+  case "$GIT_COMMON_DIR" in
+    /*) HOOKS_DIR="$GIT_COMMON_DIR/hooks" ;;
+    *) HOOKS_DIR="$REPO_ROOT/$GIT_COMMON_DIR/hooks" ;;
+  esac
+  if [ -d "$HOOKS_DIR" ]; then
+    EXISTING_HOOKS=""
+    for hook in "$HOOKS_DIR"/*; do
+      [ -e "$hook" ] || [ -L "$hook" ] || continue
+      base="$(basename -- "$hook")"
+      case "$base" in
+        *.sample) continue ;;
+      esac
+      if [ -f "$hook" ] || [ -L "$hook" ]; then
+        if [ -n "$EXISTING_HOOKS" ]; then
+          EXISTING_HOOKS="$EXISTING_HOOKS, $base"
+        else
+          EXISTING_HOOKS="$base"
+        fi
+      fi
+    done
+    if [ -n "$EXISTING_HOOKS" ]; then
+      echo "ERROR: Existing hook(s) found in '$HOOKS_DIR': $EXISTING_HOOKS (setting core.hooksPath would disable them)." >&2
+      echo "  - If you use Python pre-commit or custom .git/hooks scripts, invoke 'python3 .rule0/rule0/guard.py --repo-root . --check --check-diff' from that manager instead." >&2
+      echo "  - To override with '$HOOKS_PATH', re-run with --force." >&2
+      exit 1
+    fi
+  fi
+fi
+
 chmod +x "$SCRIPT_DIR/pre-commit" "$SCRIPT_DIR/pre-push"
 git -C "$REPO_ROOT" config --local core.hooksPath "$HOOKS_PATH"
 echo "Configured core.hooksPath -> $HOOKS_PATH for $REPO_ROOT"

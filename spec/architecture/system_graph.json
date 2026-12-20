@@ -5,7 +5,7 @@
       "id": "config_core",
       "name": "Fail-Closed Config Core",
       "tier": "core",
-      "purpose": "Load and strictly validate `.agents/rule0.json` / `.rule0.json` manifests into immutable typed dataclasses with zero internal dependencies.",
+      "purpose": "Load and strictly validate `.agents/rule0.json` / `.rule0.json` manifests into immutable typed dataclasses, and provide the zero-dependency Python 3.9->3.12 hook re-exec bootstrap (`rule0/hook_python.py`).",
       "depends_on": [],
       "forbidden_deps": [
         "ledger_engine",
@@ -16,7 +16,7 @@
         "worktree_runtime"
       ],
       "capabilities": ["CAP-001"],
-      "module_globs": ["rule0/config.py"]
+      "module_globs": ["rule0/config.py", "rule0/hook_python.py"]
     },
     {
       "id": "ledger_engine",
@@ -100,7 +100,7 @@
       "id": "worktree_runtime",
       "name": "Cross-Platform Hook Runtime & Worktrees",
       "tier": "runtime",
-      "purpose": "Provide Python 3.9->3.12 hook re-exec, symlink/junction-safe worktree cleanup preserving shared Git config, and fail-safe session start bootstrap.",
+      "purpose": "Provide symlink/junction-safe worktree cleanup preserving shared Git config and fail-safe session start bootstrap.",
       "depends_on": ["config_core"],
       "forbidden_deps": [
         "guard_engine",
@@ -110,7 +110,7 @@
         "train_engine"
       ],
       "capabilities": ["CAP-007"],
-      "module_globs": ["rule0/hook_python.py", "rule0/worktree.py", "rule0/bootstrap.py"]
+      "module_globs": ["rule0/worktree.py", "rule0/bootstrap.py"]
     }
   ]
 }

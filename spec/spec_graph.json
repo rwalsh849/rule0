@@ -281,7 +281,7 @@
       ],
       "status": "active",
       "tier": "runtime",
-      "title": "Cross-Platform Hook Python Bootstrap & Safe Worktree Lifecycle"
+      "title": "Safe Worktree Lifecycle & Session Bootstrap"
     }
   ],
   "contracts": [
@@ -652,10 +652,11 @@
       ],
       "id": "config_core",
       "module_globs": [
-        "rule0/config.py"
+        "rule0/config.py",
+        "rule0/hook_python.py"
       ],
       "name": "Fail-Closed Config Core",
-      "purpose": "Load and strictly validate `.agents/rule0.json` / `.rule0.json` manifests into immutable typed dataclasses with zero internal dependencies.",
+      "purpose": "Load and strictly validate `.agents/rule0.json` / `.rule0.json` manifests into immutable typed dataclasses, and provide the zero-dependency Python 3.9->3.12 hook re-exec bootstrap (`rule0/hook_python.py`).",
       "tier": "core"
     },
     {
@@ -783,12 +784,11 @@
       ],
       "id": "worktree_runtime",
       "module_globs": [
-        "rule0/hook_python.py",
         "rule0/worktree.py",
         "rule0/bootstrap.py"
       ],
       "name": "Cross-Platform Hook Runtime & Worktrees",
-      "purpose": "Provide Python 3.9->3.12 hook re-exec, symlink/junction-safe worktree cleanup preserving shared Git config, and fail-safe session start bootstrap.",
+      "purpose": "Provide symlink/junction-safe worktree cleanup preserving shared Git config and fail-safe session start bootstrap.",
       "tier": "runtime"
     }
   ],

@@ -899,6 +899,52 @@ class TestRule0GuardDualProfile(unittest.TestCase):
             ).stdout.strip()
             self.assertEqual(after_force, ".rule0/enforcement/git-hooks")
 
+    def test_install_hooks_refuses_sidelining_existing_git_hooks(self) -> None:
+        installer_src = Path(__file__).resolve().parent.parent / "enforcement" / "git-hooks"
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _init_git_repo(root)
+            hooks_dst = root / ".rule0" / "enforcement" / "git-hooks"
+            shutil.copytree(installer_src, hooks_dst)
+
+            pre_commit = root / ".git" / "hooks" / "pre-commit"
+            pre_commit.parent.mkdir(parents=True, exist_ok=True)
+            pre_commit.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+
+            r_block = subprocess.run(
+                ["sh", str(hooks_dst / "install_hooks.sh")],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(r_block.returncode, 0)
+            self.assertIn("pre-commit", r_block.stderr)
+            unset = subprocess.run(
+                ["git", "-C", str(root), "config", "--local", "--get", "core.hooksPath"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(unset.returncode, 0)
+            self.assertEqual(unset.stdout.strip(), "")
+
+            r_force = subprocess.run(
+                ["sh", str(hooks_dst / "install_hooks.sh"), "--force"],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(r_force.returncode, 0, r_force.stderr)
+            configured = subprocess.run(
+                ["git", "-C", str(root), "config", "--local", "--get", "core.hooksPath"],
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout.strip()
+            self.assertEqual(configured, ".rule0/enforcement/git-hooks")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -15,18 +15,34 @@ Enforces non-negotiable release & documentation parity invariants:
   7. Every public `rule0/*.py` module, `examples/*/` profile directory, and
      `examples/trackers/*.py` template is documented in `README.md` (and
      `HARNESS_INTEGRATION.md` for tracker templates).
+  8. `spec/schemas/rule0_config.schema.json` matches every public dataclass field in
+     `rule0.config`, and `.agents/rule0.json` + all `examples/*/rule0.json` conform to it.
+  9. `.github/workflows/rule0-ci.yml` and `enforcement/github-actions/rule0-ci.yml` match
+     from `name:` onward, and no workflow `run:` block interpolates `${{ inputs.* }}`.
+  10. `docs/agents/DOMAIN_PROBES.md` exists and is non-empty.
 """
 
 from __future__ import annotations
 
 import ast
+import dataclasses
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import tomllib
-from typing import Any, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
+
+from rule0.config import (
+    LedgerConfig,
+    ProjectConfig,
+    QueueConfig,
+    Rule0Config,
+    SpecConfig,
+    TrainConfig,
+    WorktreeConfig,
+)
 
 _SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 _TAG_SEMVER_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
@@ -66,6 +82,19 @@ _REPO_WIDE_SKIP_RELPATHS = frozenset(
     {CHANGELOG_RELPATH, "spec/SPEC_INDEX.md", "spec/spec_graph.json", *PINNED_DOC_RELPATHS}
 )
 _REPO_WIDE_SKIP_PREFIXES: Tuple[str, ...] = ("tests/", "spec/decisions/")
+CONFIG_SCHEMA_RELPATH = "spec/schemas/rule0_config.schema.json"
+HOSTED_CI_WORKFLOW_RELPATH = ".github/workflows/rule0-ci.yml"
+TEMPLATE_CI_WORKFLOW_RELPATH = "enforcement/github-actions/rule0-ci.yml"
+DOMAIN_PROBES_RELPATH = "docs/agents/DOMAIN_PROBES.md"
+_SECTION_DATACLASSES: Tuple[Tuple[str, type], ...] = (
+    ("rule0", Rule0Config),
+    ("queue", QueueConfig),
+    ("train", TrainConfig),
+    ("worktree", WorktreeConfig),
+    ("ledger", LedgerConfig),
+    ("spec", SpecConfig),
+)
+_INPUT_EXPR_RE = re.compile(r"\$\{\{\s*inputs\.")
 
 
 def _parse_canonical_version(root: Path, violations: List[str]) -> Optional[Tuple[str, Tuple[int, int, int]]]:
@@ -360,6 +389,236 @@ def _check_layout_parity(root: Path, violations: List[str]) -> None:
                 )
 
 
+def _matches_json_type(val: Any, expected: str) -> bool:
+    if expected == "null":
+        return val is None
+    if expected == "boolean":
+        return isinstance(val, bool)
+    if expected == "integer":
+        return isinstance(val, int) and not isinstance(val, bool)
+    if expected == "number":
+        return (isinstance(val, (int, float)) and not isinstance(val, bool))
+    if expected == "string":
+        return isinstance(val, str)
+    if expected == "array":
+        return isinstance(val, list)
+    if expected == "object":
+        return isinstance(val, dict)
+    return False
+
+
+def _validate_against_schema(
+    value: Any,
+    schema: Dict[str, Any],
+    path_label: str,
+    file_rel: str,
+    violations: List[str],
+) -> None:
+    expected_type = schema.get("type")
+    if expected_type is not None:
+        allowed_types = expected_type if isinstance(expected_type, list) else [expected_type]
+        if not any(_matches_json_type(value, t) for t in allowed_types):
+            violations.append(
+                f"[SelfCheckConfigSchema] {file_rel} field '{path_label}' expected type {allowed_types}, "
+                f"got {type(value).__name__}"
+            )
+            return
+
+    enum_vals = schema.get("enum")
+    if isinstance(enum_vals, list) and value not in enum_vals:
+        violations.append(
+            f"[SelfCheckConfigSchema] {file_rel} field '{path_label}' value {value!r} not in enum {enum_vals}"
+        )
+
+    minimum = schema.get("minimum")
+    if isinstance(minimum, (int, float)) and isinstance(value, (int, float)) and not isinstance(value, bool):
+        if value < minimum:
+            violations.append(
+                f"[SelfCheckConfigSchema] {file_rel} field '{path_label}' value {value!r} < minimum {minimum}"
+            )
+
+    if isinstance(value, dict):
+        props = schema.get("properties")
+        props_dict = props if isinstance(props, dict) else {}
+        required = schema.get("required")
+        if isinstance(required, list):
+            for req_key in required:
+                if req_key not in value:
+                    violations.append(
+                        f"[SelfCheckConfigSchema] {file_rel} '{path_label}' missing required key '{req_key}'"
+                    )
+        if schema.get("additionalProperties") is False:
+            unknown = sorted(set(value.keys()) - set(props_dict.keys()))
+            if unknown:
+                violations.append(
+                    f"[SelfCheckConfigSchema] {file_rel} '{path_label}' has unknown key(s) {unknown}"
+                )
+        for k, v in value.items():
+            sub_schema = props_dict.get(k)
+            if isinstance(sub_schema, dict):
+                child_label = f"{path_label}.{k}" if path_label else k
+                _validate_against_schema(v, sub_schema, child_label, file_rel, violations)
+
+    elif isinstance(value, list):
+        item_schema = schema.get("items")
+        if isinstance(item_schema, dict):
+            for idx, item in enumerate(value):
+                _validate_against_schema(item, item_schema, f"{path_label}[{idx}]", file_rel, violations)
+
+
+def _check_config_schema_parity(root: Path, violations: List[str]) -> None:
+    schema_path = root / CONFIG_SCHEMA_RELPATH
+    if not schema_path.is_file():
+        violations.append(f"[SelfCheckConfigSchema] Missing {CONFIG_SCHEMA_RELPATH}")
+        return
+    try:
+        schema = json.loads(schema_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        violations.append(f"[SelfCheckConfigSchema] Failed parsing {CONFIG_SCHEMA_RELPATH}: {exc}")
+        return
+    if not isinstance(schema, dict) or not isinstance(schema.get("properties"), dict):
+        violations.append(f"[SelfCheckConfigSchema] {CONFIG_SCHEMA_RELPATH} must define object 'properties'")
+        return
+
+    top_props = schema["properties"]
+    expected_top = {f.name for f in dataclasses.fields(ProjectConfig) if f.name != "config_path"}
+    actual_top = set(top_props.keys())
+    if expected_top != actual_top:
+        missing = sorted(expected_top - actual_top)
+        extra = sorted(actual_top - expected_top)
+        violations.append(
+            f"[SelfCheckConfigSchema] {CONFIG_SCHEMA_RELPATH} top-level properties mismatch "
+            f"rule0.config.ProjectConfig (missing={missing}, extra={extra})"
+        )
+
+    for section_name, section_cls in _SECTION_DATACLASSES:
+        sec_schema = top_props.get(section_name)
+        if not isinstance(sec_schema, dict) or not isinstance(sec_schema.get("properties"), dict):
+            violations.append(
+                f"[SelfCheckConfigSchema] {CONFIG_SCHEMA_RELPATH} missing object properties for '{section_name}'"
+            )
+            continue
+        expected_keys = {f.name for f in dataclasses.fields(section_cls)}
+        actual_keys = set(sec_schema["properties"].keys())
+        if expected_keys != actual_keys:
+            missing = sorted(expected_keys - actual_keys)
+            extra = sorted(actual_keys - expected_keys)
+            violations.append(
+                f"[SelfCheckConfigSchema] {CONFIG_SCHEMA_RELPATH} section '{section_name}' properties mismatch "
+                f"{section_cls.__name__} (missing={missing}, extra={extra})"
+            )
+
+    config_files: List[Path] = []
+    repo_cfg = root / ".agents" / "rule0.json"
+    if repo_cfg.is_file():
+        config_files.append(repo_cfg)
+    examples_dir = root / "examples"
+    if examples_dir.is_dir():
+        config_files.extend(sorted(examples_dir.glob("*/rule0.json")))
+
+    for cfg_path in config_files:
+        rel = cfg_path.relative_to(root).as_posix()
+        try:
+            instance = json.loads(cfg_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            violations.append(f"[SelfCheckConfigSchema] Failed parsing {rel}: {exc}")
+            continue
+        _validate_against_schema(instance, schema, "$", rel, violations)
+
+
+def _extract_workflow_body(text: str) -> Optional[str]:
+    lines = text.splitlines()
+    for idx, line in enumerate(lines):
+        if line.startswith("name:"):
+            return "\n".join(lines[idx:]).rstrip() + "\n"
+    return None
+
+
+def _check_run_block_input_interpolation(root: Path, violations: List[str]) -> None:
+    wf_paths: List[Path] = []
+    for rel_dir in (".github/workflows", "enforcement/github-actions"):
+        wf_dir = root / rel_dir
+        if wf_dir.is_dir():
+            wf_paths.extend(sorted(wf_dir.glob("*.yml")))
+            wf_paths.extend(sorted(wf_dir.glob("*.yaml")))
+
+    for wf_path in wf_paths:
+        rel = wf_path.relative_to(root).as_posix()
+        try:
+            text = wf_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            violations.append(f"[SelfCheckCIWorkflow] Failed reading {rel}: {exc}")
+            continue
+
+        in_run_block = False
+        run_indent = 0
+        for lineno, line in enumerate(text.splitlines(), start=1):
+            stripped = line.lstrip(" ")
+            indent = len(line) - len(stripped)
+            if in_run_block:
+                if stripped and not stripped.startswith("#") and indent <= run_indent:
+                    in_run_block = False
+                elif _INPUT_EXPR_RE.search(line):
+                    violations.append(
+                        f"[SelfCheckCIWorkflow] {rel}:{lineno} interpolates '${{{{ inputs.* }}}}' directly inside "
+                        "a 'run:' block (pass via step 'env:' instead)"
+                    )
+                    continue
+            run_match = re.match(r"^(?:-\s+)?run:\s*(.*)$", stripped)
+            if run_match:
+                rhs = run_match.group(1).strip()
+                if rhs in ("|", ">", "|-", ">-", "|+", ">+"):
+                    in_run_block = True
+                    run_indent = indent
+                elif _INPUT_EXPR_RE.search(rhs):
+                    violations.append(
+                        f"[SelfCheckCIWorkflow] {rel}:{lineno} interpolates '${{{{ inputs.* }}}}' directly inside "
+                        "a 'run:' command (pass via step 'env:' instead)"
+                    )
+
+
+def _check_ci_workflow_hygiene_and_parity(root: Path, violations: List[str]) -> None:
+    hosted_path = root / HOSTED_CI_WORKFLOW_RELPATH
+    tmpl_path = root / TEMPLATE_CI_WORKFLOW_RELPATH
+    if not hosted_path.is_file():
+        violations.append(f"[SelfCheckCIWorkflow] Missing {HOSTED_CI_WORKFLOW_RELPATH}")
+    if not tmpl_path.is_file():
+        violations.append(f"[SelfCheckCIWorkflow] Missing {TEMPLATE_CI_WORKFLOW_RELPATH}")
+    if hosted_path.is_file() and tmpl_path.is_file():
+        try:
+            hosted_text = hosted_path.read_text(encoding="utf-8")
+            tmpl_text = tmpl_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            violations.append(f"[SelfCheckCIWorkflow] Failed reading CI workflow files: {exc}")
+        else:
+            hosted_body = _extract_workflow_body(hosted_text)
+            tmpl_body = _extract_workflow_body(tmpl_text)
+            if hosted_body is None:
+                violations.append(f"[SelfCheckCIWorkflow] {HOSTED_CI_WORKFLOW_RELPATH} is missing top-level 'name:'")
+            elif tmpl_body is None:
+                violations.append(f"[SelfCheckCIWorkflow] {TEMPLATE_CI_WORKFLOW_RELPATH} is missing top-level 'name:'")
+            elif hosted_body != tmpl_body:
+                violations.append(
+                    f"[SelfCheckCIWorkflow] {HOSTED_CI_WORKFLOW_RELPATH} and {TEMPLATE_CI_WORKFLOW_RELPATH} "
+                    "have drifted (bodies from 'name:' onward must match identically)"
+                )
+    _check_run_block_input_interpolation(root, violations)
+
+
+def _check_domain_probes_present(root: Path, violations: List[str]) -> None:
+    probes_path = root / DOMAIN_PROBES_RELPATH
+    if not probes_path.is_file():
+        violations.append(f"[SelfCheckDomainProbes] Missing {DOMAIN_PROBES_RELPATH}")
+        return
+    try:
+        content = probes_path.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError) as exc:
+        violations.append(f"[SelfCheckDomainProbes] Failed reading {DOMAIN_PROBES_RELPATH}: {exc}")
+        return
+    if not content:
+        violations.append(f"[SelfCheckDomainProbes] {DOMAIN_PROBES_RELPATH} must not be empty")
+
+
 def audit_repo(repo_root: Path, config: Any) -> List[str]:
     """Run all `rule0` self-enforcement invariants."""
     _ = config
@@ -378,4 +637,7 @@ def audit_repo(repo_root: Path, config: Any) -> List[str]:
         _check_git_release_tags(root, expected_tag, ver_tuple, violations)
 
     _check_layout_parity(root, violations)
+    _check_config_schema_parity(root, violations)
+    _check_ci_workflow_hygiene_and_parity(root, violations)
+    _check_domain_probes_present(root, violations)
     return violations
