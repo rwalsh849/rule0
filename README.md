@@ -6,28 +6,39 @@ Shared, harness-agnostic standards, Open Agent Skills, pure-stdlib mechanical en
 
 Projects using AI coding agents rapidly accumulate duplicated governance rules, AST guards, PR merge-train tooling, and session checklists that drift apart across repositories. `rule0` extracts the ~80% that is domain-agnostic into one version-pinned repository while keeping each consumer repo's domain layer thin via `.agents/rule0.json` and an optional `scripts/rule0_repo_checks.py` plugin.
 
+## Incremental Adoption (Start Small)
+
+Every `.agents/rule0.json` section and CLI in `rule0/` is independent — adopt only what pays for itself today:
+
+| Level | What You Enable | What You Skip |
+| :--- | :--- | :--- |
+| **Level 1 — Code Guard & Hooks** | `rule0/guard.py --check-diff` + Git hooks/CI (+ optional `extra_check_commands` for `tsc`/`eslint`/`golangci-lint`/`clippy`) + compact `AGENTS.md` | No `spec/`, no `ledger`, no `queue`/`train` |
+| **Level 2 — Living Specs (SDID)** | Add `spec/` + `rule0/spec.py --check --context-for` (+ optional `ledger.py` for empirical/ML repos) | No multi-worker `queue`/`train` |
+| **Level 3 — Multi-Worker Queue & Train** | Add `rule0/queue.py` (`github`, `local`, or `custom` tracker via `tracker.py`), `train.py`, and `worktree.py` | Only needed for parallel/remote workers |
+
+Any single CLI (`guard.py`, `spec.py`, `ledger.py`, `queue.py`) also runs standalone.
+
 ## Getting Started (For Humans & AI Agents)
 
 Works out of the box with **Antigravity, Claude Code, OpenAI Codex, Devin, Cursor, Windsurf, Copilot, or plain CLI**.
 
 ### Option A — One-Prompt Agent Onboarding (Recommended)
 
-Paste this prompt into your AI coding agent inside any new or existing ("brownfield") repository:
+Paste this prompt into your AI coding agent inside any new or existing ("brownfield") repository (pick Level 1, 2, or 3 — defaults to Level 1 unless you ask for more):
 
 ```markdown
 Attach https://github.com/rwalsh849/rule0.git as a Git submodule at `.rule0` pinned to `v0.11.0`,
-then follow `.rule0/skills/adopt-rule0/SKILL.md` end-to-end:
-1. Discover this repo's architecture and generate `.agents/rule0.json` (plus `.agents/skills.json`
-   and, if using Antigravity, `.agents/plugins.json`).
+then follow `.rule0/skills/adopt-rule0/SKILL.md` at **Level 1** (or specify Level 2 / Level 3):
+1. Discover this repo's layout and generate a minimal `.agents/rule0.json` (only sections needed for
+   the chosen level; plus `.agents/skills.json` and, if using Antigravity, `.agents/plugins.json`).
 2. Run `python3 .rule0/rule0/guard.py --repo-root . --baseline-report --json`. If legacy violations
    exist, lock clean directories in `locked_clean_paths` and configure decreasing-only `ratchet_caps`
    (never use `# rule0-ok: legacy`) while enforcing zero new debt on Day 1 via `--check-diff`.
-3. Draft a project-tailored `docs/agents/DOMAIN_PROBES.md` covering this repo's real failure modes.
-4. Install portable Git hooks (`sh .rule0/enforcement/git-hooks/install_hooks.sh`), configure the
+3. Install portable Git hooks (`sh .rule0/enforcement/git-hooks/install_hooks.sh`), configure the
    Dev-Governance Air-Gap (excluding `.rule0/`, `.agents/`, `docs/agents/` from deploys), and add a
-   compact root `AGENTS.md`.
-Stop and present the baseline report, proposed `DOMAIN_PROBES.md`, and verification output for review
-before committing or merging to `main`.
+   compact root `AGENTS.md`. (Level 2+: add `spec/` and optional `docs/agents/DOMAIN_PROBES.md`;
+   Level 3: add `queue` / `train` settings.)
+Stop and present the baseline report and verification output for review before committing or merging to `main`.
 ```
 
 ### Option B — Manual 3-Command Setup
@@ -69,12 +80,12 @@ Traditional Spec-Driven Development (SDD) assumes you can write a perfect specif
 
 ## Layout
 
-- `rule0/` — Pure-stdlib Python `>= 3.12` package (`config.py`, `hook_python.py`, `guard.py`, `spec.py`, `ledger.py`, `queue.py`, `train.py`, `worktree.py`, `bootstrap.py`).
+- `rule0/` — Pure-stdlib Python `>= 3.12` package (`config.py`, `hook_python.py`, `guard.py`, `spec.py`, `ledger.py`, `tracker.py`, `queue.py`, `train.py`, `worktree.py`, `bootstrap.py`).
 - `standards/` — Harness-agnostic engineering policies (`RULE0.md`, `SDID.md`, `GITHUB_WORKFLOW.md`, `LOOKING_FOR_TROUBLE.md`, `WORK_QUEUE_AND_TRAIN.md`, `EXPERIMENT_LEDGER.md`, `ML_HILL_CLIMBING.md`, `EVAL_AND_OUTPUT_AUDIT.md`, `RELEASE_AND_DEPLOY.md`, `LONG_JOB_MONITORING.md`).
 - `skills/` — Open Agent Skills (`SKILL.md` with YAML frontmatter, written in capability terms for any harness, including `adopt-rule0`, `looking-for-trouble`, `rule0-diff-audit`, `session-shutdown-check`, `close-the-worktree`, `pr-integration-train`, `work-queue`, `spec-distill-and-audit`, and `presentation-prep`).
 - `enforcement/` — Portable Git hooks (`pre-commit`, `pre-push`) and reusable GitHub Actions CI (`rule0-ci.yml`).
 - `adapters/antigravity/` — Optional Antigravity plugin bundle, lifecycle hooks (`PreInvocation`/`PreToolUse`/`Stop`), and `/swarm` Mode A orchestration.
-- `examples/` — Reference `.agents/rule0.json` and repo-check plugins for both single-package (`examples/single-package/`) and monorepo (`examples/monorepo/`) profiles.
+- `examples/` — Reference `.agents/rule0.json` and repo-check plugins for single-package (`examples/single-package/`) and monorepo (`examples/monorepo/`) profiles, plus pure-stdlib custom tracker templates (`examples/trackers/linear_tracker.py`, `examples/trackers/beads_tracker.py`).
 - `tests/` — Dual-profile unit test suite covering Profile A (`src/`+`scripts/`) and Profile B (`backend/`+`frontend/`+worktrees).
 
 ## Quick Verification

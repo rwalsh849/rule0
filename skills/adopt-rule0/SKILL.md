@@ -5,9 +5,19 @@ description: Guided cold-start onboarding when attaching `rule0` to a new or exi
 
 # Cold-Start Repository Onboarding (`adopt-rule0`)
 
-Run this 4-step workflow when attaching `rule0` to a new repository or an existing ("brownfield") codebase that may already contain legacy Rule 0 violations and does not yet have a domain-specific `Looking-for-Trouble` probe checklist.
+Run this modular workflow when attaching `rule0` to a new repository or an existing ("brownfield") codebase that may already contain legacy Rule 0 violations. Every component is independently adoptable — **only configure the level the user asks for.**
 
 **Core Principle:** Never weaken Rule 0 for new code and never paper over legacy debt with `# rule0-ok: legacy`. Lock every clean module at `0` immediately, block `100%` of new violations on Day 1 via `--check-diff`, and burn down existing debt systematically using one-way ratchets.
+
+---
+
+## Step 0 — Choose Adoption Scope
+
+Confirm which level applies (**default to Level 1** if the user did not specify):
+
+- **Level 1 — Code Guard & Hooks:** `rule0/guard.py` (`--check-diff` / `--check` / optional `extra_check_commands`), Git hooks/CI, Dev-Governance Air-Gap, and compact root `AGENTS.md`. Do **not** generate `spec/`, `docs/agents/DOMAIN_PROBES.md`, `queue.area_labels`, `queue.seam_files`, or `train` settings.
+- **Level 2 — + Living Specs (SDID) & Domain Probes:** Adds `spec/` (`rule0/spec.py`), optional `docs/agents/DOMAIN_PROBES.md`, and optional `rule0/ledger.py` for empirical/ML repos.
+- **Level 3 — + Multi-Worker Queue & Train:** Adds `queue` (`github`, `local`, or `custom` tracker), `queue.area_labels`, `queue.seam_files`, `train`, and `worktree` settings for parallel or remote workers.
 
 ---
 
@@ -17,17 +27,17 @@ Inspect the repository layout, build/test configuration, CI workflows, deploymen
 
 1. Identify:
    - Production source roots (`strict_src_dirs`) vs. dev/script roots (`scan_dirs`)
-   - Virtual environments (`venv_candidates`) and minimum Python version (`min_python_version`)
-   - Natural subsystem boundaries (`queue.area_labels`) and cross-cutting `queue.seam_files`
+   - Virtual environments (`venv_candidates`) and minimum Python version (`min_python_version`) — or `spec.source_extensions` / `rule0.extra_check_commands` for non-Python stacks
+   - *(Level 3 only)* Natural subsystem boundaries (`queue.area_labels`), cross-cutting `queue.seam_files`, and `queue.tracker_backend` (`github`, `local`, or `custom`)
    - Deployment artifacts (Dockerfiles, release bundles, packaged wheels/archives) that require the **Dev-Governance Air-Gap** (excluding `.rule0/`, `.agents/`, `docs/agents/`)
-2. Draft `.agents/rule0.json` using the repo's real layout (starting from `.rule0/examples/single-package/rule0.json` or `.rule0/examples/monorepo/rule0.json`) and validate it fail-closed:
+2. Draft a **minimal** `.agents/rule0.json` containing only the sections for the chosen level (referencing `.rule0/examples/single-package/rule0.json` or `.rule0/examples/monorepo/rule0.json`) and validate it fail-closed:
    ```bash
    python3 -c "import sys; from pathlib import Path; sys.path.insert(0, '.rule0'); from rule0.config import load_config; print(load_config(Path('.'), require_config=True).repo_name)"
    ```
 
 ---
 
-## Step 2 — Cold-Start Domain Probes (`docs/agents/DOMAIN_PROBES.md`)
+## Step 2 — Cold-Start Domain Probes (`docs/agents/DOMAIN_PROBES.md`) *(Optional / Level 2+)*
 
 Because what *"looking for trouble"* means depends entirely on the project's stack and failure modes, calibrate a starter `docs/agents/DOMAIN_PROBES.md` before running the first `looking-for-trouble` audit:
 
@@ -64,4 +74,4 @@ python3 .rule0/rule0/guard.py --repo-root . --list-data-swallowers <scan_dirs>
 
 1. Install portable Git hooks (`sh .rule0/enforcement/git-hooks/install_hooks.sh`) and wire `.rule0/enforcement/github-actions/rule0-ci.yml` (ensuring `submodules: recursive` on `actions/checkout`).
 2. Add `.rule0/`, `.agents/`, and `docs/agents/` to `.dockerignore` (set `check_dockerignore_airgap: true` when a `Dockerfile` exists) and any deploy archive exclusion list (verify via `--check-bundle <archive_or_dir>`).
-3. Add a compact root `AGENTS.md` (`< 24,000` bytes) linking `.rule0/standards/*`, `.agents/rule0.json`, and `docs/agents/DOMAIN_PROBES.md`, then run `rule0/guard.py --repo-root . --check --no-cache` to verify exit code `0`.
+3. Add a compact root `AGENTS.md` (`< 24,000` bytes) linking `.rule0/standards/*`, `.agents/rule0.json` (and `docs/agents/DOMAIN_PROBES.md` when created at Level 2+), then run `rule0/guard.py --repo-root . --check --no-cache` to verify exit code `0`.

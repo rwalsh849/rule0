@@ -32,7 +32,6 @@ if __package__ in (None, ""):
         sys.path.insert(0, _THIS_ROOT)
 
 from rule0.config import ProjectConfig, load_config
-from rule0.ledger import load_ledger_entries
 
 VALID_TIERS: frozenset[str] = frozenset(
     {
@@ -1396,6 +1395,8 @@ def _resolve_ledger_paths(
 
 
 def _load_ledger_outcomes(ledger_files: Sequence[Path], errors: List[str]) -> Dict[str, Set[str]]:
+    from rule0.ledger import load_ledger_entries
+
     outcomes: Dict[str, Set[str]] = {}
     for lp in ledger_files:
         if not lp.is_file():
