@@ -8,6 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import json
 from pathlib import Path
+import shlex
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 CONFIG_CANDIDATE_RELPATHS: Tuple[str, ...] = (
@@ -154,6 +155,7 @@ class Rule0Config:
     use_ast_cache: bool = True
     extra_checks_module: Optional[str] = None
     extra_check_commands: Tuple[Tuple[str, ...], ...] = ()
+    extra_check_command_timeout_seconds: int = 60
     required_governance_files: Tuple[str, ...] = ()
     domain_probes_doc: str = "docs/agents/DOMAIN_PROBES.md"
     locked_clean_paths: Tuple[str, ...] = ()
@@ -189,7 +191,8 @@ class TrainConfig:
     xdist_workers: int = 0
     guard_script: Optional[str] = None
     queue_script: Optional[str] = None
-    extra_validation_commands: Tuple[str, ...] = ()
+    test_command: Optional[Tuple[str, ...]] = None
+    extra_validation_commands: Tuple[Tuple[str, ...], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -209,6 +212,8 @@ class WorktreeConfig:
     bootstrap_hint_windows: str = ""
     remote_sandbox_env_marker: Optional[str] = None
     remote_sandbox_escalation_note: str = ""
+    auto_sync_fresh_worktree: bool = False
+    default_branch: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -292,6 +297,7 @@ _KNOWN_RULE0_KEYS = frozenset(
         "use_ast_cache",
         "extra_checks_module",
         "extra_check_commands",
+        "extra_check_command_timeout_seconds",
         "required_governance_files",
         "domain_probes_doc",
         "locked_clean_paths",
@@ -323,6 +329,7 @@ _KNOWN_TRAIN_KEYS = frozenset(
         "xdist_workers",
         "guard_script",
         "queue_script",
+        "test_command",
         "extra_validation_commands",
     }
 )
@@ -341,6 +348,8 @@ _KNOWN_WORKTREE_KEYS = frozenset(
         "bootstrap_hint_windows",
         "remote_sandbox_env_marker",
         "remote_sandbox_escalation_note",
+        "auto_sync_fresh_worktree",
+        "default_branch",
     }
 )
 _KNOWN_LEDGER_KEYS = frozenset(
@@ -547,6 +556,13 @@ def _parse_rule0_section(raw: Mapping[str, Any]) -> Rule0Config:
         extra_check_commands=_parse_extra_check_commands(raw["extra_check_commands"])
         if "extra_check_commands" in raw
         else defaults.extra_check_commands,
+        extra_check_command_timeout_seconds=_require_int(
+            raw["extra_check_command_timeout_seconds"],
+            "rule0.extra_check_command_timeout_seconds",
+            minimum=1,
+        )
+        if "extra_check_command_timeout_seconds" in raw
+        else defaults.extra_check_command_timeout_seconds,
         required_governance_files=_require_str_tuple(
             raw["required_governance_files"], "rule0.required_governance_files"
         )
@@ -630,6 +646,40 @@ def _parse_queue_section(raw: Mapping[str, Any]) -> QueueConfig:
     )
 
 
+def _parse_extra_validation_commands(raw: Any) -> Tuple[Tuple[str, ...], ...]:
+    if not isinstance(raw, list):
+        raise ConfigError(
+            f"Config field 'train.extra_validation_commands' must be a list of argv arrays or strings, "
+            f"got {type(raw).__name__}"
+        )
+    out: List[Tuple[str, ...]] = []
+    for idx, entry in enumerate(raw):
+        if isinstance(entry, list):
+            if not entry or not all(isinstance(tok, str) and tok.strip() for tok in entry):
+                raise ConfigError(
+                    f"Config field 'train.extra_validation_commands[{idx}]' must be a non-empty list of non-empty strings"
+                )
+            out.append(tuple(tok.strip() for tok in entry))
+        elif isinstance(entry, str):
+            try:
+                tokens = shlex.split(entry)
+            except ValueError as exc:
+                raise ConfigError(
+                    f"Config field 'train.extra_validation_commands[{idx}]' could not be tokenized: {exc}"
+                ) from exc
+            if not tokens:
+                raise ConfigError(
+                    f"Config field 'train.extra_validation_commands[{idx}]' must not be empty"
+                )
+            out.append(tuple(tokens))
+        else:
+            raise ConfigError(
+                f"Config field 'train.extra_validation_commands[{idx}]' must be a list of strings or a string, "
+                f"got {type(entry).__name__}"
+            )
+    return tuple(out)
+
+
 def _parse_train_section(raw: Mapping[str, Any]) -> TrainConfig:
     _reject_unknown_keys(raw, _KNOWN_TRAIN_KEYS, "train")
     defaults = TrainConfig()
@@ -646,6 +696,12 @@ def _parse_train_section(raw: Mapping[str, Any]) -> TrainConfig:
     queue_script = raw.get("queue_script")
     if queue_script is not None:
         queue_script = _require_str(queue_script, "train.queue_script")
+    test_command: Optional[Tuple[str, ...]] = None
+    if raw.get("test_command") is not None:
+        parsed_tc = _require_str_tuple(raw["test_command"], "train.test_command")
+        if not parsed_tc:
+            raise ConfigError("Config field 'train.test_command' must be non-empty when set")
+        test_command = parsed_tc
     return TrainConfig(
         base_branch=_require_str(raw["base_branch"], "train.base_branch")
         if "base_branch" in raw
@@ -665,9 +721,8 @@ def _parse_train_section(raw: Mapping[str, Any]) -> TrainConfig:
         else defaults.xdist_workers,
         guard_script=guard_script,
         queue_script=queue_script,
-        extra_validation_commands=_require_str_tuple(
-            raw["extra_validation_commands"], "train.extra_validation_commands"
-        )
+        test_command=test_command,
+        extra_validation_commands=_parse_extra_validation_commands(raw["extra_validation_commands"])
         if "extra_validation_commands" in raw
         else defaults.extra_validation_commands,
     )
@@ -725,6 +780,12 @@ def _parse_worktree_section(raw: Mapping[str, Any]) -> WorktreeConfig:
         )
         if "remote_sandbox_escalation_note" in raw
         else defaults.remote_sandbox_escalation_note,
+        auto_sync_fresh_worktree=_require_bool(raw["auto_sync_fresh_worktree"], "worktree.auto_sync_fresh_worktree")
+        if "auto_sync_fresh_worktree" in raw
+        else defaults.auto_sync_fresh_worktree,
+        default_branch=_require_str(raw["default_branch"], "worktree.default_branch")
+        if raw.get("default_branch") is not None
+        else None,
     )
 
 

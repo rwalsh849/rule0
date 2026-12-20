@@ -50,6 +50,7 @@
         "use_ast_cache": { "type": "boolean", "default": true },
         "extra_checks_module": { "type": ["string", "null"], "default": null },
         "extra_check_commands": { "type": "array", "items": { "type": "array", "items": { "type": "string" } }, "default": [] },
+        "extra_check_command_timeout_seconds": { "type": "integer", "minimum": 1, "default": 60 },
         "required_governance_files": { "type": "array", "items": { "type": "string" }, "default": [] },
         "domain_probes_doc": { "type": "string", "default": "docs/agents/DOMAIN_PROBES.md" },
         "locked_clean_paths": { "type": "array", "items": { "type": "string" }, "default": [] },
@@ -87,7 +88,8 @@
         "xdist_workers": { "type": "integer", "minimum": 0, "default": 0 },
         "guard_script": { "type": ["string", "null"], "default": null },
         "queue_script": { "type": ["string", "null"], "default": null },
-        "extra_validation_commands": { "type": "array", "items": { "type": "string" }, "default": [] }
+        "test_command": { "type": ["array", "null"], "items": { "type": "string" }, "default": null },
+        "extra_validation_commands": { "type": "array", "items": { "type": ["array", "string"] }, "default": [] }
       }
     },
     "worktree": {
@@ -107,7 +109,9 @@
         "bootstrap_hint_posix": { "type": "string", "default": "" },
         "bootstrap_hint_windows": { "type": "string", "default": "" },
         "remote_sandbox_env_marker": { "type": ["string", "null"], "default": null },
-        "remote_sandbox_escalation_note": { "type": "string", "default": "" }
+        "remote_sandbox_escalation_note": { "type": "string", "default": "" },
+        "auto_sync_fresh_worktree": { "type": "boolean", "default": false },
+        "default_branch": { "type": ["string", "null"], "default": null }
       }
     },
     "ledger": {

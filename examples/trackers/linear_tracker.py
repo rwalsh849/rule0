@@ -152,16 +152,39 @@ class LinearTrackerBackend:
             raise RuntimeError(f"Linear issue {clean_id!r} not found.")
         return str(issue["id"])
 
+    def _fetch_team_labels(self, team_id: str) -> List[Dict[str, Any]]:
+        nodes: List[Dict[str, Any]] = []
+        cursor: Optional[str] = None
+        for _ in range(50):
+            data = self._query(
+                "query($teamId: String!, $after: String) {"
+                "  team(id: $teamId) {"
+                "    labels(first: 100, after: $after) {"
+                "      nodes { id name }"
+                "      pageInfo { hasNextPage endCursor }"
+                "    }"
+                "  }"
+                "}",
+                {"teamId": team_id, "after": cursor},
+            )
+            conn = (data.get("team") or {}).get("labels") or {}
+            page_nodes = conn.get("nodes") or []
+            nodes.extend(n for n in page_nodes if isinstance(n, dict))
+            page_info = conn.get("pageInfo") or {}
+            if not page_info.get("hasNextPage"):
+                break
+            next_cursor = str(page_info.get("endCursor") or "").strip()
+            if not next_cursor or next_cursor == cursor:
+                break
+            cursor = next_cursor
+        return nodes
+
     def _resolve_label_ids(self, team_id: str, label_names: Sequence[str]) -> List[str]:
         wanted = [str(name).strip() for name in label_names if str(name).strip()]
         if not wanted:
             return []
-        data = self._query(
-            "query($teamId: String!) { team(id: $teamId) { labels { nodes { id name } } } }",
-            {"teamId": team_id},
-        )
-        nodes = ((data.get("team") or {}).get("labels") or {}).get("nodes") or []
-        by_name = {str(n["name"]): str(n["id"]) for n in nodes if isinstance(n, dict) and n.get("name") and n.get("id")}
+        nodes = self._fetch_team_labels(team_id)
+        by_name = {str(n["name"]): str(n["id"]) for n in nodes if n.get("name") and n.get("id")}
         missing = [name for name in wanted if name not in by_name]
         if missing:
             raise RuntimeError(f"Linear label(s) missing in team {self.team_key!r}: {missing} (run ensure-labels first)")
@@ -169,12 +192,8 @@ class LinearTrackerBackend:
 
     def ensure_labels(self, desired: Mapping[str, Mapping[str, str]]) -> Dict[str, Any]:
         team_id = self._resolve_team_id()
-        data = self._query(
-            "query($teamId: String!) { team(id: $teamId) { labels { nodes { id name } } } }",
-            {"teamId": team_id},
-        )
-        existing_nodes = ((data.get("team") or {}).get("labels") or {}).get("nodes") or []
-        existing = {str(n["name"]) for n in existing_nodes if isinstance(n, dict) and n.get("name")}
+        existing_nodes = self._fetch_team_labels(team_id)
+        existing = {str(n["name"]) for n in existing_nodes if n.get("name")}
         created: List[str] = []
         for name, spec in desired.items():
             if name in existing:
@@ -202,21 +221,34 @@ class LinearTrackerBackend:
         }
 
     def list_open_issues(self) -> List[Dict[str, Any]]:
-        data = self._query(
-            "query($key: String!) {"
-            "  issues(filter: { team: { key: { eq: $key } }, state: { type: { nin: [\"completed\", \"canceled\"] } } }) {"
-            "    nodes {"
-            "      identifier title description url"
-            "      state { type }"
-            "      labels { nodes { name } }"
-            "      inverseRelations { nodes { type issue { identifier } } }"
-            "    }"
-            "  }"
-            "}",
-            {"key": self.team_key},
-        )
-        nodes = (data.get("issues") or {}).get("nodes") or []
-        return [_normalize_linear_issue(node) for node in nodes if isinstance(node, dict)]
+        results: List[Dict[str, Any]] = []
+        cursor: Optional[str] = None
+        for _ in range(50):
+            data = self._query(
+                "query($key: String!, $after: String) {"
+                "  issues(first: 100, after: $after, filter: { team: { key: { eq: $key } }, state: { type: { nin: [\"completed\", \"canceled\"] } } }) {"
+                "    nodes {"
+                "      identifier title description url"
+                "      state { type }"
+                "      labels { nodes { name } }"
+                "      inverseRelations { nodes { type issue { identifier } } }"
+                "    }"
+                "    pageInfo { hasNextPage endCursor }"
+                "  }"
+                "}",
+                {"key": self.team_key, "after": cursor},
+            )
+            conn = data.get("issues") or {}
+            nodes = conn.get("nodes") or []
+            results.extend(_normalize_linear_issue(node) for node in nodes if isinstance(node, dict))
+            page_info = conn.get("pageInfo") or {}
+            if not page_info.get("hasNextPage"):
+                break
+            next_cursor = str(page_info.get("endCursor") or "").strip()
+            if not next_cursor or next_cursor == cursor:
+                break
+            cursor = next_cursor
+        return results
 
     def get_issue(self, issue_id: str) -> Dict[str, Any]:
         clean_id = str(issue_id).strip()
@@ -313,8 +345,30 @@ class LinearTrackerBackend:
                 {"id": issue_uuid, "input": patch},
             )
         if blocked_by is not None:
-            for blk in blocked_by:
-                blk_uuid = self._resolve_issue_uuid(blk)
+            desired_ids = {str(blk).strip() for blk in blocked_by if str(blk).strip()}
+            rel_data = self._query(
+                "query($id: String!) { issue(id: $id) { inverseRelations { nodes { id type issue { identifier } } } } }",
+                {"id": issue_uuid},
+            )
+            rel_nodes = ((rel_data.get("issue") or {}).get("inverseRelations") or {}).get("nodes") or []
+            existing_map: Dict[str, str] = {}
+            for rnode in rel_nodes:
+                if not isinstance(rnode, dict):
+                    continue
+                if str(rnode.get("type") or "").strip().lower() != "blocks":
+                    continue
+                src_ident = str(((rnode.get("issue") or {}).get("identifier")) or "").strip()
+                rel_id = str(rnode.get("id") or "").strip()
+                if src_ident and rel_id:
+                    existing_map[src_ident] = rel_id
+            for old_ident, rel_id in existing_map.items():
+                if old_ident not in desired_ids:
+                    self._query(
+                        "mutation($id: String!) { issueRelationDelete(id: $id) { success } }",
+                        {"id": rel_id},
+                    )
+            for blk_ident in sorted(desired_ids - set(existing_map.keys())):
+                blk_uuid = self._resolve_issue_uuid(blk_ident)
                 self._query(
                     "mutation($input: IssueRelationCreateInput!) {"
                     "  issueRelationCreate(input: $input) { success }"

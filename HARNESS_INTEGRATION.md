@@ -15,6 +15,13 @@ git submodule add https://github.com/rwalsh849/rule0.git .rule0
 git -C .rule0 checkout v0.12.1
 ```
 
+> **Alternative (No Submodule — `pip` / `uvx`):** Install the pure-stdlib console scripts directly from the pinned tag if you avoid Git submodules:
+> ```bash
+> pip install "git+https://github.com/rwalsh849/rule0.git@v0.12.1"
+> # or ephemeral:
+> uvx --from "git+https://github.com/rwalsh849/rule0.git@v0.12.1" rule0-guard --repo-root . --check
+> ```
+
 For existing ("brownfield") repositories or first-time setup, run the Cold-Start Onboarding skill ([`skills/adopt-rule0/SKILL.md`](skills/adopt-rule0/SKILL.md)) and `python3 .rule0/rule0/guard.py --repo-root . --baseline-report --json` to generate `.agents/rule0.json`, a tailored `docs/agents/DOMAIN_PROBES.md`, and decreasing-only brownfield ratchets (`locked_clean_paths` + `ratchet_caps`) without weakening `--check-diff` on new code.
 
 Then add two thin files inside the consumer repository:

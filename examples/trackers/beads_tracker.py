@@ -202,10 +202,13 @@ class BeadsTrackerBackend:
         if has_update:
             self.runner([self.bd_bin, *update_args], self.repo_root)
         if blocked_by is not None:
-            for blk in blocked_by:
-                clean_blk = str(blk).strip()
-                if clean_blk:
-                    self.runner([self.bd_bin, "dep", "add", clean_id, clean_blk, "--type", "blocks"], self.repo_root)
+            current = self.get_issue(clean_id)
+            existing_blockers = {str(b).strip() for b in (current.get("blocked_by") or []) if str(b).strip()}
+            desired_blockers = {str(b).strip() for b in blocked_by if str(b).strip()}
+            for old_blk in sorted(existing_blockers - desired_blockers):
+                self.runner([self.bd_bin, "dep", "remove", clean_id, old_blk], self.repo_root)
+            for new_blk in sorted(desired_blockers - existing_blockers):
+                self.runner([self.bd_bin, "dep", "add", clean_id, new_blk, "--type", "blocks"], self.repo_root)
         return self.get_issue(clean_id)
 
     def add_comment(self, issue_id: str, body: str) -> Dict[str, Any]:

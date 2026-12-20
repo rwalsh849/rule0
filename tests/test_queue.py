@@ -642,7 +642,7 @@ class TestReferenceTrackerTemplates(unittest.TestCase):
                 return {"issueUpdate": {"success": True, "issue": {"id": "uuid-2", "identifier": "ENG-2"}}}
             if "commentCreate" in query:
                 return {"commentCreate": {"success": True, "comment": {"id": "c-1"}}}
-            if "issues(filter:" in query:
+            if "issues(" in query:
                 return {
                     "issues": {
                         "nodes": [
@@ -757,6 +757,209 @@ class TestReferenceTrackerTemplates(unittest.TestCase):
         self.assertEqual(result, {})
         req = captured["req"]
         self.assertEqual(req.get_header("User-agent"), f"rule0-queue/{__version__}")
+
+    def test_resolve_tracker_hydrates_blocked_by_with_token_and_respects_override(self) -> None:
+        cfg = load_config(
+            REPO_ROOT,
+            config_path=REPO_ROOT / "examples" / "single-package" / "rule0.json",
+        )
+        t_with_tok = resolve_tracker(REPO_ROOT, cfg, repo_override="owner/repo", token="ghp_test")
+        self.assertIsInstance(t_with_tok, GitHubTrackerBackend)
+        self.assertTrue(t_with_tok.hydrate_blocked_by)
+
+        t_no_tok = resolve_tracker(REPO_ROOT, cfg, repo_override="owner/repo", token="")
+        self.assertIsInstance(t_no_tok, GitHubTrackerBackend)
+        self.assertFalse(t_no_tok.hydrate_blocked_by)
+
+        t_opt_out = resolve_tracker(
+            REPO_ROOT, cfg, repo_override="owner/repo", token="ghp_test", hydrate_blocked_by=False
+        )
+        self.assertIsInstance(t_opt_out, GitHubTrackerBackend)
+        self.assertFalse(t_opt_out.hydrate_blocked_by)
+
+    def test_mark_integrated_reports_newly_unblocked_on_train(self) -> None:
+        from rule0.queue import mark_integrated
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            t = LocalJsonlTrackerBackend(root, ".agents/local_queue.jsonl")
+            t.create_issue(title="Prereq", body="p", labels=["greenlit:cloud"])
+            t.create_issue(title="Child", body="c", labels=["greenlit:cloud"], blocked_by=["LOCAL-1"])
+            t.create_issue(title="WaitTwo", body="w", labels=["greenlit:cloud"], blocked_by=["LOCAL-1", "LOCAL-2"])
+
+            res = mark_integrated(
+                "local",
+                "",
+                issue_numbers=["LOCAL-1"],
+                branch="integrate/train",
+                commit="abcdef123456",
+                tracker=t,
+            )
+            self.assertEqual(
+                res["newly_unblocked_on_train"],
+                [{"number": "LOCAL-2", "title": "Child"}],
+            )
+
+    def test_cli_flag_context_and_complete_default_base_to_integration_branch(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / ".agents").mkdir()
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "queue": {
+                            "tracker_backend": "local",
+                            "local_queue_relpath": ".agents/local_queue.jsonl",
+                            "integration_branch": "integrate/next",
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            t = LocalJsonlTrackerBackend(root, ".agents/local_queue.jsonl")
+            t.create_issue(title="Item", body="b", labels=["greenlit:cloud"])
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = queue_main(
+                    [
+                        "--repo-dir",
+                        str(root),
+                        "complete",
+                        "LOCAL-1",
+                        "--branch",
+                        "feat/1",
+                        "--summary",
+                        "done",
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            payload = json.loads(buf.getvalue())
+            self.assertEqual(payload["base"], "integrate/next")
+
+    def test_linear_pagination_and_blocked_by_removal(self) -> None:
+        cfg = load_config(REPO_ROOT, require_config=True)
+        plugin = load_tracker_plugin(REPO_ROOT, "examples/trackers/linear_tracker.py", cfg)
+        cls = type(plugin)
+        calls: list[tuple[str, dict[str, object]]] = []
+
+        def fake_linear(query: str, variables: dict[str, object], api_key: str) -> dict[str, object]:
+            calls.append((query, variables))
+            if "issues(" in query:
+                if variables.get("after") is None:
+                    return {
+                        "issues": {
+                            "nodes": [
+                                {
+                                    "identifier": "ENG-1",
+                                    "title": "One",
+                                    "description": "",
+                                    "url": "",
+                                    "state": {"type": "started"},
+                                    "labels": {"nodes": []},
+                                    "inverseRelations": {"nodes": []},
+                                }
+                            ],
+                            "pageInfo": {"hasNextPage": True, "endCursor": "c1"},
+                        }
+                    }
+                return {
+                    "issues": {
+                        "nodes": [
+                            {
+                                "identifier": "ENG-2",
+                                "title": "Two",
+                                "description": "",
+                                "url": "",
+                                "state": {"type": "started"},
+                                "labels": {"nodes": []},
+                                "inverseRelations": {"nodes": []},
+                            }
+                        ],
+                        "pageInfo": {"hasNextPage": False, "endCursor": None},
+                    }
+                }
+            if "issueRelationDelete" in query:
+                return {"issueRelationDelete": {"success": True}}
+            if "issueRelationCreate" in query:
+                return {"issueRelationCreate": {"success": True}}
+            if "issue(id:" in query and "inverseRelations" in query:
+                return {
+                    "issue": {
+                        "id": "uuid-2",
+                        "identifier": "ENG-2",
+                        "title": "Two",
+                        "description": "",
+                        "url": "",
+                        "state": {"type": "started"},
+                        "labels": {"nodes": []},
+                        "inverseRelations": {
+                            "nodes": [{"id": "rel-old", "type": "blocks", "issue": {"identifier": "ENG-1"}}]
+                        },
+                    }
+                }
+            if "issue(id:" in query:
+                return {"issue": {"id": f"uuid-{variables['id']}", "identifier": variables["id"]}}
+            raise AssertionError(f"Unexpected Linear query: {query}")
+
+        tracker = cls(REPO_ROOT, api_key="lin_test", team_key="ENG", requester=fake_linear)
+        items = tracker.list_open_issues()
+        self.assertEqual([i["id"] for i in items], ["ENG-1", "ENG-2"])
+        tracker.update_issue("ENG-2", blocked_by=["ENG-3"])
+        self.assertTrue(any("issueRelationDelete" in q and v["id"] == "rel-old" for q, v in calls))
+        self.assertTrue(any("issueRelationCreate" in q for q, _ in calls))
+
+    def test_beads_update_removes_stale_blocked_by(self) -> None:
+        cfg = load_config(REPO_ROOT, require_config=True)
+        plugin = load_tracker_plugin(REPO_ROOT, "examples/trackers/beads_tracker.py", cfg)
+        cls = type(plugin)
+        cmds: list[list[str]] = []
+
+        def fake_runner(cmd: list[str], cwd: Path) -> str:
+            cmds.append(list(cmd))
+            if cmd[1] == "show":
+                return json.dumps(
+                    {
+                        "id": "bd-2",
+                        "title": "Task",
+                        "status": "open",
+                        "labels": [],
+                        "dependencies": [{"type": "blocks", "depends_on_id": "bd-old"}],
+                    }
+                )
+            return ""
+
+        tracker = cls(REPO_ROOT, runner=fake_runner)
+        tracker.update_issue("bd-2", blocked_by=["bd-new"])
+        self.assertTrue(any(c[1:5] == ["dep", "remove", "bd-2", "bd-old"] for c in cmds))
+        self.assertTrue(any(c[1:5] == ["dep", "add", "bd-2", "bd-new"] for c in cmds))
+
+    def test_probe_host_resources_darwin_dynamic_page_size(self) -> None:
+        class _Proc:
+            def __init__(self, returncode: int, stdout: str) -> None:
+                self.returncode = returncode
+                self.stdout = stdout
+
+        def _fake_run(cmd, **kwargs):
+            if cmd[0] == "vm_stat":
+                return _Proc(
+                    0,
+                    "Mach Virtual Memory Statistics: (page size of 4096 bytes)\n"
+                    "Pages free:                             262144.\n"
+                    "Pages inactive:                         262144.\n"
+                    "Pages speculative:                           0.\n",
+                )
+            return _Proc(1, "")
+
+        with (
+            mock.patch("rule0.queue.platform.system", return_value="Darwin"),
+            mock.patch("rule0.queue.os.cpu_count", return_value=8),
+            mock.patch("rule0.queue.os.sysconf_names", {}),
+            mock.patch("rule0.queue.subprocess.run", side_effect=_fake_run),
+        ):
+            res = probe_host_resources()
+        self.assertEqual(res["status"], "ok")
+        self.assertEqual(res["free_ram_gb"], 2.0)
 
 
 if __name__ == "__main__":

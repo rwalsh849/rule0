@@ -1034,7 +1034,14 @@ def audit_repo_rule0_invariants(
                 encoding="utf-8",
                 errors="replace",
                 check=False,
+                timeout=r0.extra_check_command_timeout_seconds,
             )
+        except subprocess.TimeoutExpired:
+            violations.append(
+                f"[ExtraCheckCommand] Command `{cmd_display}` timed out after "
+                f"{r0.extra_check_command_timeout_seconds}s"
+            )
+            continue
         except OSError as exc:
             violations.append(f"[ExtraCheckCommand] Failed executing `{cmd_display}`: {exc}")
             continue
@@ -1061,7 +1068,19 @@ def _resolve_diff_base_ref(root: Path, base_ref: Optional[str] = None) -> Option
         if proc.returncode != 0:
             raise RuntimeError(f"Explicit --base-ref {base_ref!r} could not be resolved: {proc.stderr.strip()}")
         return base_ref
-    for cand in ("origin/main", "main", "HEAD"):
+    candidates: List[str] = []
+    sym = subprocess.run(
+        ["git", "-C", str(root), "symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if sym.returncode == 0 and sym.stdout.strip():
+        candidates.append(sym.stdout.strip())
+    for fallback in ("origin/main", "origin/master", "main", "master", "HEAD"):
+        if fallback not in candidates:
+            candidates.append(fallback)
+    for cand in candidates:
         proc = subprocess.run(
             ["git", "-C", str(root), "rev-parse", "--verify", cand],
             capture_output=True,

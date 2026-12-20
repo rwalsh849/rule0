@@ -2,11 +2,10 @@
 
 Coordinates local workstations and stateless remote sandboxes (Devin, Antigravity Cloud,
 Codex Cloud, CI workers) via GitHub Issues, PRs, and `.agents/rule0.json`:
-  - Canonical workflow/queue labels + per-repo `area:*` path-glob inference
-  - Target-file overlap locking with fail-closed `area:*` fallback
-  - `flag-context` / `handoff` Draft PR remote-to-local escalation
-  - Rolling integration train (`retarget-pr`, `mark-integrated`, `resolve`, `reconcile-merged`)
-  - Worktrain ordered Sub-Issue / `blockedBy` DAG commands
+  - Canonical workflow/queue labels + per-repo `area:*` path-glob inference (`ensure-labels`)
+  - Target-file overlap locking with fail-closed `area:*` fallback (`list`, `view`, `create`, `claim`)
+  - `flag-context` / `complete` Draft PR remote-to-local escalation & PR creation
+  - Rolling integration train helpers (`retarget-pr`, `promote`, `mark-integrated`, `resolve`)
   - Fail-closed host resource telemetry probe for `dispatch-plan`
 """
 
@@ -761,13 +760,15 @@ def resolve_tracker(
     repo_override: Optional[str] = None,
     token: Optional[str] = None,
     requester: GitHubRequester = default_github_request,
+    hydrate_blocked_by: Optional[bool] = None,
 ) -> IssueTrackerBackend:
     """Resolve the configured issue tracker backend (`github`, `local`, or `custom`)."""
     backend = cfg.queue.tracker_backend
     if backend == "github":
         slug = _resolve_repo_slug(repo_override, cfg)
         eff_token = resolve_github_token() if token is None else token
-        return GitHubTrackerBackend(slug, eff_token, requester=requester)
+        eff_hydrate = bool(str(eff_token or "").strip()) if hydrate_blocked_by is None else bool(hydrate_blocked_by)
+        return GitHubTrackerBackend(slug, eff_token, requester=requester, hydrate_blocked_by=eff_hydrate)
     if backend == "local":
         return LocalJsonlTrackerBackend(repo_dir, cfg.queue.local_queue_relpath)
     if backend == "custom":
@@ -1013,6 +1014,74 @@ def _git_verify_commit_on_ref(repo_dir: Path, commit: str, ref: str) -> None:
         raise WorkQueueError(f"Fail-closed: commit {commit!r} is NOT an ancestor of {ref!r}.")
 
 
+def _resolve_origin_default_ref(repo_dir: Path) -> str:
+    env = _non_interactive_git_env()
+    sym = subprocess.run(
+        ["git", "-C", str(repo_dir), "symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
+    if sym.returncode == 0 and sym.stdout.strip():
+        return sym.stdout.strip()
+    for cand in ("origin/main", "origin/master"):
+        proc = subprocess.run(
+            ["git", "-C", str(repo_dir), "rev-parse", "--verify", cand],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=env,
+        )
+        if proc.returncode == 0:
+            return cand
+    return "origin/main"
+
+
+def _compute_newly_unblocked_on_train(
+    tracker: IssueTrackerBackend,
+    newly_integrated_ids: Set[str],
+) -> List[Dict[str, Any]]:
+    if not newly_integrated_ids:
+        return []
+    open_issues = tracker.list_open_issues()
+    open_by_id: Dict[str, Dict[str, Any]] = {}
+    for it in open_issues:
+        iid = str(it.get("id") or it.get("number") or "").strip()
+        if iid:
+            open_by_id[iid] = it
+    unlocked: List[Dict[str, Any]] = []
+    for iid, it in sorted(open_by_id.items()):
+        if iid in newly_integrated_ids:
+            continue
+        labels = set(_extract_label_names(it))
+        if INTEGRATED_TRAIN_LABEL in labels:
+            continue
+        blockers = [str(b).strip() for b in (it.get("blocked_by") or []) if str(b).strip()]
+        if not blockers:
+            continue
+        if not (set(blockers) & newly_integrated_ids):
+            continue
+        all_satisfied = True
+        for blk in blockers:
+            if blk in newly_integrated_ids:
+                continue
+            blk_issue = open_by_id.get(blk)
+            if blk_issue is None:
+                continue
+            if INTEGRATED_TRAIN_LABEL not in set(_extract_label_names(blk_issue)):
+                all_satisfied = False
+                break
+        if all_satisfied:
+            unlocked.append(
+                {
+                    "number": _normalize_id_arg(it.get("number", iid)),
+                    "title": str(it.get("title") or ""),
+                }
+            )
+    return unlocked
+
+
 def mark_integrated(
     repo: str,
     token: str,
@@ -1031,6 +1100,7 @@ def mark_integrated(
         _git_verify_commit_on_ref(repo_dir or Path.cwd(), commit, f"origin/{branch.removeprefix('origin/')}")
     eff_tracker = _resolve_effective_tracker(repo, token, requester, tracker)
     updated: List[Dict[str, Any]] = []
+    integrated_ids: Set[str] = set()
     for raw_num in issue_numbers:
         num = _normalize_id_arg(raw_num)
         issue = eff_tracker.get_issue(str(num))
@@ -1046,7 +1116,9 @@ def mark_integrated(
             note += f". {summary}"
         eff_tracker.add_comment(str(num), note)
         updated.append({"number": num, "labels": new_labels})
-    return {"branch": branch, "commit": commit or "", "issues": updated, "newly_unblocked_on_train": []}
+        integrated_ids.add(str(num))
+    newly_unblocked = _compute_newly_unblocked_on_train(eff_tracker, integrated_ids)
+    return {"branch": branch, "commit": commit or "", "issues": updated, "newly_unblocked_on_train": newly_unblocked}
 
 
 def resolve_issues(
@@ -1058,12 +1130,15 @@ def resolve_issues(
     pr: Optional[int] = None,
     summary: str = "",
     verify_on_main: bool = False,
+    base_ref: Optional[str] = None,
     repo_dir: Optional[Path] = None,
     requester: GitHubRequester = default_github_request,
     tracker: Optional[IssueTrackerBackend] = None,
 ) -> Dict[str, Any]:
     if verify_on_main and commit:
-        _git_verify_commit_on_ref(repo_dir or Path.cwd(), commit, "origin/main")
+        eff_repo_dir = repo_dir or Path.cwd()
+        eff_ref = base_ref or _resolve_origin_default_ref(eff_repo_dir)
+        _git_verify_commit_on_ref(eff_repo_dir, commit, eff_ref)
     eff_tracker = _resolve_effective_tracker(repo, token, requester, tracker)
     strip_set = set(TRANSIENT_LOCK_LABELS) | {INTEGRATED_TRAIN_LABEL} | CLOUD_CLAIMABLE_LABELS | {"greenlit:local"}
     resolved: List[int | str] = []
@@ -1226,13 +1301,22 @@ def probe_host_resources() -> Dict[str, Any]:
         elif platform.system() == "Darwin":
             vm = subprocess.run(["vm_stat"], capture_output=True, text=True, check=False, timeout=5)
             if vm.returncode == 0:
-                pages_free = 0
-                for line in vm.stdout.splitlines():
-                    if line.startswith(("Pages free:", "Pages inactive:", "Pages speculative:")):
-                        m = re.search(r"(\d+)", line)
-                        if m:
-                            pages_free += int(m.group(1))
-                free_ram_gb = round((pages_free * 16384) / (1024**3), 2)
+                lines = vm.stdout.splitlines()
+                page_size: Optional[int] = None
+                if hasattr(os, "sysconf") and "SC_PAGE_SIZE" in os.sysconf_names:
+                    page_size = int(os.sysconf("SC_PAGE_SIZE"))
+                if (page_size is None or page_size <= 0) and lines:
+                    pm = re.search(r"page size of (\d+) bytes", lines[0])
+                    if pm:
+                        page_size = int(pm.group(1))
+                if page_size and page_size > 0:
+                    pages_free = 0
+                    for line in lines:
+                        if line.startswith(("Pages free:", "Pages inactive:", "Pages speculative:")):
+                            m = re.search(r"(\d+)", line)
+                            if m:
+                                pages_free += int(m.group(1))
+                    free_ram_gb = round((pages_free * page_size) / (1024**3), 2)
     except (OSError, subprocess.SubprocessError, ValueError):
         free_ram_gb = None
 
@@ -1260,6 +1344,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--repo", default=None, help="GitHub repository slug (owner/name); overrides rule0.json")
     parser.add_argument("--repo-dir", default=".", help="Local repository root containing .agents/rule0.json")
     parser.add_argument("--config", default=None, help="Explicit path to rule0.json")
+    parser.add_argument(
+        "--no-hydrate-blocked-by",
+        action="store_true",
+        help="Skip GitHub GraphQL blockedBy hydration when listing/claiming issues.",
+    )
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("ensure-labels")
@@ -1291,14 +1380,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_flag.add_argument("--reason", required=True)
     p_flag.add_argument("--branch", default="")
     p_flag.add_argument("--validation-plan", default="")
-    p_flag.add_argument("--base", default="main")
+    p_flag.add_argument("--base", default=None)
     p_flag.add_argument("--create-draft-pr", action="store_true")
 
     p_comp = sub.add_parser("complete")
     p_comp.add_argument("issue", type=str)
     p_comp.add_argument("--branch", required=True)
     p_comp.add_argument("--summary", required=True)
-    p_comp.add_argument("--base", default="main")
+    p_comp.add_argument("--base", default=None)
     p_comp.add_argument("--env", choices=("cloud", "local"), default="cloud")
     p_comp.add_argument("--also-closes", nargs="*", type=str, default=[])
     p_comp.add_argument("--create-pr", action="store_true")
@@ -1338,7 +1427,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     try:
         repo_dir = Path(args.repo_dir).resolve()
         cfg = load_config(repo_dir, config_path=Path(args.config) if args.config else None)
-        tracker = resolve_tracker(repo_dir, cfg, repo_override=args.repo)
+        tracker = resolve_tracker(
+            repo_dir,
+            cfg,
+            repo_override=args.repo,
+            hydrate_blocked_by=False if args.no_hydrate_blocked_by else None,
+        )
         target = _tracker_target_name(tracker)
 
         if args.command == "ensure-labels":
@@ -1373,6 +1467,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 tracker=tracker,
             )
         elif args.command == "flag-context":
+            eff_base = args.base if args.base is not None else (cfg.queue.integration_branch or "main")
             out = flag_context(
                 target,
                 cfg,
@@ -1382,11 +1477,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 reason=args.reason,
                 branch=args.branch,
                 validation_plan=args.validation_plan,
-                base=args.base,
+                base=eff_base,
                 create_draft_pr=args.create_draft_pr,
                 tracker=tracker,
             )
         elif args.command == "complete":
+            eff_base = args.base if args.base is not None else (cfg.queue.integration_branch or "main")
             out = complete_issue(
                 target,
                 cfg,
@@ -1394,7 +1490,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 issue_number=args.issue,
                 branch=args.branch,
                 summary=args.summary,
-                base=args.base,
+                base=eff_base,
                 env=args.env,
                 also_closes=args.also_closes,
                 create_pr=args.create_pr,

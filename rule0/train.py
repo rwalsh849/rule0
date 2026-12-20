@@ -19,7 +19,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shlex
 import subprocess
 import sys
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
@@ -32,7 +31,7 @@ if __package__ in (None, ""):
 from rule0.config import ProjectConfig, load_config
 
 _MAIN_MERGE_SUBJECT_RE = re.compile(
-    r"^Merge (?:remote-tracking branch 'origin/main'|branch 'main'|origin/main)\b"
+    r"^Merge (?:remote-tracking branch 'origin/(?:main|master)'|branch '(?:main|master)'|origin/(?:main|master))\b"
 )
 _PYTEST_SUMMARY_COUNT_RE = re.compile(r"(\d+)\s+(passed|failed|skipped|errors?|xfailed|xpassed)\b")
 
@@ -105,11 +104,11 @@ def _validate_inputs(
     base: str,
     xdist_workers: int,
     drift_cap_prs: int,
-    mark_integrated: Sequence[int],
+    mark_integrated: Sequence[int | str],
     *,
     push: bool,
     dry_run: bool,
-) -> Tuple[List[int], str, List[int]]:
+) -> Tuple[List[int], str, List[str]]:
     clean_prs: List[int] = []
     for raw_pr in prs:
         pr_num = int(raw_pr)
@@ -129,19 +128,32 @@ def _validate_inputs(
     if int(drift_cap_prs) < 1:
         raise TrainSweepError(f"--drift-cap-prs must be >= 1 (got {drift_cap_prs}).")
 
-    clean_issues: List[int] = []
+    clean_issues: List[str] = []
     for raw_issue in mark_integrated:
-        issue_num = int(raw_issue)
-        if issue_num <= 0:
-            raise TrainSweepError(f"Issue numbers must be positive integers (got {raw_issue}).")
-        if issue_num not in clean_issues:
-            clean_issues.append(issue_num)
+        issue_key = str(raw_issue).strip()
+        if not issue_key:
+            raise TrainSweepError(f"Issue IDs must be non-empty strings (got {raw_issue!r}).")
+        if re.fullmatch(r"-?\d+", issue_key) and int(issue_key) <= 0:
+            raise TrainSweepError(f"Numeric issue IDs must be positive (got {raw_issue!r}).")
+        if issue_key not in clean_issues:
+            clean_issues.append(issue_key)
 
     if clean_issues and (not push) and (not dry_run):
         raise TrainSweepError(
             "--mark-integrated requires --push so origin/<base> contains the train commit for --verify-on-branch."
         )
     return clean_prs, clean_base, clean_issues
+
+
+def _resolve_origin_default_ref(runner: CommandRunner, repo_dir: Path) -> str:
+    sym = runner(["git", "symbolic-ref", "--short", "refs/remotes/origin/HEAD"], repo_dir, None)
+    if sym.returncode == 0 and sym.stdout.strip().startswith("origin/"):
+        return sym.stdout.strip()
+    for cand in ("origin/main", "origin/master"):
+        chk = runner(["git", "rev-parse", "--verify", cand], repo_dir, None)
+        if chk.returncode == 0:
+            return cand
+    return "origin/main"
 
 
 def _ensure_clean_tree(runner: CommandRunner, repo_dir: Path) -> None:
@@ -154,10 +166,15 @@ def _ensure_clean_tree(runner: CommandRunner, repo_dir: Path) -> None:
         )
 
 
-def _count_prs_ahead_of_main(runner: CommandRunner, repo_dir: Path, ref: str) -> int:
+def _count_prs_ahead_of_main(
+    runner: CommandRunner,
+    repo_dir: Path,
+    ref: str,
+    default_ref: str = "origin/main",
+) -> int:
     res = _run_checked(
         runner,
-        ["git", "log", "--format=%s", "--merges", "--first-parent", f"origin/main..{ref}"],
+        ["git", "log", "--format=%s", "--merges", "--first-parent", f"{default_ref}..{ref}"],
         repo_dir,
     )
     subjects = [line.strip() for line in res.stdout.splitlines() if line.strip()]
@@ -191,17 +208,18 @@ def _sync_origin_and_check_drift(
     merge_main: bool,
 ) -> Dict[str, Any]:
     _run_checked(runner, ["git", "fetch", "origin", "--prune"], repo_dir)
-    _run_checked(runner, ["git", "rev-parse", "--verify", "origin/main"], repo_dir)
+    default_ref = _resolve_origin_default_ref(runner, repo_dir)
+    _run_checked(runner, ["git", "rev-parse", "--verify", default_ref], repo_dir)
     origin_base = f"origin/{base}"
     pre_sweep_sha = _run_checked(runner, ["git", "rev-parse", "--verify", origin_base], repo_dir).stdout.strip()
 
-    ahead_res = _run_checked(runner, ["git", "rev-list", "--count", f"{origin_base}..origin/main"], repo_dir)
+    ahead_res = _run_checked(runner, ["git", "rev-list", "--count", f"{origin_base}..{default_ref}"], repo_dir)
     origin_main_ahead = int(ahead_res.stdout.strip() or "0")
     if origin_main_ahead > 0 and not merge_main:
         raise TrainSweepError(
-            f"origin/main is ahead of {origin_base} by {origin_main_ahead} commit(s); "
-            f"merge origin/main into {base} first or pass --merge-main.",
-            details={"origin_main_ahead": origin_main_ahead, "base": base},
+            f"{default_ref} is ahead of {origin_base} by {origin_main_ahead} commit(s); "
+            f"merge {default_ref} into {base} first or pass --merge-main.",
+            details={"origin_main_ahead": origin_main_ahead, "base": base, "default_ref": default_ref},
         )
 
     local_ref_check = runner(["git", "show-ref", "--verify", "--quiet", f"refs/heads/{base}"], repo_dir, None)
@@ -215,12 +233,12 @@ def _sync_origin_and_check_drift(
                 details={"local_unpushed_commits": unpushed_count, "base": base},
             )
 
-    prs_ahead_before = _count_prs_ahead_of_main(runner, repo_dir, origin_base)
+    prs_ahead_before = _count_prs_ahead_of_main(runner, repo_dir, origin_base, default_ref=default_ref)
     if not dry_run:
         _run_checked(runner, ["git", "checkout", "-B", base, origin_base], repo_dir)
         if origin_main_ahead > 0 and merge_main:
             merge_res = runner(
-                ["git", "merge", "--no-ff", "origin/main", "-m", f"Merge origin/main into {base}"],
+                ["git", "merge", "--no-ff", default_ref, "-m", f"Merge {default_ref} into {base}"],
                 repo_dir,
                 None,
             )
@@ -330,12 +348,37 @@ def _run_validation_suite(
             details={"stage": "rule0", "rule0_ok": False},
         )
 
-    for raw_cmd in tcfg.extra_validation_commands:
-        tokens = shlex.split(raw_cmd)
-        _run_checked(runner, tokens, repo_dir, details={"stage": "extra_validation", "command": raw_cmd})
+    for cmd_tokens in tcfg.extra_validation_commands:
+        _run_checked(
+            runner,
+            list(cmd_tokens),
+            repo_dir,
+            details={"stage": "extra_validation", "command": " ".join(cmd_tokens)},
+        )
 
     if skip_full_tests and not tests:
         return True, {"status": "skipped", "reason": "--skip-full-tests", "command": []}
+
+    test_env = {
+        "OMP_NUM_THREADS": "1",
+        "MKL_NUM_THREADS": "1",
+        "OPENBLAS_NUM_THREADS": "1",
+        **tcfg.pytest_env,
+    }
+    if tcfg.test_command is not None:
+        test_cmd: List[str] = [*tcfg.test_command, *tests]
+        test_res = runner(test_cmd, repo_dir, test_env)
+        summary = {
+            "status": "passed" if test_res.returncode == 0 else "failed",
+            "command": test_cmd,
+            "output_tail": "\n".join((test_res.stdout or test_res.stderr or "").splitlines()[-5:]),
+        }
+        if test_res.returncode != 0:
+            raise TrainSweepError(
+                _format_cmd_failure(test_cmd, test_res),
+                details={"stage": "tests", "rule0_ok": True, "test_summary": summary},
+            )
+        return True, summary
 
     pytest_cmd: List[str] = [python_exe, "-m", "pytest"]
     if xdist_workers > 0:
@@ -343,13 +386,7 @@ def _run_validation_suite(
     pytest_cmd.extend(tcfg.pytest_extra_args)
     pytest_cmd.extend(tests)
 
-    pytest_env = {
-        "OMP_NUM_THREADS": "1",
-        "MKL_NUM_THREADS": "1",
-        "OPENBLAS_NUM_THREADS": "1",
-        **tcfg.pytest_env,
-    }
-    pytest_res = runner(pytest_cmd, repo_dir, pytest_env)
+    pytest_res = runner(pytest_cmd, repo_dir, test_env)
     summary = _parse_pytest_summary(
         pytest_res.stdout or pytest_res.stderr,
         pytest_cmd,
@@ -372,7 +409,7 @@ def run_sweep(
     skip_full_tests: bool = False,
     skip_retarget: bool = False,
     push: bool = False,
-    mark_integrated: Sequence[int] = (),
+    mark_integrated: Sequence[int | str] = (),
     dry_run: bool = False,
     merge_main: bool = False,
     drift_cap_prs: Optional[int] = None,
@@ -440,14 +477,15 @@ def run_sweep(
         details["rolled_back_to"] = pre_sweep_sha if rolled_back else None
         raise TrainSweepError(str(exc), details=details) from exc
 
-    prs_ahead_of_main = _count_prs_ahead_of_main(runner, resolved_repo, "HEAD")
+    default_ref = _resolve_origin_default_ref(runner, resolved_repo)
+    prs_ahead_of_main = _count_prs_ahead_of_main(runner, resolved_repo, "HEAD", default_ref=default_ref)
     pushed = False
     if push:
         _run_checked(runner, ["git", "push", "origin", clean_base], resolved_repo, details={"stage": "push"})
         pushed = True
 
     unlocked_issues: List[Dict[str, Any]] = []
-    marked_issues: List[int] = []
+    marked_issues: List[str] = []
     if clean_issues:
         eff_q = _resolve_helper_script(resolved_repo, cfg.train.queue_script, "queue.py")
         cmd = [
@@ -468,7 +506,7 @@ def run_sweep(
         res = _run_checked(runner, cmd, resolved_repo, details={"stage": "mark-integrated"})
         payload = json.loads(res.stdout or "{}")
         unlocked_issues = [x for x in (payload.get("newly_unblocked_on_train") or []) if isinstance(x, dict)]
-        marked_issues = [int(x["number"]) for x in (payload.get("issues") or []) if isinstance(x, dict) and "number" in x]
+        marked_issues = [str(x["number"]) for x in (payload.get("issues") or []) if isinstance(x, dict) and "number" in x]
 
     return {
         "status": "swept",
@@ -494,10 +532,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--base", default=None)
     parser.add_argument("--tests", nargs="*", default=[])
     parser.add_argument("--xdist-workers", type=int, default=None)
-    parser.add_argument("--skip-full-tests", "--skip-full-t0", dest="skip_full_tests", action="store_true")
+    parser.add_argument("--skip-full-tests", dest="skip_full_tests", action="store_true")
     parser.add_argument("--skip-retarget", action="store_true")
     parser.add_argument("--push", action="store_true")
-    parser.add_argument("--mark-integrated", nargs="*", type=int, default=[])
+    parser.add_argument("--mark-integrated", nargs="*", type=str, default=[])
     parser.add_argument("--merge-main", action="store_true")
     parser.add_argument("--drift-cap-prs", type=int, default=None)
     parser.add_argument("--repo-dir", default=".")

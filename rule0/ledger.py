@@ -18,6 +18,7 @@ import re
 import shutil
 import stat
 import subprocess
+import tempfile
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 logger = logging.getLogger(__name__)
@@ -31,7 +32,44 @@ VALID_RUN_STATUSES: frozenset[str] = frozenset(
         "rejected_dead_end",
     }
 )
+DEFAULT_LEDGER_FILENAME = "ledger.jsonl"
+LEGACY_LEDGER_FILENAME = "experiment_ledger.jsonl"
 LOCKED_CHECKPOINTS_FILENAME = "locked_checkpoints.json"
+
+
+def _atomic_write_text(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Optional[Path] = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=str(path.parent),
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as fh:
+            tmp_path = Path(fh.name)
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(str(tmp_path), str(path))
+    except BaseException:
+        if tmp_path is not None and tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _resolve_ledger_path(bench_dir: Path, ledger_filename: Optional[str]) -> Path:
+    if ledger_filename is not None:
+        return bench_dir / ledger_filename
+    primary = bench_dir / DEFAULT_LEDGER_FILENAME
+    if primary.is_file():
+        return primary
+    legacy = bench_dir / LEGACY_LEDGER_FILENAME
+    if legacy.is_file():
+        return legacy
+    return primary
 _LOCK_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{1,127}$")
 _MLFLOW_UNSAFE_KEY_RE = re.compile(r"[^a-zA-Z0-9_\-./]+")
 _MULTI_UNDERSCORE_RE = re.compile(r"_+")
@@ -271,9 +309,8 @@ def upsert_experiment_run(
     if not replaced:
         updated.append(normalized)
 
-    ledger_path.parent.mkdir(parents=True, exist_ok=True)
     body = "\n".join(json.dumps(r, ensure_ascii=True, allow_nan=False) for r in updated) + "\n"
-    ledger_path.write_text(body, encoding="utf-8")
+    _atomic_write_text(ledger_path, body)
     return normalized
 
 
@@ -312,7 +349,7 @@ def lock_checkpoint(
     code_relpaths: Sequence[str] = (),
     notes: str = "",
     bench_dir: Path,
-    ledger_filename: str = "experiment_ledger.jsonl",
+    ledger_filename: Optional[str] = None,
     repo_root: Path,
     vault_root: Path,
 ) -> Dict[str, Any]:
@@ -326,10 +363,11 @@ def lock_checkpoint(
     if any(str(lk.get("lock_id") or "") == lock_id for lk in existing_locks):
         raise ValueError(f"Checkpoint lock_id {lock_id!r} already exists (locks are immutable).")
 
-    ledger_rows = load_ledger_entries(bench_dir / ledger_filename)
+    resolved_ledger_path = _resolve_ledger_path(bench_dir, ledger_filename)
+    ledger_rows = load_ledger_entries(resolved_ledger_path)
     run_record = next((r for r in ledger_rows if r.get("run_id") == run_id), None)
     if run_record is None:
-        raise ValueError(f"Unknown run_id {run_id!r} in {bench_dir / ledger_filename}")
+        raise ValueError(f"Unknown run_id {run_id!r} in {resolved_ledger_path}")
 
     root_res = repo_root.resolve()
     ledger_artifact_shas = dict(run_record.get("model_artifact_sha256s") or {})
@@ -397,9 +435,9 @@ def lock_checkpoint(
         "suite": str(run_record.get("suite") or bench_dir.name),
         "locks": existing_locks + [entry],
     }
-    (bench_dir / LOCKED_CHECKPOINTS_FILENAME).write_text(
+    _atomic_write_text(
+        bench_dir / LOCKED_CHECKPOINTS_FILENAME,
         json.dumps(manifest_payload, indent=2, ensure_ascii=True, allow_nan=False) + "\n",
-        encoding="utf-8",
     )
     return entry
 
@@ -408,7 +446,7 @@ def verify_locked_checkpoints(
     bench_dir: Path,
     *,
     vault_root: Path,
-    ledger_filename: str = "experiment_ledger.jsonl",
+    ledger_filename: Optional[str] = None,
     require_vault_files: bool = False,
 ) -> Dict[str, Any]:
     """Verify tamper-evident content hashes, ledger run linkage, and vaulted read-only copies."""
@@ -417,7 +455,7 @@ def verify_locked_checkpoints(
         return {"ok": True, "lock_count": 0, "issues": []}
 
     locks = load_locked_checkpoints(bench_dir)
-    ledger_runs = {str(r["run_id"]): r for r in load_ledger_entries(Path(bench_dir) / ledger_filename)}
+    ledger_runs = {str(r["run_id"]): r for r in load_ledger_entries(_resolve_ledger_path(Path(bench_dir), ledger_filename))}
     issues: List[str] = []
     for lk in locks:
         lid = str(lk.get("lock_id") or "")

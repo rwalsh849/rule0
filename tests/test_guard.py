@@ -945,6 +945,30 @@ class TestRule0GuardDualProfile(unittest.TestCase):
             ).stdout.strip()
             self.assertEqual(configured, ".rule0/enforcement/git-hooks")
 
+    def test_extra_check_commands_timeout_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / ".agents").mkdir()
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "rule0": {
+                            "scan_dirs": [],
+                            "check_runtime_airgap": False,
+                            "extra_check_command_timeout_seconds": 1,
+                            "extra_check_commands": [[sys.executable, "-c", "import time; time.sleep(5)"]],
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            viols = audit_repo_rule0_invariants(root, use_cache=False)
+            self.assertTrue(
+                any("[ExtraCheckCommand]" in v and "timed out" in v for v in viols),
+                viols,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

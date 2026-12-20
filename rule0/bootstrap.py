@@ -73,40 +73,73 @@ def _has_unique_unmerged_commits(
     return any(line.strip().startswith("+") for line in out.splitlines())
 
 
-def sync_primary_main_checkout(main_repo: Path) -> str:
-    """Fast-forward/align a clean primary checkout on `main` when it has zero unique `+` commits."""
+def _resolve_default_branch(repo_dir: Path, configured: Optional[str] = None) -> Tuple[str, str]:
+    """Return `(branch_name, origin_ref)` honoring config, `origin/HEAD`, `origin/main`, then `origin/master`."""
+    if configured and configured.strip():
+        clean = configured.strip().removeprefix("origin/").removeprefix("refs/heads/")
+        return clean, f"origin/{clean}"
+    rc_sym, sym_out, _ = _run_git(repo_dir, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
+    if rc_sym == 0 and sym_out.startswith("origin/"):
+        branch = sym_out.removeprefix("origin/")
+        if branch:
+            return branch, sym_out
+    for cand in ("main", "master"):
+        rc_ref, _, _ = _run_git(repo_dir, ["rev-parse", "--verify", f"origin/{cand}"])
+        if rc_ref == 0:
+            return cand, f"origin/{cand}"
+    return "main", "origin/main"
+
+
+def _resolve_git_dir(repo_dir: Path) -> Optional[Path]:
+    rc, out, _ = _run_git(repo_dir, ["rev-parse", "--git-dir"])
+    if rc != 0 or not out:
+        return None
+    cand = Path(out)
+    return cand.resolve() if cand.is_absolute() else (repo_dir / cand).resolve()
+
+
+def sync_primary_main_checkout(main_repo: Path, *, default_branch: Optional[str] = None) -> str:
+    """Fast-forward/align a clean primary checkout on the default branch when it has zero unique `+` commits."""
     if not main_repo.is_dir() or not (main_repo / ".git").exists():
         return "absent"
+    target_branch, origin_ref = _resolve_default_branch(main_repo, default_branch)
     rc_br, branch, _ = _run_git(main_repo, ["rev-parse", "--abbrev-ref", "HEAD"])
-    if rc_br != 0 or branch != "main":
-        return "skipped_non_main"
+    if rc_br != 0 or branch != target_branch:
+        return f"skipped_non_{target_branch}"
     if _has_dirty_tracked_changes(main_repo):
         return "skipped_dirty"
-    if _has_unique_unmerged_commits(main_repo, "origin/main", "main") is not False:
+    if _has_unique_unmerged_commits(main_repo, origin_ref, target_branch) is not False:
         return "skipped_local_commits"
-    rc_rst, _, _ = _run_git(main_repo, ["reset", "--hard", "origin/main"])
+    rc_rst, _, _ = _run_git(main_repo, ["reset", "--hard", origin_ref])
     return "synced" if rc_rst == 0 else "reset_failed"
 
 
-def sync_fresh_worktree_to_origin_main(wt_dir: Path, *, main_repo: Optional[Path] = None, fetch: bool = True) -> str:
-    """Sync a clean, freshly created linked worktree onto `origin/main`."""
+def sync_fresh_worktree_to_origin_main(
+    wt_dir: Path,
+    *,
+    main_repo: Optional[Path] = None,
+    fetch: bool = True,
+    default_branch: Optional[str] = None,
+) -> str:
+    """Sync a clean, freshly created linked worktree onto the resolved `origin/<default_branch>`."""
     eff_main = main_repo if main_repo is not None else resolve_primary_repo_root(wt_dir)
     if fetch:
         _run_git(wt_dir, ["fetch", "origin", "--quiet"], timeout=12.0)
-    sync_primary_main_checkout(eff_main)
+    target_branch, origin_ref = _resolve_default_branch(wt_dir, default_branch)
+    sync_primary_main_checkout(eff_main, default_branch=target_branch)
 
-    rc_om, om_sha, _ = _run_git(wt_dir, ["rev-parse", "--short", "origin/main"])
+    rc_om, om_sha, _ = _run_git(wt_dir, ["rev-parse", "--short", origin_ref])
     if rc_om != 0 or not om_sha:
-        return "offline_no_origin_main"
+        return f"offline_no_{origin_ref.replace('/', '_')}"
     if _has_dirty_tracked_changes(wt_dir):
         return "skipped_dirty"
 
-    has_unique = _has_unique_unmerged_commits(wt_dir, "origin/main", "HEAD")
+    has_unique = _has_unique_unmerged_commits(wt_dir, origin_ref, "HEAD")
     if has_unique is False:
-        rc_rst, _, _ = _run_git(wt_dir, ["reset", "--hard", "origin/main"])
+        rc_rst, _, _ = _run_git(wt_dir, ["reset", "--hard", origin_ref])
         return f"synced_to_{om_sha}" if rc_rst == 0 else "reset_failed"
     if has_unique is True:
-        rc_reb, _, _ = _run_git(wt_dir, ["rebase", "origin/main"], timeout=15.0)
+        rc_reb, _, _ = _run_git(wt_dir, ["rebase", origin_ref], timeout=15.0)
         if rc_reb == 0:
             return f"rebased_onto_{om_sha}"
         _run_git(wt_dir, ["rebase", "--abort"])
@@ -142,16 +175,37 @@ def bootstrap_worktree_session(
     eff_main = main_repo if main_repo is not None else resolve_primary_repo_root(wt_dir)
     env_file = wt_dir / ".env.local"
     is_primary = eff_main.exists() and os.path.normcase(str(wt_dir.resolve())) == os.path.normcase(str(eff_main.resolve()))
+    marker_paths = wcfg.sandbox_marker_paths or (".env.local",)
+    has_sandbox_marker = any((wt_dir / m).exists() for m in marker_paths)
+    git_dir = _resolve_git_dir(wt_dir)
+    sentinel = (git_dir / "rule0_bootstrapped") if git_dir is not None else None
+    already_bootstrapped = sentinel is not None and sentinel.is_file()
 
     git_action = "existing"
-    init_action = "existing_env" if env_file.is_file() else "not_initialized"
-    if not env_file.is_file() and not is_primary:
-        git_action = sync_fresh_worktree_to_origin_main(wt_dir, main_repo=eff_main, fetch=fetch)
-        init_action = "deferred_on_demand"
+    init_action = "existing_env" if has_sandbox_marker else "not_initialized"
+    if not is_primary:
+        if not wcfg.auto_sync_fresh_worktree:
+            git_action = "skipped_opt_in"
+        elif not has_sandbox_marker and not already_bootstrapped:
+            git_action = sync_fresh_worktree_to_origin_main(
+                wt_dir,
+                main_repo=eff_main,
+                fetch=fetch,
+                default_branch=wcfg.default_branch,
+            )
+            init_action = "deferred_on_demand"
+            if sentinel is not None:
+                try:
+                    sentinel.write_text(f"{git_action}\n", encoding="utf-8")
+                except OSError as exc:
+                    git_action = f"{git_action};sentinel_err={exc.__class__.__name__}"
     elif is_primary:
-        if fetch:
-            _run_git(wt_dir, ["fetch", "origin", "--quiet"], timeout=10.0)
-        git_action = sync_primary_main_checkout(wt_dir)
+        if wcfg.auto_sync_fresh_worktree:
+            if fetch:
+                _run_git(wt_dir, ["fetch", "origin", "--quiet"], timeout=10.0)
+            git_action = sync_primary_main_checkout(wt_dir, default_branch=wcfg.default_branch)
+        else:
+            git_action = "skipped_opt_in"
 
     _, head_sha, _ = _run_git(wt_dir, ["rev-parse", "--short", "HEAD"])
     _, branch_name, _ = _run_git(wt_dir, ["rev-parse", "--abbrev-ref", "HEAD"])

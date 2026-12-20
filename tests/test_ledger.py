@@ -109,6 +109,31 @@ class TestLedgerCore(unittest.TestCase):
         self.assertEqual(flat, {"eval.p_at_1": 0.95})
         self.assertEqual(sanitize_mlflow_key("a<->b %"), "a_vs_b_pct")
 
+    def test_lock_and_verify_prefer_default_ledger_jsonl_filename(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            bench = root / "experiments"
+            vault = root / "vault"
+            (root / "models").mkdir()
+            bench.mkdir()
+            artifact = root / "models" / "m.bin"
+            artifact.write_bytes(b"weights")
+            ledger = bench / "ledger.jsonl"
+            upsert_experiment_run(
+                {"run_id": "run-std", "status": "promoted", "metrics": {"acc": 0.91}},
+                ledger_path=ledger,
+            )
+            lock_checkpoint(
+                "std_v1",
+                run_id="run-std",
+                component="model",
+                artifact_relpaths=["models/m.bin"],
+                bench_dir=bench,
+                repo_root=root,
+                vault_root=vault,
+            )
+            self.assertTrue(verify_locked_checkpoints(bench, vault_root=vault, require_vault_files=True)["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()

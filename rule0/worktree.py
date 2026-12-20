@@ -181,7 +181,7 @@ def load_protected_conversation_workspaces(
     *,
     allow_missing_db: bool = False,
 ) -> Tuple[Set[str], Set[str]]:
-    """Optionally inspect Antigravity's read-only conversation DB to protect active/pinned worktrees."""
+    """Optionally inspect a harness's read-only conversation DB to protect active/pinned worktrees."""
     if state_dir is None or not state_dir.exists():
         return set(), set()
     db_path = state_dir / "conversation_summaries.db"
@@ -521,7 +521,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--protect", action="append", default=[])
     parser.add_argument("--primary-repo", type=Path, default=None)
     parser.add_argument("--config", type=Path, default=None)
-    parser.add_argument("--state-dir", type=Path, default=None, help="Optional harness state dir (e.g. ~/.gemini/antigravity).")
+    parser.add_argument("--state-dir", type=Path, default=None, help="Optional harness conversation-summaries state directory (e.g. from worktree.harness_state_dir).")
     parser.add_argument("--protect-file", type=Path, default=None)
     parser.add_argument("--extra-orphan-root", action="append", default=[], type=Path)
     parser.add_argument("--allow-missing-state-db", action="store_true")

@@ -302,6 +302,46 @@ class TestConfig(unittest.TestCase):
                 with self.assertRaises(ConfigError, msg=f"Expected ConfigError for {bad!r}"):
                     load_config(root, require_config=True)
 
+    def test_level3_hardening_config_fields_and_validation(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cfg_dir = root / ".agents"
+            cfg_dir.mkdir()
+            cfg_path = cfg_dir / "rule0.json"
+            cfg_path.write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "rule0": {"extra_check_command_timeout_seconds": 30},
+                        "train": {
+                            "test_command": ["npm", "test"],
+                            "extra_validation_commands": [["npm", "run", "lint"], "echo ok"],
+                        },
+                        "worktree": {"auto_sync_fresh_worktree": True, "default_branch": "master"},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            cfg = load_config(root, require_config=True)
+            self.assertEqual(cfg.rule0.extra_check_command_timeout_seconds, 30)
+            self.assertEqual(cfg.train.test_command, ("npm", "test"))
+            self.assertEqual(cfg.train.extra_validation_commands, (("npm", "run", "lint"), ("echo", "ok")))
+            self.assertTrue(cfg.worktree.auto_sync_fresh_worktree)
+            self.assertEqual(cfg.worktree.default_branch, "master")
+
+            bad_docs = [
+                {"schema_version": "1.0", "rule0": {"extra_check_command_timeout_seconds": 0}},
+                {"schema_version": "1.0", "train": {"test_command": []}},
+                {"schema_version": "1.0", "train": {"extra_validation_commands": [""]}},
+                {"schema_version": "1.0", "train": {"extra_validation_commands": [[]]}},
+                {"schema_version": "1.0", "worktree": {"auto_sync_fresh_worktree": "yes"}},
+                {"schema_version": "1.0", "worktree": {"default_branch": ""}},
+            ]
+            for bad in bad_docs:
+                cfg_path.write_text(json.dumps(bad), encoding="utf-8")
+                with self.assertRaises(ConfigError, msg=f"Expected ConfigError for {bad!r}"):
+                    load_config(root, require_config=True)
+
 
 if __name__ == "__main__":
     unittest.main()
