@@ -6,7 +6,7 @@
   "rule0": {
     "scan_dirs": ["rule0", "examples", "scripts"],
     "strict_src_dirs": ["rule0"],
-    "watch_paths": ["rule0", "examples", "scripts", "standards", "skills", "enforcement", "adapters", "AGENTS.md", ".agents"],
+    "watch_paths": ["rule0", "examples", "scripts", "spec", "standards", "skills", "enforcement", "adapters", "AGENTS.md", ".agents"],
     "skip_dirs": [".git", "__pycache__", ".venv", ".pytest_cache"],
     "agents_md_max_bytes": 24000,
     "check_broad_except": true,
@@ -29,5 +29,12 @@
   },
   "ledger": {
     "provenance_watch_paths": ["rule0"]
+  },
+  "spec": {
+    "spec_dir": "spec",
+    "enforce_graph_imports": true,
+    "enforce_module_coverage": true,
+    "enforce_unique_module_ownership": true,
+    "require_spec_touch_on_new_module": true
   }
 }

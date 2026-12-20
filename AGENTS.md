@@ -8,6 +8,7 @@ This repository is the shared, harness-agnostic foundation for disciplined agent
 
 - **Rule 0 (Zero Hacks, Fail-Closed Defaults, Zero Shims):** [`standards/RULE0.md`](standards/RULE0.md) — enforced mechanically on this repo via `python3 rule0/guard.py --repo-root . --check --no-cache`.
 - **Spec-Driven Iterative Development (SDID):** [`standards/SDID.md`](standards/SDID.md) — validated via `rule0/spec.py` and audited via `skills/spec-distill-and-audit/SKILL.md`.
+- **Self-Spec (`spec/`):** [`spec/SPEC_INDEX.md`](spec/SPEC_INDEX.md) — pull minimal edit context via `python3 rule0/spec.py --repo-root . --context-for <path_or_id>`.
 - **GitHub Workflow, Clickable Links & Human Gates:** [`standards/GITHUB_WORKFLOW.md`](standards/GITHUB_WORKFLOW.md).
 - **Proactive Audits ("Looking for Trouble"):** [`standards/LOOKING_FOR_TROUBLE.md`](standards/LOOKING_FOR_TROUBLE.md).
 - **Parallel Work Queue & Rolling Integration Train:** [`standards/WORK_QUEUE_AND_TRAIN.md`](standards/WORK_QUEUE_AND_TRAIN.md).

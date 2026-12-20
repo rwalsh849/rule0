@@ -1,0 +1,840 @@
+{
+  "anti_specs": [
+    {
+      "anti_spec": "Never add PyYAML, requests, pydantic, click, or other third-party runtime dependencies to rule0/",
+      "decision_id": "DEC-001",
+      "status": "accepted"
+    },
+    {
+      "anti_spec": "Never bundle Linear, Jira, GitLab, or Beads SDKs/CLIs inside rule0/ (keep them in repo-confined plugins or examples/trackers/)",
+      "decision_id": "DEC-001",
+      "status": "accepted"
+    },
+    {
+      "anti_spec": "Never bundle Level-3 workflow rules (issue trackers, ssc/ctw, long-job monitoring, Micro-ssc harvest) into the default Antigravity plugin",
+      "decision_id": "DEC-002",
+      "status": "accepted"
+    },
+    {
+      "anti_spec": "Never couple rule0/ core CLIs to a single agent harness UI or vendor protocol",
+      "decision_id": "DEC-002",
+      "status": "accepted"
+    },
+    {
+      "anti_spec": "Never write multi-paragraph summaries of .rule0/standards/*.md inline in root AGENTS.md (use 1-line trigger -> pointer rows)",
+      "decision_id": "DEC-002",
+      "status": "accepted"
+    },
+    {
+      "anti_spec": "Never auto-enable newly suggested gates in .agents/rule0.json without explicit human approval",
+      "decision_id": "DEC-003",
+      "status": "accepted"
+    },
+    {
+      "anti_spec": "Never emit advisory or upgrade nag banners on hot paths (--check, --check-diff, pre-commit, pre-push, CI)",
+      "decision_id": "DEC-003",
+      "status": "accepted"
+    },
+    {
+      "anti_spec": "Never plaster '# rule0-ok: legacy' comments across brownfield code to silence the baseline",
+      "decision_id": "DEC-003",
+      "status": "accepted"
+    },
+    {
+      "anti_spec": "Never execute configured extra_check_commands through a shell string (shell=True)",
+      "decision_id": "DEC-004",
+      "status": "accepted"
+    },
+    {
+      "anti_spec": "Never invent silent ='auto' mode/device/provider downgrades",
+      "decision_id": "DEC-004",
+      "status": "accepted"
+    },
+    {
+      "anti_spec": "Never leave backwards-compatibility alias shims (_old = new) when renaming canonical identifiers",
+      "decision_id": "DEC-004",
+      "status": "accepted"
+    },
+    {
+      "anti_spec": "Never mutate REST issue state before validating GraphQL blocker IDs or checking tracker.supports_prs",
+      "decision_id": "DEC-004",
+      "status": "accepted"
+    },
+    {
+      "anti_spec": "Never silently fall back to empty dicts/lists/sets on corrupt JSON, JSONL, TOML, YAML, or SQLite state",
+      "decision_id": "DEC-004",
+      "status": "accepted"
+    },
+    {
+      "anti_spec": "Never hardcode language-specific linter binaries or install Node/Go/Rust toolchains inside rule0/",
+      "decision_id": "DEC-005",
+      "status": "accepted"
+    },
+    {
+      "anti_spec": "Never write fragile regex-based pseudo-AST parsers for TypeScript, Go, Rust, or Java inside rule0/",
+      "decision_id": "DEC-005",
+      "status": "accepted"
+    },
+    {
+      "anti_spec": "Never branch on a specific consumer repository name inside rule0/, standards/, or skills/",
+      "decision_id": "DEC-006",
+      "status": "accepted"
+    },
+    {
+      "anti_spec": "Never cut a release tag with unsynced version files across plugin.json, rule0/__init__.py, pyproject.toml, docs, and templates",
+      "decision_id": "DEC-006",
+      "status": "accepted"
+    },
+    {
+      "anti_spec": "Never publish a release entry in CHANGELOG.md without an explicit '### Upgrade Notes' subsection",
+      "decision_id": "DEC-006",
+      "status": "accepted"
+    },
+    {
+      "anti_spec": "Never silently downgrade existing fail-closed safety defaults (such as enforce_pr_integration_guard or enforce_dependabot_gate) without explicit opt-in",
+      "decision_id": "DEC-006",
+      "status": "accepted"
+    },
+    {
+      "anti_spec": "Never silently overwrite an existing core.hooksPath (pre-commit, husky, lefthook) or write host-specific absolute paths into local Git config",
+      "decision_id": "DEC-006",
+      "status": "accepted"
+    }
+  ],
+  "capabilities": [
+    {
+      "contracts": [
+        "spec/contracts/CONTRACT-001-plugin-security.md"
+      ],
+      "decisions": [
+        "DEC-001",
+        "DEC-002",
+        "DEC-004",
+        "DEC-006"
+      ],
+      "id": "CAP-001",
+      "owner_node": "config_core",
+      "path": "spec/capabilities/CAP-001.md",
+      "schemas": [
+        "spec/schemas/rule0_config.schema.json"
+      ],
+      "source_issues": [
+        "4"
+      ],
+      "source_prs": [
+        "15",
+        "20",
+        "5"
+      ],
+      "status": "active",
+      "tier": "core",
+      "title": "Fail-Closed Config & Manifest Validation"
+    },
+    {
+      "contracts": [
+        "spec/contracts/CONTRACT-001-plugin-security.md",
+        "spec/contracts/CONTRACT-002-release-and-upgrade.md"
+      ],
+      "decisions": [
+        "DEC-001",
+        "DEC-002",
+        "DEC-003",
+        "DEC-004",
+        "DEC-005",
+        "DEC-006"
+      ],
+      "id": "CAP-002",
+      "owner_node": "guard_engine",
+      "path": "spec/capabilities/CAP-002.md",
+      "schemas": [
+        "spec/schemas/rule0_config.schema.json"
+      ],
+      "source_issues": [
+        "4"
+      ],
+      "source_prs": [
+        "15",
+        "19",
+        "20",
+        "5"
+      ],
+      "status": "active",
+      "tier": "service",
+      "title": "Rule 0 AST/Diff Guard, Air-Gap & Non-Intrusive Advisor"
+    },
+    {
+      "contracts": [],
+      "decisions": [
+        "DEC-001",
+        "DEC-002",
+        "DEC-004",
+        "DEC-005"
+      ],
+      "id": "CAP-003",
+      "owner_node": "spec_engine",
+      "path": "spec/capabilities/CAP-003.md",
+      "schemas": [
+        "spec/schemas/rule0_config.schema.json"
+      ],
+      "source_issues": [
+        "18",
+        "4",
+        "6"
+      ],
+      "source_prs": [
+        "10",
+        "14",
+        "15",
+        "19",
+        "5",
+        "7",
+        "8"
+      ],
+      "status": "active",
+      "tier": "domain",
+      "title": "Clean-Room SDID Validator, Compiler & Surgical Context Retrieval"
+    },
+    {
+      "contracts": [],
+      "decisions": [
+        "DEC-001",
+        "DEC-004"
+      ],
+      "id": "CAP-004",
+      "owner_node": "ledger_engine",
+      "path": "spec/capabilities/CAP-004.md",
+      "schemas": [],
+      "source_issues": [],
+      "source_prs": [
+        "9"
+      ],
+      "status": "active",
+      "tier": "data",
+      "title": "Append-Only Experiment Ledger & Tamper-Evident Checkpoint Vault"
+    },
+    {
+      "contracts": [
+        "spec/contracts/CONTRACT-001-plugin-security.md"
+      ],
+      "decisions": [
+        "DEC-001",
+        "DEC-004",
+        "DEC-006"
+      ],
+      "id": "CAP-005",
+      "owner_node": "queue_tracker",
+      "path": "spec/capabilities/CAP-005.md",
+      "schemas": [
+        "spec/schemas/issue_record.schema.json",
+        "spec/schemas/rule0_config.schema.json"
+      ],
+      "source_issues": [
+        "16",
+        "17"
+      ],
+      "source_prs": [
+        "15"
+      ],
+      "status": "active",
+      "tier": "service",
+      "title": "Pluggable Multi-Worker Issue Tracker & Work Queue"
+    },
+    {
+      "contracts": [],
+      "decisions": [
+        "DEC-001",
+        "DEC-004"
+      ],
+      "id": "CAP-006",
+      "owner_node": "train_engine",
+      "path": "spec/capabilities/CAP-006.md",
+      "schemas": [
+        "spec/schemas/rule0_config.schema.json"
+      ],
+      "source_issues": [],
+      "source_prs": [
+        "9"
+      ],
+      "status": "active",
+      "tier": "service",
+      "title": "Rolling `--no-ff` Integration Train Orchestrator"
+    },
+    {
+      "contracts": [
+        "spec/contracts/CONTRACT-002-release-and-upgrade.md"
+      ],
+      "decisions": [
+        "DEC-001",
+        "DEC-004",
+        "DEC-006"
+      ],
+      "id": "CAP-007",
+      "owner_node": "worktree_runtime",
+      "path": "spec/capabilities/CAP-007.md",
+      "schemas": [
+        "spec/schemas/rule0_config.schema.json"
+      ],
+      "source_issues": [],
+      "source_prs": [
+        "1",
+        "20"
+      ],
+      "status": "active",
+      "tier": "runtime",
+      "title": "Cross-Platform Hook Python Bootstrap & Safe Worktree Lifecycle"
+    }
+  ],
+  "contracts": [
+    "spec/contracts/CONTRACT-001-plugin-security.md",
+    "spec/contracts/CONTRACT-002-release-and-upgrade.md"
+  ],
+  "coverage": {
+    "issue_count": 5,
+    "issues": {
+      "16": {
+        "capabilities": [
+          "CAP-005"
+        ],
+        "decisions": [
+          "DEC-004"
+        ]
+      },
+      "17": {
+        "capabilities": [
+          "CAP-005"
+        ],
+        "decisions": []
+      },
+      "18": {
+        "capabilities": [
+          "CAP-003"
+        ],
+        "decisions": [
+          "DEC-004"
+        ]
+      },
+      "4": {
+        "capabilities": [
+          "CAP-001",
+          "CAP-002",
+          "CAP-003"
+        ],
+        "decisions": []
+      },
+      "6": {
+        "capabilities": [
+          "CAP-003"
+        ],
+        "decisions": []
+      }
+    },
+    "pr_count": 10,
+    "prs": {
+      "1": {
+        "capabilities": [
+          "CAP-007"
+        ],
+        "decisions": []
+      },
+      "10": {
+        "capabilities": [
+          "CAP-003"
+        ],
+        "decisions": []
+      },
+      "14": {
+        "capabilities": [
+          "CAP-003"
+        ],
+        "decisions": [
+          "DEC-004"
+        ]
+      },
+      "15": {
+        "capabilities": [
+          "CAP-001",
+          "CAP-002",
+          "CAP-003",
+          "CAP-005"
+        ],
+        "decisions": [
+          "DEC-001",
+          "DEC-004",
+          "DEC-005",
+          "DEC-006"
+        ]
+      },
+      "19": {
+        "capabilities": [
+          "CAP-002",
+          "CAP-003"
+        ],
+        "decisions": [
+          "DEC-002",
+          "DEC-006"
+        ]
+      },
+      "20": {
+        "capabilities": [
+          "CAP-001",
+          "CAP-002",
+          "CAP-007"
+        ],
+        "decisions": [
+          "DEC-002",
+          "DEC-003",
+          "DEC-004",
+          "DEC-006"
+        ]
+      },
+      "5": {
+        "capabilities": [
+          "CAP-001",
+          "CAP-002",
+          "CAP-003"
+        ],
+        "decisions": [
+          "DEC-004"
+        ]
+      },
+      "7": {
+        "capabilities": [
+          "CAP-003"
+        ],
+        "decisions": []
+      },
+      "8": {
+        "capabilities": [
+          "CAP-003"
+        ],
+        "decisions": []
+      },
+      "9": {
+        "capabilities": [
+          "CAP-004",
+          "CAP-006"
+        ],
+        "decisions": []
+      }
+    },
+    "source_issues": [
+      "16",
+      "17",
+      "18",
+      "4",
+      "6"
+    ],
+    "source_prs": [
+      "1",
+      "10",
+      "14",
+      "15",
+      "19",
+      "20",
+      "5",
+      "7",
+      "8",
+      "9"
+    ]
+  },
+  "decisions": [
+    {
+      "anti_specs": [
+        "Never add PyYAML, requests, pydantic, click, or other third-party runtime dependencies to rule0/",
+        "Never bundle Linear, Jira, GitLab, or Beads SDKs/CLIs inside rule0/ (keep them in repo-confined plugins or examples/trackers/)"
+      ],
+      "capabilities": [
+        "CAP-001",
+        "CAP-002",
+        "CAP-003",
+        "CAP-004",
+        "CAP-005",
+        "CAP-006",
+        "CAP-007"
+      ],
+      "evidence_refs": [
+        "doc:AGENTS.md",
+        "doc:pyproject.toml",
+        "test:tests/test_config.py"
+      ],
+      "id": "DEC-001",
+      "path": "spec/decisions/DEC-001.md",
+      "reopen_triggers": [
+        "A core requirement cannot be implemented reliably or safely in Python >= 3.12 stdlib (e.g., cryptographic primitives or a cross-platform parser with unacceptable maintenance cost)",
+        "Consumers stop needing sub-second startup inside Git hooks and ephemeral remote sandboxes"
+      ],
+      "source_issues": [],
+      "source_prs": [
+        "15"
+      ],
+      "status": "accepted",
+      "title": "Pure Python Standard Library & Zero-Second Startup"
+    },
+    {
+      "anti_specs": [
+        "Never couple rule0/ core CLIs to a single agent harness UI or vendor protocol",
+        "Never bundle Level-3 workflow rules (issue trackers, ssc/ctw, long-job monitoring, Micro-ssc harvest) into the default Antigravity plugin",
+        "Never write multi-paragraph summaries of .rule0/standards/*.md inline in root AGENTS.md (use 1-line trigger -> pointer rows)"
+      ],
+      "capabilities": [
+        "CAP-001",
+        "CAP-002",
+        "CAP-003"
+      ],
+      "evidence_refs": [
+        "doc:HARNESS_INTEGRATION.md",
+        "doc:README.md",
+        "doc:adapters/antigravity/rules/AGENTS.md",
+        "test:tests/test_config.py"
+      ],
+      "id": "DEC-002",
+      "path": "spec/decisions/DEC-002.md",
+      "reopen_triggers": [
+        "Evidence shows teams struggle to pick Level 1 vs Level 2 vs Level 3 without a unified wizard",
+        "A core rule cannot be enforced at the CLI/Git/CI boundary and only works inside one proprietary harness"
+      ],
+      "source_issues": [],
+      "source_prs": [
+        "19",
+        "20"
+      ],
+      "status": "accepted",
+      "title": "Harness-Agnostic Core, Thin Adapters & Modular Adoption Ladder"
+    },
+    {
+      "anti_specs": [
+        "Never emit advisory or upgrade nag banners on hot paths (--check, --check-diff, pre-commit, pre-push, CI)",
+        "Never plaster '# rule0-ok: legacy' comments across brownfield code to silence the baseline",
+        "Never auto-enable newly suggested gates in .agents/rule0.json without explicit human approval"
+      ],
+      "capabilities": [
+        "CAP-002"
+      ],
+      "evidence_refs": [
+        "doc:skills/upgrade-rule0/SKILL.md",
+        "doc:standards/RULE0.md",
+        "test:tests/test_guard.py"
+      ],
+      "id": "DEC-003",
+      "path": "spec/decisions/DEC-003.md",
+      "reopen_triggers": [
+        "Developers repeatedly miss critical safety checks solely because --advise is never invoked during upgrades or ssc",
+        "A brownfield team proves a category ratchet cap cannot burn down without blocking an urgent P0 security fix"
+      ],
+      "source_issues": [],
+      "source_prs": [
+        "20"
+      ],
+      "status": "accepted",
+      "title": "Non-Intrusive Discovery & Brownfield One-Way Ratchets"
+    },
+    {
+      "anti_specs": [
+        "Never silently fall back to empty dicts/lists/sets on corrupt JSON, JSONL, TOML, YAML, or SQLite state",
+        "Never invent silent ='auto' mode/device/provider downgrades",
+        "Never leave backwards-compatibility alias shims (_old = new) when renaming canonical identifiers",
+        "Never execute configured extra_check_commands through a shell string (shell=True)",
+        "Never mutate REST issue state before validating GraphQL blocker IDs or checking tracker.supports_prs"
+      ],
+      "capabilities": [
+        "CAP-001",
+        "CAP-002",
+        "CAP-003",
+        "CAP-004",
+        "CAP-005",
+        "CAP-006",
+        "CAP-007"
+      ],
+      "evidence_refs": [
+        "doc:spec/contracts/CONTRACT-001-plugin-security.md",
+        "doc:standards/RULE0.md",
+        "test:tests/test_config.py",
+        "test:tests/test_guard.py",
+        "test:tests/test_queue.py",
+        "test:tests/test_spec.py"
+      ],
+      "id": "DEC-004",
+      "path": "spec/decisions/DEC-004.md",
+      "reopen_triggers": [
+        "A verified external wire boundary cannot fail closed and has an explicit, bounded recovery contract approved in a DEC-* ADR"
+      ],
+      "source_issues": [
+        "16",
+        "18"
+      ],
+      "source_prs": [
+        "14",
+        "15",
+        "20",
+        "5"
+      ],
+      "status": "accepted",
+      "title": "Fail-Closed Defaults, Zero Shims & Path/Shell Safety"
+    },
+    {
+      "anti_specs": [
+        "Never write fragile regex-based pseudo-AST parsers for TypeScript, Go, Rust, or Java inside rule0/",
+        "Never hardcode language-specific linter binaries or install Node/Go/Rust toolchains inside rule0/"
+      ],
+      "capabilities": [
+        "CAP-002",
+        "CAP-003"
+      ],
+      "evidence_refs": [
+        "doc:HARNESS_INTEGRATION.md",
+        "doc:standards/SDID.md",
+        "test:tests/test_guard.py",
+        "test:tests/test_spec.py"
+      ],
+      "id": "DEC-005",
+      "path": "spec/decisions/DEC-005.md",
+      "reopen_triggers": [
+        "A major non-Python ecosystem lacks a native linter capable of expressing Rule 0 invariants AND a pure-stdlib parser becomes maintainable without false-positive churn"
+      ],
+      "source_issues": [],
+      "source_prs": [
+        "15"
+      ],
+      "status": "accepted",
+      "title": "Polyglot Support via Native Ecosystem Linters"
+    },
+    {
+      "anti_specs": [
+        "Never cut a release tag with unsynced version files across plugin.json, rule0/__init__.py, pyproject.toml, docs, and templates",
+        "Never publish a release entry in CHANGELOG.md without an explicit '### Upgrade Notes' subsection",
+        "Never silently overwrite an existing core.hooksPath (pre-commit, husky, lefthook) or write host-specific absolute paths into local Git config",
+        "Never branch on a specific consumer repository name inside rule0/, standards/, or skills/",
+        "Never silently downgrade existing fail-closed safety defaults (such as enforce_pr_integration_guard or enforce_dependabot_gate) without explicit opt-in"
+      ],
+      "capabilities": [
+        "CAP-001",
+        "CAP-002",
+        "CAP-005",
+        "CAP-007"
+      ],
+      "evidence_refs": [
+        "doc:AGENTS.md",
+        "doc:CHANGELOG.md",
+        "doc:CONTRIBUTING.md",
+        "doc:spec/contracts/CONTRACT-002-release-and-upgrade.md",
+        "test:tests/test_guard.py",
+        "test:tests/test_self_checks.py"
+      ],
+      "id": "DEC-006",
+      "path": "spec/decisions/DEC-006.md",
+      "reopen_triggers": [
+        "Breaking changes become frequent enough that a major version migration tool or automated codemod is warranted",
+        "A consumer environment requires a new non-destructive hook or CI integration pattern"
+      ],
+      "source_issues": [],
+      "source_prs": [
+        "15",
+        "19",
+        "20"
+      ],
+      "status": "accepted",
+      "title": "Public Library Stewardship — Current Users First, Environment Respect & Clean Extension Seams"
+    }
+  ],
+  "nodes": [
+    {
+      "capabilities": [
+        "CAP-001"
+      ],
+      "depends_on": [],
+      "forbidden_deps": [
+        "ledger_engine",
+        "spec_engine",
+        "guard_engine",
+        "queue_tracker",
+        "train_engine",
+        "worktree_runtime"
+      ],
+      "id": "config_core",
+      "module_globs": [
+        "rule0/config.py"
+      ],
+      "name": "Fail-Closed Config Core",
+      "purpose": "Load and strictly validate `.agents/rule0.json` / `.rule0.json` manifests into immutable typed dataclasses with zero internal dependencies.",
+      "tier": "core"
+    },
+    {
+      "capabilities": [
+        "CAP-002"
+      ],
+      "depends_on": [
+        "config_core",
+        "spec_engine"
+      ],
+      "forbidden_deps": [
+        "queue_tracker",
+        "train_engine",
+        "worktree_runtime"
+      ],
+      "id": "guard_engine",
+      "module_globs": [
+        "rule0/guard.py"
+      ],
+      "name": "Rule 0 AST/Diff Guard & Advisor",
+      "purpose": "Enforce deterministic AST/diff invariants, brownfield one-way ratchets, dev-governance air-gap, external check commands, lifecycle hooks, and read-only `--advise` discovery.",
+      "tier": "service"
+    },
+    {
+      "capabilities": [
+        "CAP-004"
+      ],
+      "depends_on": [],
+      "forbidden_deps": [
+        "config_core",
+        "spec_engine",
+        "guard_engine",
+        "queue_tracker",
+        "train_engine",
+        "worktree_runtime"
+      ],
+      "id": "ledger_engine",
+      "module_globs": [
+        "rule0/ledger.py"
+      ],
+      "name": "Experiment Ledger & Checkpoint Vault",
+      "purpose": "Maintain append-only finite JSONL experiment ledgers, deterministic Markdown summaries, and tamper-evident SHA-256 checkpoint vaults with zero internal dependencies.",
+      "tier": "data"
+    },
+    {
+      "capabilities": [
+        "CAP-005"
+      ],
+      "depends_on": [
+        "config_core"
+      ],
+      "forbidden_deps": [
+        "guard_engine",
+        "spec_engine",
+        "ledger_engine",
+        "train_engine",
+        "worktree_runtime"
+      ],
+      "id": "queue_tracker",
+      "module_globs": [
+        "rule0/tracker.py",
+        "rule0/queue.py"
+      ],
+      "name": "Pluggable Issue Tracker & Work Queue",
+      "purpose": "Coordinate parallel local and remote workers using normalized issue records, target-file overlap locking, `blocked_by` DAG enforcement, and pluggable GitHub/local/custom backends.",
+      "tier": "service"
+    },
+    {
+      "capabilities": [
+        "CAP-003"
+      ],
+      "depends_on": [
+        "config_core",
+        "ledger_engine"
+      ],
+      "forbidden_deps": [
+        "guard_engine",
+        "queue_tracker",
+        "train_engine",
+        "worktree_runtime"
+      ],
+      "id": "spec_engine",
+      "module_globs": [
+        "rule0/spec.py"
+      ],
+      "name": "SDID Clean-Room Spec Engine",
+      "purpose": "Validate 5-layer clean-room `spec/` repositories, compile deterministic indexes, enforce architectural import boundaries and module coverage, and retrieve minimal `--context-for` subgraphs.",
+      "tier": "domain"
+    },
+    {
+      "capabilities": [
+        "CAP-006"
+      ],
+      "depends_on": [
+        "config_core"
+      ],
+      "forbidden_deps": [
+        "guard_engine",
+        "spec_engine",
+        "ledger_engine",
+        "queue_tracker",
+        "worktree_runtime"
+      ],
+      "id": "train_engine",
+      "module_globs": [
+        "rule0/train.py"
+      ],
+      "name": "Rolling Integration Train",
+      "purpose": "Run safe `--no-ff` integration train sweeps against a configured integration branch with drift-cap enforcement, validation gates, and automatic rollback on failure.",
+      "tier": "service"
+    },
+    {
+      "capabilities": [
+        "CAP-007"
+      ],
+      "depends_on": [
+        "config_core"
+      ],
+      "forbidden_deps": [
+        "guard_engine",
+        "spec_engine",
+        "ledger_engine",
+        "queue_tracker",
+        "train_engine"
+      ],
+      "id": "worktree_runtime",
+      "module_globs": [
+        "rule0/hook_python.py",
+        "rule0/worktree.py",
+        "rule0/bootstrap.py"
+      ],
+      "name": "Cross-Platform Hook Runtime & Worktrees",
+      "purpose": "Provide Python 3.9->3.12 hook re-exec, symlink/junction-safe worktree cleanup preserving shared Git config, and fail-safe session start bootstrap.",
+      "tier": "runtime"
+    }
+  ],
+  "pending_decisions": [],
+  "schema_version": "1.0",
+  "schemas": [
+    {
+      "path": "spec/schemas/issue_record.schema.json",
+      "properties": [
+        "blocked_by",
+        "body",
+        "id",
+        "labels",
+        "state",
+        "title",
+        "url"
+      ],
+      "title": "Normalized Issue Tracker Record (IssueRecord)",
+      "type": "object"
+    },
+    {
+      "path": "spec/schemas/rule0_config.schema.json",
+      "properties": [
+        "github_repo",
+        "ledger",
+        "queue",
+        "repo_name",
+        "rule0",
+        "schema_version",
+        "spec",
+        "train",
+        "venv_candidates",
+        "worktree"
+      ],
+      "title": "Rule 0 Project Configuration Manifest (.agents/rule0.json)",
+      "type": "object"
+    },
+    {
+      "path": "spec/schemas/system_graph.schema.json",
+      "properties": [
+        "nodes",
+        "schema_version"
+      ],
+      "title": "SDID System Architecture Graph (spec/architecture/system_graph.json)",
+      "type": "object"
+    }
+  ],
+  "spec_dir": "spec"
+}

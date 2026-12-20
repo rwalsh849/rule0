@@ -1,0 +1,115 @@
+{
+  "title": "Rule 0 Project Configuration Manifest (.agents/rule0.json)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version"],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "enum": ["1.0"],
+      "description": "Strict schema version; unknown versions fail closed with ConfigError."
+    },
+    "repo_name": {
+      "type": "string",
+      "description": "Human-readable repository name; defaults to repo root directory basename."
+    },
+    "github_repo": {
+      "type": "string",
+      "description": "Optional owner/name slug used when queue.tracker_backend is 'github'."
+    },
+    "venv_candidates": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Ordered virtualenv relative paths probed by hook_python when re-execing into Python >= 3.12."
+    },
+    "rule0": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "AST/diff guard, air-gap, brownfield ratchet, hook gate, extra_checks_module, and extra_check_commands settings.",
+      "properties": {
+        "scan_dirs": { "type": "array", "items": { "type": "string" }, "default": ["src", "scripts"] },
+        "strict_src_dirs": { "type": "array", "items": { "type": "string" }, "default": ["src"] },
+        "agents_md_max_bytes": { "type": "integer", "minimum": 1024, "default": 24000 },
+        "min_python_version": { "type": "array", "items": { "type": "integer" }, "default": [3, 12] },
+        "check_broad_except": { "type": "boolean", "default": true },
+        "check_data_swallowers": { "type": "boolean", "default": true },
+        "check_auto_defaults": { "type": "boolean", "default": true },
+        "check_private_imports": { "type": "boolean", "default": true },
+        "check_hardcoded_paths_in_src": { "type": "boolean", "default": true },
+        "check_runtime_airgap": { "type": "boolean", "default": true },
+        "check_dockerignore_airgap": { "type": "boolean", "default": false },
+        "enforce_pr_integration_guard": { "type": "boolean", "default": true },
+        "enforce_dependabot_gate": { "type": "boolean", "default": true },
+        "use_ast_cache": { "type": "boolean", "default": true },
+        "extra_checks_module": { "type": "string" },
+        "extra_check_commands": { "type": "array", "items": { "type": "array", "items": { "type": "string" } }, "default": [] },
+        "locked_clean_paths": { "type": "array", "items": { "type": "string" }, "default": [] },
+        "ratchet_caps": { "type": "object", "description": "Keys in VALID_RATCHET_CATEGORIES mapped to non-negative integers." }
+      }
+    },
+    "queue": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Issue tracker backend, area_labels, seam_files, and integration branch settings.",
+      "properties": {
+        "tracker_backend": { "type": "string", "enum": ["github", "local", "custom"], "default": "github" },
+        "local_queue_relpath": { "type": "string", "default": ".agents/local_queue.jsonl" },
+        "tracker_module": { "type": "string" },
+        "area_labels": { "type": "object" },
+        "seam_files": { "type": "array", "items": { "type": "string" }, "default": [] },
+        "integration_branch": { "type": "string", "default": "integrate/train" },
+        "drift_cap_prs": { "type": "integer", "minimum": 1, "default": 15 }
+      }
+    },
+    "train": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Rolling integration train branch, drift cap, and validation settings.",
+      "properties": {
+        "base_branch": { "type": "string", "default": "integrate/train" },
+        "drift_cap_prs": { "type": "integer", "minimum": 1, "default": 15 },
+        "compileall_targets": { "type": "array", "items": { "type": "string" }, "default": ["src", "scripts"] },
+        "pytest_extra_args": { "type": "array", "items": { "type": "string" }, "default": [] },
+        "pytest_env": { "type": "object" },
+        "xdist_workers": { "type": "integer", "minimum": 0, "default": 0 },
+        "extra_validation_commands": { "type": "array", "items": { "type": "string" }, "default": [] }
+      }
+    },
+    "worktree": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Protected branches, sandbox markers, destructive cleanup safeguards, env_summary_keys, and optional harness_state_dir.",
+      "properties": {
+        "protected_branches": { "type": "array", "items": { "type": "string" }, "default": ["main"] },
+        "env_summary_keys": { "type": "array", "items": { "type": "string" }, "default": [] },
+        "harness_state_dir": { "type": "string" }
+      }
+    },
+    "ledger": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Default JSONL/Markdown ledger paths, vault/tracking env vars, and provenance_watch_paths.",
+      "properties": {
+        "default_ledger_relpath": { "type": "string", "default": "experiments/ledger.jsonl" },
+        "default_markdown_relpath": { "type": "string", "default": "experiments/LEDGER.md" },
+        "vault_root_env_var": { "type": "string", "default": "RULE0_CHECKPOINT_VAULT_ROOT" },
+        "provenance_watch_paths": { "type": "array", "items": { "type": "string" }, "default": ["src", "scripts", "backend"] }
+      }
+    },
+    "spec": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "SDID spec_dir, ledger_paths globs, source_extensions, graph-import/coverage gates, and require_spec_touch_on_new_module.",
+      "properties": {
+        "spec_dir": { "type": "string", "default": "spec" },
+        "ledger_paths": { "type": "array", "items": { "type": "string" }, "default": [] },
+        "source_extensions": { "type": "array", "items": { "type": "string" }, "default": [".py"] },
+        "enforce_graph_imports": { "type": "boolean", "default": false },
+        "enforce_module_coverage": { "type": "boolean", "default": false },
+        "enforce_unique_module_ownership": { "type": "boolean", "default": false },
+        "module_coverage_ignore_globs": { "type": "array", "items": { "type": "string" }, "default": ["**/__init__.py"] },
+        "require_spec_touch_on_new_module": { "type": "boolean", "default": false }
+      }
+    }
+  }
+}

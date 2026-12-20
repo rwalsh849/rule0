@@ -1,0 +1,40 @@
+{
+  "title": "Normalized Issue Tracker Record (IssueRecord)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "title", "body", "labels", "state", "url", "blocked_by"],
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Non-empty tracker-specific issue identifier (e.g., '42', 'LOCAL-1', 'ENG-142', 'bd-a1b2')."
+    },
+    "title": {
+      "type": "string",
+      "description": "Human-readable issue summary."
+    },
+    "body": {
+      "type": "string",
+      "description": "Full Markdown issue body, optionally containing `## Target Files` or `- **Files:**`."
+    },
+    "labels": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Sorted deduplicated label names."
+    },
+    "state": {
+      "type": "string",
+      "enum": ["open", "closed"],
+      "description": "Normalized issue lifecycle state."
+    },
+    "url": {
+      "type": "string",
+      "description": "Optional clickable issue URL (empty string for offline trackers)."
+    },
+    "blocked_by": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "IDs of prerequisite issues that block claiming this issue while open."
+    }
+  }
+}

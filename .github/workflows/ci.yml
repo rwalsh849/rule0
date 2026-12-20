@@ -33,3 +33,6 @@ jobs:
       - name: Run Rule 0 diff guard (PR)
         if: github.event_name == 'pull_request'
         run: python3 rule0/guard.py --repo-root . --check-diff --base-ref "origin/${{ github.base_ref }}"
+
+      - name: Run SDID self-spec validation
+        run: python3 rule0/spec.py --repo-root . --check --check-index-fresh --check-graph-imports --check-module-coverage --disallow-ambiguous-ownership

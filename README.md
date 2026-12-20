@@ -82,6 +82,7 @@ Traditional Spec-Driven Development (SDD) assumes you can write a perfect specif
 ## Layout
 
 - `rule0/` — Pure-stdlib Python `>= 3.12` package (`config.py`, `hook_python.py`, `guard.py`, `spec.py`, `ledger.py`, `tracker.py`, `queue.py`, `train.py`, `worktree.py`, `bootstrap.py`).
+- `spec/` — `rule0`'s own dogfooded 5-layer SDID specification (`architecture/system_graph.json`, `schemas/`, `capabilities/`, `decisions/` including agent-toolkit and public-library principles, `contracts/`, and compiled `SPEC_INDEX.md` / `spec_graph.json`).
 - `standards/` — Harness-agnostic engineering policies (`RULE0.md`, `SDID.md`, `GITHUB_WORKFLOW.md`, `LOOKING_FOR_TROUBLE.md`, `WORK_QUEUE_AND_TRAIN.md`, `EXPERIMENT_LEDGER.md`, `ML_HILL_CLIMBING.md`, `EVAL_AND_OUTPUT_AUDIT.md`, `RELEASE_AND_DEPLOY.md`, `LONG_JOB_MONITORING.md`).
 - `skills/` — Open Agent Skills (`SKILL.md` with YAML frontmatter, written in capability terms for any harness, including `adopt-rule0`, `upgrade-rule0`, `looking-for-trouble`, `rule0-diff-audit`, `session-shutdown-check`, `close-the-worktree`, `pr-integration-train`, `work-queue`, `spec-distill-and-audit`, and `presentation-prep`).
 - `enforcement/` — Portable Git hooks (`pre-commit`, `pre-push`) and reusable GitHub Actions CI (`rule0-ci.yml`).
@@ -94,9 +95,9 @@ Traditional Spec-Driven Development (SDD) assumes you can write a perfect specif
 ```bash
 python3 rule0/guard.py --repo-root . --check --no-cache
 python3 -m unittest discover -s tests -v
-# In consumer repos adopting Spec-Driven Iterative Development (SDID):
-python3 rule0/spec.py --repo-root . --check --check-index-fresh
-python3 rule0/spec.py --repo-root . --context-for <path_or_node>
+# Dogfooded SDID self-spec & surgical context retrieval:
+python3 rule0/spec.py --repo-root . --check --check-index-fresh --check-graph-imports --check-module-coverage --disallow-ambiguous-ownership
+python3 rule0/spec.py --repo-root . --context-for rule0/guard.py
 ```
 
 See [`HARNESS_INTEGRATION.md`](HARNESS_INTEGRATION.md) for mounting `rule0` in Antigravity, Devin, Codex, Claude Code, Cursor, or CI.

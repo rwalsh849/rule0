@@ -1,0 +1,116 @@
+{
+  "schema_version": "1.0",
+  "nodes": [
+    {
+      "id": "config_core",
+      "name": "Fail-Closed Config Core",
+      "tier": "core",
+      "purpose": "Load and strictly validate `.agents/rule0.json` / `.rule0.json` manifests into immutable typed dataclasses with zero internal dependencies.",
+      "depends_on": [],
+      "forbidden_deps": [
+        "ledger_engine",
+        "spec_engine",
+        "guard_engine",
+        "queue_tracker",
+        "train_engine",
+        "worktree_runtime"
+      ],
+      "capabilities": ["CAP-001"],
+      "module_globs": ["rule0/config.py"]
+    },
+    {
+      "id": "ledger_engine",
+      "name": "Experiment Ledger & Checkpoint Vault",
+      "tier": "data",
+      "purpose": "Maintain append-only finite JSONL experiment ledgers, deterministic Markdown summaries, and tamper-evident SHA-256 checkpoint vaults with zero internal dependencies.",
+      "depends_on": [],
+      "forbidden_deps": [
+        "config_core",
+        "spec_engine",
+        "guard_engine",
+        "queue_tracker",
+        "train_engine",
+        "worktree_runtime"
+      ],
+      "capabilities": ["CAP-004"],
+      "module_globs": ["rule0/ledger.py"]
+    },
+    {
+      "id": "spec_engine",
+      "name": "SDID Clean-Room Spec Engine",
+      "tier": "domain",
+      "purpose": "Validate 5-layer clean-room `spec/` repositories, compile deterministic indexes, enforce architectural import boundaries and module coverage, and retrieve minimal `--context-for` subgraphs.",
+      "depends_on": ["config_core", "ledger_engine"],
+      "forbidden_deps": [
+        "guard_engine",
+        "queue_tracker",
+        "train_engine",
+        "worktree_runtime"
+      ],
+      "capabilities": ["CAP-003"],
+      "module_globs": ["rule0/spec.py"]
+    },
+    {
+      "id": "guard_engine",
+      "name": "Rule 0 AST/Diff Guard & Advisor",
+      "tier": "service",
+      "purpose": "Enforce deterministic AST/diff invariants, brownfield one-way ratchets, dev-governance air-gap, external check commands, lifecycle hooks, and read-only `--advise` discovery.",
+      "depends_on": ["config_core", "spec_engine"],
+      "forbidden_deps": [
+        "queue_tracker",
+        "train_engine",
+        "worktree_runtime"
+      ],
+      "capabilities": ["CAP-002"],
+      "module_globs": ["rule0/guard.py"]
+    },
+    {
+      "id": "queue_tracker",
+      "name": "Pluggable Issue Tracker & Work Queue",
+      "tier": "service",
+      "purpose": "Coordinate parallel local and remote workers using normalized issue records, target-file overlap locking, `blocked_by` DAG enforcement, and pluggable GitHub/local/custom backends.",
+      "depends_on": ["config_core"],
+      "forbidden_deps": [
+        "guard_engine",
+        "spec_engine",
+        "ledger_engine",
+        "train_engine",
+        "worktree_runtime"
+      ],
+      "capabilities": ["CAP-005"],
+      "module_globs": ["rule0/tracker.py", "rule0/queue.py"]
+    },
+    {
+      "id": "train_engine",
+      "name": "Rolling Integration Train",
+      "tier": "service",
+      "purpose": "Run safe `--no-ff` integration train sweeps against a configured integration branch with drift-cap enforcement, validation gates, and automatic rollback on failure.",
+      "depends_on": ["config_core"],
+      "forbidden_deps": [
+        "guard_engine",
+        "spec_engine",
+        "ledger_engine",
+        "queue_tracker",
+        "worktree_runtime"
+      ],
+      "capabilities": ["CAP-006"],
+      "module_globs": ["rule0/train.py"]
+    },
+    {
+      "id": "worktree_runtime",
+      "name": "Cross-Platform Hook Runtime & Worktrees",
+      "tier": "runtime",
+      "purpose": "Provide Python 3.9->3.12 hook re-exec, symlink/junction-safe worktree cleanup preserving shared Git config, and fail-safe session start bootstrap.",
+      "depends_on": ["config_core"],
+      "forbidden_deps": [
+        "guard_engine",
+        "spec_engine",
+        "ledger_engine",
+        "queue_tracker",
+        "train_engine"
+      ],
+      "capabilities": ["CAP-007"],
+      "module_globs": ["rule0/hook_python.py", "rule0/worktree.py", "rule0/bootstrap.py"]
+    }
+  ]
+}

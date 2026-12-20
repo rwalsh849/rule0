@@ -10,6 +10,13 @@ import tempfile
 import unittest
 
 from rule0.guard import audit_repo_rule0_invariants
+from rule0.spec import (
+    audit_spec_graph_imports,
+    audit_spec_module_coverage,
+    check_index_fresh,
+    query_spec_context,
+    validate_spec,
+)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -97,6 +104,17 @@ class TestRule0SelfChecks(unittest.TestCase):
 
     def test_real_repo_passes_self_checks(self) -> None:
         self.assertEqual(audit_repo_rule0_invariants(REPO_ROOT, use_cache=False), [])
+
+    def test_real_repo_sdid_spec_valid_fresh_and_covered(self) -> None:
+        validated = validate_spec(REPO_ROOT)
+        self.assertTrue(validated["ok"], validated["errors"])
+        fresh = check_index_fresh(REPO_ROOT)
+        self.assertTrue(fresh["ok"], fresh["errors"])
+        self.assertEqual(audit_spec_graph_imports(REPO_ROOT), [])
+        self.assertEqual(audit_spec_module_coverage(REPO_ROOT, check_ambiguous=True), [])
+        ctx = query_spec_context(REPO_ROOT, ["rule0/guard.py"])
+        self.assertTrue(ctx["ok"], ctx.get("errors"))
+        self.assertIn("guard_engine", [n["id"] for n in ctx["nodes"]])
 
     def test_version_pin_mismatch_missing_and_corrupt_manifest_fail_closed(self) -> None:
         with tempfile.TemporaryDirectory() as td:
