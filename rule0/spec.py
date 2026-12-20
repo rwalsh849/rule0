@@ -1619,7 +1619,7 @@ def render_compiled_index(validated: Mapping[str, Any]) -> Tuple[str, str]:
         "pending_decisions": pending_decisions,
         "coverage": coverage,
     }
-    graph_json = json.dumps(graph_payload, indent=2, sort_keys=True, ensure_ascii=True, allow_nan=False) + "\n"
+    graph_json = json.dumps(graph_payload, indent=2, sort_keys=True, ensure_ascii=False, allow_nan=False) + "\n"
 
     lines: List[str] = [
         "# Clean-Room Specification Index",
@@ -2778,7 +2778,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     if args.json:
         json_payload["ok"] = exit_code == 0
-        print(json.dumps(json_payload, indent=2, ensure_ascii=True, allow_nan=False))
+        print(json.dumps(json_payload, indent=2, ensure_ascii=False, allow_nan=False))
 
     return exit_code
 

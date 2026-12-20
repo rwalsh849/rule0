@@ -1524,6 +1524,36 @@ class TestSpecGuard(unittest.TestCase):
             self.assertFalse(bad_ti["ok"])
             self.assertIn("tracking_issue", "\n".join(bad_ti["errors"]))
 
+    def test_compiled_spec_graph_and_json_cli_preserve_utf8(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write_valid_spec_fixture(root, with_ledger=False)
+            sample_text = "日本語ステータス — verificación rápida"
+
+            graph_path = root / "spec" / "architecture" / "system_graph.json"
+            graph = json.loads(graph_path.read_text(encoding="utf-8"))
+            graph["nodes"][0]["purpose"] = sample_text
+            graph_path.write_text(json.dumps(graph, indent=2, ensure_ascii=False), encoding="utf-8")
+
+            dec1 = root / "spec" / "decisions" / "DEC-001.md"
+            dec1.write_text(
+                dec1.read_text(encoding="utf-8").replace(
+                    "title: Fixed 500ms Watchdog Timeout",
+                    f"title: {sample_text}",
+                ),
+                encoding="utf-8",
+            )
+
+            rc, out = _run_cli(["--repo-root", str(root), "--compile-index", "--context-for", "DEC-001", "--json"])
+            self.assertEqual(rc, 0, out)
+            self.assertIn(sample_text, out)
+            self.assertNotIn("\\u65e5", out)
+
+            compiled_graph = (root / "spec" / "spec_graph.json").read_text(encoding="utf-8")
+            self.assertIn(sample_text, compiled_graph)
+            self.assertNotIn("\\u65e5", compiled_graph)
+            self.assertTrue(check_index_fresh(root)["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()
