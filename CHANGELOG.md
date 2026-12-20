@@ -2,6 +2,20 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
+## 0.13.1 — `src/`-Layout Spec Imports, `.rule0` Hook Root, `merge-base` Diffs & Pre-Release Cold Audit Gate
+
+- **PEP 517 `src/`-Layout & `backend/` Spec Import Enforcement (`rule0/spec.py` — closes #28):**
+  - Updated `_module_to_candidate_relpaths()` / `audit_spec_graph_imports()` to also probe configured `strict_src_dirs` and `scan_dirs` prefixes so `forbidden_deps` catches absolute imports inside standard `src/`-layout and `backend/`-rooted packages.
+- **Submodule-Aware Hook Python Root & `merge-base` Diffs (`rule0/hook_python.py`, `rule0/guard.py` — closes #28):**
+  - Added Python 3.9-compatible `resolve_hook_repo_root()` so `<consumer>/.rule0/rule0/guard.py` probes `<consumer>/.agents/rule0.json` and `<consumer>/.venv/` instead of `.rule0/`.
+  - Updated `_resolve_diff_base_ref()` to compute `git merge-base <base_ref> HEAD` for explicit `--base-ref` refs, eliminating false positives from post-branch commits on `main`.
+- **CI Hygiene, Label Pagination, Packaging & Release Gate (`.github/workflows/ci.yml`, `rule0/queue.py`, `pyproject.toml`, `scripts/rule0_self_checks.py`, `standards/RELEASE_AND_DEPLOY.md`, `docs/agents/DOMAIN_PROBES.md`, `AGENTS.md` — closes #28):**
+  - Moved `github.base_ref` into step `env:` in `.github/workflows/ci.yml`, paginated `GitHubTrackerBackend.ensure_labels()` across up to 20 pages, registered `rule0-bootstrap = "rule0.bootstrap:main"` in `pyproject.toml`, clarified `pip`/`uvx` CLI-only scope in `README.md` / `HARNESS_INTEGRATION.md`, and silenced expected `argparse` error stderr in unit tests.
+  - Promoted `${{ github.* }}` `run:` injection checks and `pyproject.toml` `[project.scripts]` CLI parity into `scripts/rule0_self_checks.py`, added Probe 6 to `docs/agents/DOMAIN_PROBES.md`, and formalized the **Pre-Release Zero-Context Cold Audit** gate in `standards/RELEASE_AND_DEPLOY.md` Section 7 and `AGENTS.md` Maintainer Invariant #5.
+
+### Upgrade Notes
+- **Drop-in backwards compatible** with `v0.13.0`. Note that `rule0/spec.py --check-graph-imports` now detects previously missed forbidden absolute imports in PEP 517 `src/`-layout and `backend/`-rooted repositories — if a consumer repo had an existing latent violation, fix the import or annotate with `# rule0-ok: <reason>`.
+
 ## 0.13.0 — Cold-Audit Hardening, Self-Referential Domain Probes & Level-3 Modernization
 
 - **CI Workflow Security, Hook Safety & Self-Referential Probes (`.github/workflows/rule0-ci.yml`, `enforcement/`, `docs/agents/DOMAIN_PROBES.md`, `scripts/rule0_self_checks.py`):**
