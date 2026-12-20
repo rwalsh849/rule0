@@ -1,7 +1,7 @@
 # Copy-paste template for consumer repositories' `.github/workflows/rule0-ci.yml`.
 # Note: GitHub Actions only permits `on: workflow_call` workflows located directly under
 # `.github/workflows/`. To call the hosted reusable workflow directly without copying, use:
-#   uses: rwalsh849/rule0/.github/workflows/rule0-ci.yml@v0.12.0
+#   uses: rwalsh849/rule0/.github/workflows/rule0-ci.yml@v0.12.1
 name: Rule 0 Gate (Reusable)
 
 on:

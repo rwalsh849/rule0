@@ -2,6 +2,17 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
+## 0.12.1 — Dynamic Queue User-Agent & Repo-Wide Version Pin Self-Checks
+
+- **Dynamic HTTP `User-Agent` (`rule0/queue.py`):**
+  - Wired `default_github_request()` to send `User-Agent: rule0-queue/<__version__>` instead of the hardcoded `rule0-queue/0.3`, with unit-test coverage in `tests/test_queue.py`.
+- **Repo-Wide Version Pin Self-Check (`scripts/rule0_self_checks.py`):**
+  - Added `_check_repo_wide_version_pins()` to scan newly added documentation, config, workflow, and script files for stale `vX.Y.Z` pins against `adapters/antigravity/plugin.json`, failing closed on unreadable/non-UTF-8 files.
+  - Added explicit inline opt-out marker `rule0-version-exempt` for intentional historical examples (applied to `skills/upgrade-rule0/SKILL.md`), with regression tests in `tests/test_self_checks.py`.
+
+### Upgrade Notes
+- **Drop-in backwards compatible** with `v0.12.0`. No consumer config or workflow changes are required beyond optionally bumping pinned `.rule0` tags or `uses:` references to `@v0.12.1`.
+
 ## 0.12.0 — Dogfooded Self-SDID Spec, Non-Intrusive Advisor, Upgrade Skill, Hosted Reusable CI & Safe Hook Installer
 
 - **Dogfooded 5-Layer SDID Self-Spec (`spec/`, `.agents/rule0.json`, `.github/workflows/ci.yml`):**
