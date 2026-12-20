@@ -2,6 +2,15 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
+## 0.13.2 — Shared Ledger P/R/F1 Harmonic-Mean Guard
+
+- **Experiment Ledger Metric Consistency Guard (`rule0/ledger.py`, `rule0/spec.py`, `spec/capabilities/CAP-004.md` — closes #13):**
+  - Added `check_metrics_prf1_consistency()` and `audit_ledger_prf1()` emitting `[LedgerPrecisionRecallF1Mismatch]` for matching `<prefix>{precision,recall,f1}<suffix>` triples (including nested dicts, fraction/percentage scales, and non-numeric/`bool` rejections) whose `F1` diverges from `2*P*R/(P+R)` beyond tolerance (`0.015` fraction / `1.5` percent).
+  - Wired `[LedgerPrecisionRecallF1Mismatch]` fail-closed into `verify_ledger_file()`, `upsert_experiment_run()` (both opt-outtable via `check_prf1=False`), and `rule0/spec.py --verify-ledger`.
+
+### Upgrade Notes
+- **Drop-in backwards compatible** with `v0.13.1`. Note that `verify_ledger_file()`, `upsert_experiment_run()`, and `rule0/spec.py --verify-ledger` now fail closed on mixed-matcher P/R/F1 triples logged under the same prefix/suffix — rename mismatched metrics to distinct prefixes/suffixes (or pass `check_prf1=False` explicitly if reading legacy rows).
+
 ## 0.13.1 — `src/`-Layout Spec Imports, `.rule0` Hook Root, `merge-base` Diffs & Pre-Release Cold Audit Gate
 
 - **PEP 517 `src/`-Layout & `backend/` Spec Import Enforcement (`rule0/spec.py` — closes #28):**

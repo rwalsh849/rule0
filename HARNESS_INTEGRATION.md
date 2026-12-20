@@ -2,7 +2,7 @@
 
 `rule0` is designed **universal-first**: ~85% of the repository works in **any** coding agent harness (Antigravity, Devin, OpenAI Codex, Claude Code, Cursor, Windsurf, Copilot, or plain developer CLI) with zero vendor lock-in.
 
-> **Fastest Path (AI Agent Cold Start):** Inside your target repository, tell your coding agent: *"Attach `https://github.com/rwalsh849/rule0.git` at `.rule0` pinned to `v0.13.1` and execute `.rule0/skills/adopt-rule0/SKILL.md` end-to-end (architecture discovery, `.agents/rule0.json`, `--baseline-report` + one-way brownfield ratchets, starter `docs/agents/DOMAIN_PROBES.md`, Git hooks, and Dev-Governance Air-Gap), then stop for my review before committing."*
+> **Fastest Path (AI Agent Cold Start):** Inside your target repository, tell your coding agent: *"Attach `https://github.com/rwalsh849/rule0.git` at `.rule0` pinned to `v0.13.2` and execute `.rule0/skills/adopt-rule0/SKILL.md` end-to-end (architecture discovery, `.agents/rule0.json`, `--baseline-report` + one-way brownfield ratchets, starter `docs/agents/DOMAIN_PROBES.md`, Git hooks, and Dev-Governance Air-Gap), then stop for my review before committing."*
 
 ---
 
@@ -12,16 +12,16 @@ Mount `rule0` at `.rule0/` inside a consumer repository, pinned to an explicit S
 
 ```bash
 git submodule add https://github.com/rwalsh849/rule0.git .rule0
-git -C .rule0 checkout v0.13.1
+git -C .rule0 checkout v0.13.2
 ```
 
 > **Alternative (No Submodule — `pip` / `uvx`):** Install the pure-stdlib console scripts (`rule0-guard`, `rule0-spec`, `rule0-ledger`, `rule0-queue`, `rule0-train`, `rule0-worktree`, `rule0-bootstrap`) directly from the pinned tag if you avoid Git submodules:
 > ```bash
-> pip install "git+https://github.com/rwalsh849/rule0.git@v0.13.1"
+> pip install "git+https://github.com/rwalsh849/rule0.git@v0.13.2"
 > # or ephemeral:
-> uvx --from "git+https://github.com/rwalsh849/rule0.git@v0.13.1" rule0-guard --repo-root . --check
+> uvx --from "git+https://github.com/rwalsh849/rule0.git@v0.13.2" rule0-guard --repo-root . --check
 > ```
-> *(`pip` / `uvx` installs the Python CLIs only; Markdown `standards/`, `skills/`, and portable Git hooks still come from mounting `.rule0/`, while CI can call the hosted `rwalsh849/rule0/.github/workflows/rule0-ci.yml@v0.13.1` workflow directly.)*
+> *(`pip` / `uvx` installs the Python CLIs only; Markdown `standards/`, `skills/`, and portable Git hooks still come from mounting `.rule0/`, while CI can call the hosted `rwalsh849/rule0/.github/workflows/rule0-ci.yml@v0.13.2` workflow directly.)*
 
 For existing ("brownfield") repositories or first-time setup, run the Cold-Start Onboarding skill ([`skills/adopt-rule0/SKILL.md`](skills/adopt-rule0/SKILL.md)) and `python3 .rule0/rule0/guard.py --repo-root . --baseline-report --json` to generate `.agents/rule0.json`, a tailored `docs/agents/DOMAIN_PROBES.md`, and decreasing-only brownfield ratchets (`locked_clean_paths` + `ratchet_caps`) without weakening `--check-diff` on new code.
 
@@ -39,7 +39,7 @@ For GitHub Actions CI, either call the hosted reusable workflow directly:
 ```yaml
 jobs:
   rule0:
-    uses: rwalsh849/rule0/.github/workflows/rule0-ci.yml@v0.13.1
+    uses: rwalsh849/rule0/.github/workflows/rule0-ci.yml@v0.13.2
     with:
       rule0_path: .rule0
 ```
