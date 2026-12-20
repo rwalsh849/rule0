@@ -204,7 +204,9 @@
       "owner_node": "ledger_engine",
       "path": "spec/capabilities/CAP-004.md",
       "schemas": [],
-      "source_issues": [],
+      "source_issues": [
+        "13"
+      ],
       "source_prs": [
         "9"
       ],
@@ -289,8 +291,14 @@
     "spec/contracts/CONTRACT-002-release-and-upgrade.md"
   ],
   "coverage": {
-    "issue_count": 5,
+    "issue_count": 6,
     "issues": {
+      "13": {
+        "capabilities": [
+          "CAP-004"
+        ],
+        "decisions": []
+      },
       "16": {
         "capabilities": [
           "CAP-005"
@@ -418,6 +426,7 @@
       }
     },
     "source_issues": [
+      "13",
       "16",
       "17",
       "18",

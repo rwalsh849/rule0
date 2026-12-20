@@ -1621,6 +1621,24 @@ class TestSpecGuard(unittest.TestCase):
                 viols,
             )
 
+    def test_verify_ledger_catches_prf1_mismatch(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write_valid_spec_fixture(root, with_ledger=True)
+            ledger = root / "experiments" / "ledger.jsonl"
+            ledger.parent.mkdir(parents=True, exist_ok=True)
+            with ledger.open("a", encoding="utf-8") as fh:
+                fh.write(
+                    '{"run_id": "run-prf1-bad", "status": "ablation", '
+                    '"metrics": {"precision_at_035": 0.8037, "recall_at_035": 0.4538, "f1_at_035": 0.6531}}\n'
+                )
+            res = validate_spec(root, ledger_path=ledger, verify_ledger=True)
+            self.assertFalse(res["ok"])
+            self.assertTrue(
+                any("[LedgerPrecisionRecallF1Mismatch]" in e for e in res["errors"]),
+                res["errors"],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

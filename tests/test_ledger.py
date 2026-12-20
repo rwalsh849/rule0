@@ -8,6 +8,8 @@ import tempfile
 import unittest
 
 from rule0.ledger import (
+    audit_ledger_prf1,
+    check_metrics_prf1_consistency,
     collect_git_provenance,
     flatten_numeric_metrics,
     load_ledger_entries,
@@ -133,6 +135,79 @@ class TestLedgerCore(unittest.TestCase):
                 vault_root=vault,
             )
             self.assertTrue(verify_locked_checkpoints(bench, vault_root=vault, require_vault_files=True)["ok"])
+
+    def test_prf1_harmonic_mean_consistency_guard(self) -> None:
+        # Exact motivating mixed-matcher defect from Issue #13
+        bad_metrics = {
+            "precision_at_035": 0.8037,
+            "recall_at_035": 0.4538,
+            "f1_at_035": 0.6531,
+        }
+        issues = check_metrics_prf1_consistency(bad_metrics, run_id="run-mix")
+        self.assertEqual(len(issues), 1)
+        self.assertIn("[LedgerPrecisionRecallF1Mismatch]", issues[0])
+        self.assertIn("expected_f1=0.5801", issues[0])
+
+        # Valid fraction, zero, percentage, prefixed, unqualified, nested, and partial keys pass
+        good_metrics = {
+            "precision_at_035": 0.8037,
+            "recall_at_035": 0.4538,
+            "f1_at_035": 0.5801,
+            "iou50_precision_at_035": 0.8037,
+            "iou50_recall_at_035": 0.4538,
+            "iou50_f1_at_035": 0.5801,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1": 0.0,
+            "only_precision_at_090": 0.99,
+            "val": {"macro_precision": 80.4, "macro_recall": 45.4, "macro_f1": 58.0},
+        }
+        self.assertEqual(check_metrics_prf1_consistency(good_metrics, run_id="run-ok"), [])
+
+        # Percentage mismatch, bool/string member, and nested mismatch all fail closed
+        self.assertEqual(
+            len(check_metrics_prf1_consistency({"precision": 80.4, "recall": 45.4, "f1": 65.3}, run_id="pct-bad")),
+            1,
+        )
+        self.assertEqual(
+            len(check_metrics_prf1_consistency({"precision": 0.8, "recall": 0.8, "f1": True}, run_id="bool-bad")),
+            1,
+        )
+        self.assertEqual(
+            len(
+                check_metrics_prf1_consistency(
+                    {"nested": {"precision_at_05": 0.9, "recall_at_05": 0.1, "f1_at_05": 0.5}},
+                    run_id="nested-bad",
+                )
+            ),
+            1,
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            ledger = Path(td) / "ledger.jsonl"
+            # upsert_experiment_run fails closed before writing
+            with self.assertRaises(ValueError) as ctx:
+                upsert_experiment_run(
+                    {"run_id": "run-bad", "status": "ablation", "metrics": bad_metrics},
+                    ledger_path=ledger,
+                )
+            self.assertIn("[LedgerPrecisionRecallF1Mismatch]", str(ctx.exception))
+            self.assertFalse(ledger.exists())
+
+            # Raw JSONL row with mismatch fails both verify_ledger_file and audit_ledger_prf1
+            upsert_experiment_run(
+                {"run_id": "run-good", "status": "baseline", "metrics": good_metrics},
+                ledger_path=ledger,
+            )
+            with ledger.open("a", encoding="utf-8") as fh:
+                fh.write(
+                    '{"run_id": "run-legacy-bad", "status": "ablation", '
+                    '"metrics": {"precision_at_035": 0.8037, "recall_at_035": 0.4538, "f1_at_035": 0.6531}}\n'
+                )
+            vres = verify_ledger_file(ledger)
+            self.assertFalse(vres["ok"])
+            self.assertTrue(any("[LedgerPrecisionRecallF1Mismatch]" in x for x in vres["issues"]))
+            self.assertTrue(any("[LedgerPrecisionRecallF1Mismatch]" in x for x in audit_ledger_prf1(ledger)))
 
 
 if __name__ == "__main__":

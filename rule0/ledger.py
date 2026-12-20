@@ -71,6 +71,7 @@ def _resolve_ledger_path(bench_dir: Path, ledger_filename: Optional[str]) -> Pat
         return legacy
     return primary
 _LOCK_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{1,127}$")
+_PRECISION_KEY_RE = re.compile(r"^(?P<prefix>.*)precision(?P<suffix>_at_[0-9]+.*|)$")
 _MLFLOW_UNSAFE_KEY_RE = re.compile(r"[^a-zA-Z0-9_\-./]+")
 _MULTI_UNDERSCORE_RE = re.compile(r"_+")
 
@@ -222,8 +223,101 @@ def load_ledger_entries(ledger_path: Path) -> List[Dict[str, Any]]:
     return rows
 
 
-def verify_ledger_file(ledger_path: Path) -> Dict[str, Any]:
-    """Verify a JSONL ledger file has valid finite JSON, unique `run_id`s, and valid statuses when present."""
+def _is_finite_number(val: Any) -> bool:
+    return not isinstance(val, bool) and isinstance(val, (int, float)) and math.isfinite(float(val))
+
+
+def check_metrics_prf1_consistency(
+    metrics: Any,
+    *,
+    run_id: str = "",
+    row_label: str = "",
+    path_prefix: str = "",
+    fraction_tol: float = 0.015,
+    percent_tol: float = 1.5,
+) -> List[str]:
+    """Check matching `<prefix>{precision,recall,f1}<suffix>` triples against harmonic mean."""
+    if not isinstance(metrics, dict):
+        return []
+    ctx = row_label or (f"run {run_id!r}" if run_id else "metrics")
+    issues: List[str] = []
+    for raw_key, raw_p in sorted(metrics.items(), key=lambda kv: str(kv[0])):
+        key = str(raw_key)
+        match = _PRECISION_KEY_RE.match(key)
+        if match:
+            prefix = match.group("prefix")
+            suffix = match.group("suffix")
+            recall_key = f"{prefix}recall{suffix}"
+            f1_key = f"{prefix}f1{suffix}"
+            if recall_key in metrics and f1_key in metrics:
+                raw_r = metrics[recall_key]
+                raw_f1 = metrics[f1_key]
+                p_label = f"{path_prefix}.{key}" if path_prefix else key
+                r_label = f"{path_prefix}.{recall_key}" if path_prefix else recall_key
+                f1_label = f"{path_prefix}.{f1_key}" if path_prefix else f1_key
+                bad_keys = [
+                    lbl
+                    for lbl, val in ((p_label, raw_p), (r_label, raw_r), (f1_label, raw_f1))
+                    if not _is_finite_number(val)
+                ]
+                if bad_keys:
+                    issues.append(
+                        f"[LedgerPrecisionRecallF1Mismatch] {ctx}: non-numeric or non-finite value(s) "
+                        f"in triple member(s) {bad_keys}"
+                    )
+                else:
+                    p = float(raw_p)
+                    r = float(raw_r)
+                    f1 = float(raw_f1)
+                    expected_f1 = (2.0 * p * r / (p + r)) if (p + r) > 0.0 else 0.0
+                    tol = fraction_tol if max(abs(p), abs(r), abs(f1)) <= 1.05 else percent_tol
+                    delta = abs(f1 - expected_f1)
+                    if delta > tol:
+                        issues.append(
+                            f"[LedgerPrecisionRecallF1Mismatch] {ctx}: triple "
+                            f"({p_label}={p:.4f}, {r_label}={r:.4f}, {f1_label}={f1:.4f}) disagrees with "
+                            f"harmonic mean expected_f1={expected_f1:.4f} (delta={delta:.4f} > tol={tol})"
+                        )
+        if isinstance(raw_p, dict):
+            child_prefix = f"{path_prefix}.{key}" if path_prefix else key
+            issues.extend(
+                check_metrics_prf1_consistency(
+                    raw_p,
+                    run_id=run_id,
+                    row_label=row_label,
+                    path_prefix=child_prefix,
+                    fraction_tol=fraction_tol,
+                    percent_tol=percent_tol,
+                )
+            )
+    return issues
+
+
+def audit_ledger_prf1(
+    ledger_path: Path,
+    *,
+    fraction_tol: float = 0.015,
+    percent_tol: float = 1.5,
+) -> List[str]:
+    """Audit all rows in ``ledger_path`` for P/R/F1 harmonic-mean mismatches."""
+    rows = load_ledger_entries(ledger_path)
+    issues: List[str] = []
+    for idx, rec in enumerate(rows, start=1):
+        rid = str(rec["run_id"]).strip()
+        issues.extend(
+            check_metrics_prf1_consistency(
+                rec.get("metrics"),
+                run_id=rid,
+                row_label=f"Row {idx} ({rid})",
+                fraction_tol=fraction_tol,
+                percent_tol=percent_tol,
+            )
+        )
+    return issues
+
+
+def verify_ledger_file(ledger_path: Path, *, check_prf1: bool = True) -> Dict[str, Any]:
+    """Verify a JSONL ledger file has valid finite JSON, unique `run_id`s, valid statuses, and P/R/F1 consistency."""
     rows = load_ledger_entries(ledger_path)
     seen: set[str] = set()
     issues: List[str] = []
@@ -234,6 +328,14 @@ def verify_ledger_file(ledger_path: Path) -> Dict[str, Any]:
         seen.add(rid)
         if "status" in rec and str(rec["status"]).strip() not in VALID_RUN_STATUSES:
             issues.append(f"Row {idx} ({rid}): invalid status {rec['status']!r}")
+        if check_prf1:
+            issues.extend(
+                check_metrics_prf1_consistency(
+                    rec.get("metrics"),
+                    run_id=rid,
+                    row_label=f"Row {idx} ({rid})",
+                )
+            )
     return {"ok": not issues, "row_count": len(rows), "issues": issues}
 
 
@@ -254,6 +356,7 @@ def upsert_experiment_run(
     ledger_path: Path,
     allow_locked_overwrite: bool = False,
     reject_non_finite: bool = True,
+    check_prf1: bool = True,
 ) -> Dict[str, Any]:
     """Validate and upsert a structured run record keyed by `run_id` into ``ledger_path``."""
     run_id = str(record.get("run_id") or "").strip()
@@ -284,6 +387,11 @@ def upsert_experiment_run(
     for extra_key, extra_val in record.items():
         if extra_key not in normalized:
             normalized[extra_key] = sanitize_value(extra_val, reject_non_finite=reject_non_finite)
+
+    if check_prf1:
+        prf1_issues = check_metrics_prf1_consistency(normalized["metrics"], run_id=run_id)
+        if prf1_issues:
+            raise ValueError("; ".join(prf1_issues))
 
     existing = load_ledger_entries(ledger_path)
     if not allow_locked_overwrite and any(item.get("run_id") == run_id for item in existing):

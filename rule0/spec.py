@@ -1395,7 +1395,7 @@ def _resolve_ledger_paths(
 
 
 def _load_ledger_outcomes(ledger_files: Sequence[Path], errors: List[str]) -> Dict[str, Set[str]]:
-    from rule0.ledger import load_ledger_entries
+    from rule0.ledger import check_metrics_prf1_consistency, load_ledger_entries
 
     outcomes: Dict[str, Set[str]] = {}
     for lp in ledger_files:
@@ -1407,12 +1407,19 @@ def _load_ledger_outcomes(ledger_files: Sequence[Path], errors: List[str]) -> Di
         except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
             errors.append(f"[Ledger] Failed reading ledger {lp}: {exc}")
             continue
-        for row in rows:
+        for idx, row in enumerate(rows, start=1):
             rid = str(row["run_id"]).strip()
             out_val = str(row.get("outcome") or row.get("status") or "").strip().lower()
             bucket = outcomes.setdefault(rid, set())
             if out_val:
                 bucket.add(out_val)
+            errors.extend(
+                check_metrics_prf1_consistency(
+                    row.get("metrics"),
+                    run_id=rid,
+                    row_label=f"{lp.name} Row {idx} ({rid})",
+                )
+            )
     return outcomes
 
 

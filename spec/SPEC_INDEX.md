@@ -79,6 +79,7 @@
 
 | Source Type | Ref | Capabilities | Decisions |
 | :--- | :--- | :--- | :--- |
+| `issue` | `13` | CAP-004 | - |
 | `issue` | `16` | CAP-005 | DEC-004 |
 | `issue` | `17` | CAP-005 | - |
 | `issue` | `18` | CAP-003 | DEC-004 |
