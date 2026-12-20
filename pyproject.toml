@@ -18,6 +18,7 @@ dev = ["pytest>=8.0"]
 rule0-guard = "rule0.guard:main"
 rule0-spec = "rule0.spec:main"
 rule0-ledger = "rule0.ledger:main"
+rule0-split-audit = "rule0.split_audit:main"
 rule0-queue = "rule0.queue:main"
 rule0-train = "rule0.train:main"
 rule0-worktree = "rule0.worktree:main"

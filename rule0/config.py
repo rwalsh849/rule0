@@ -225,6 +225,9 @@ class LedgerConfig:
     vault_root_env_var: str = "RULE0_CHECKPOINT_VAULT_ROOT"
     mlflow_uri_env_var: str = "RULE0_MLFLOW_TRACKING_URI"
     provenance_watch_paths: Tuple[str, ...] = ("src", "scripts", "backend")
+    require_split_audit_for_promoted: bool = False
+    split_audit_legacy_run_ids: Tuple[str, ...] = ()
+    jump_warning_pp: float = 20.0
 
 
 @dataclass(frozen=True)
@@ -359,6 +362,9 @@ _KNOWN_LEDGER_KEYS = frozenset(
         "vault_root_env_var",
         "mlflow_uri_env_var",
         "provenance_watch_paths",
+        "require_split_audit_for_promoted",
+        "split_audit_legacy_run_ids",
+        "jump_warning_pp",
     }
 )
 _KNOWN_SPEC_KEYS = frozenset(
@@ -792,6 +798,14 @@ def _parse_worktree_section(raw: Mapping[str, Any]) -> WorktreeConfig:
 def _parse_ledger_section(raw: Mapping[str, Any]) -> LedgerConfig:
     _reject_unknown_keys(raw, _KNOWN_LEDGER_KEYS, "ledger")
     defaults = LedgerConfig()
+    jump_pp = defaults.jump_warning_pp
+    if "jump_warning_pp" in raw:
+        raw_jump = raw["jump_warning_pp"]
+        if isinstance(raw_jump, bool) or not isinstance(raw_jump, (int, float)) or float(raw_jump) < 1.0:
+            raise ConfigError(
+                f"Config field 'ledger.jump_warning_pp' must be a number >= 1, got {raw_jump!r}"
+            )
+        jump_pp = float(raw_jump)
     return LedgerConfig(
         default_ledger_relpath=_require_str(raw["default_ledger_relpath"], "ledger.default_ledger_relpath")
         if "default_ledger_relpath" in raw
@@ -808,6 +822,17 @@ def _parse_ledger_section(raw: Mapping[str, Any]) -> LedgerConfig:
         provenance_watch_paths=_require_str_tuple(raw["provenance_watch_paths"], "ledger.provenance_watch_paths")
         if "provenance_watch_paths" in raw
         else defaults.provenance_watch_paths,
+        require_split_audit_for_promoted=_require_bool(
+            raw["require_split_audit_for_promoted"], "ledger.require_split_audit_for_promoted"
+        )
+        if "require_split_audit_for_promoted" in raw
+        else defaults.require_split_audit_for_promoted,
+        split_audit_legacy_run_ids=_require_str_tuple(
+            raw["split_audit_legacy_run_ids"], "ledger.split_audit_legacy_run_ids"
+        )
+        if "split_audit_legacy_run_ids" in raw
+        else defaults.split_audit_legacy_run_ids,
+        jump_warning_pp=jump_pp,
     )
 
 

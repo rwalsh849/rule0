@@ -30,6 +30,7 @@ Run deterministic assertions directly against the real serialized outputs (inclu
 2. **Actionability & provenance completeness:** Every claim, edge, or recommendation carries required evidence/source links, quotes, or traceable IDs.
 3. **Budget & hygiene checks:** Enforce payload/wire size budgets, URL/asset safety, absence of null/placeholder leaks, and zero unexpected duplicate entries.
 4. **Core domain/safety invariants:** Verify fail-closed repository invariants defined in `docs/agents/DOMAIN_PROBES.md` or project specs.
+5. **Split-leakage & checkpoint provenance (ML benchmarks):** Every cited ML benchmark artifact or table MUST carry `"zero_leakage_verified": true` (from `rule0/split_audit.py` / `rule0-split-audit`) and model SHA-256 digests verifiable against `locked_checkpoints.json` (`eval_groups ∩ locked_checkpoint.train_groups == ∅`).
 
 ### Pass 2 — Manual Raw-Output & Visual-Honesty Review
 Do **not** stop after Pass 1 assertions or error-rate summaries:

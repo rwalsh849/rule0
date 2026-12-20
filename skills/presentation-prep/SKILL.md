@@ -39,7 +39,8 @@ When a deck serves a mixed room, write the main sequence for the least-specializ
 
 1. **Generate Visuals From Real Code Outputs:** Produce charts, diagrams, and renders via deterministic headless/offscreen scripts running real software outputs — never hand-drawn or fabricated numbers.
 2. **Label Modeled vs. Measured Data Explicitly:** Never imply that a theoretical curve, simulation output, or uncalibrated model is measured production/field telemetry. State clearly when data is **modeled** (or intended to be calibrated) and include source citations for standard equations or published models.
-3. **Optimize for Readability at Slide Distance:**
+3. **Require Verified Split Provenance for ML Benchmark Figures:** Every ML benchmark chart or table MUST cite a serialized JSON evaluation artifact carrying `"zero_leakage_verified": true` (from `rule0/split_audit.py` / `rule0-split-audit`) and the evaluated model's SHA-256 digest (verifiable against `locked_checkpoints.json` `train_groups`).
+4. **Optimize for Readability at Slide Distance:**
    - Prefer sharp 2-panel Before-vs-After comparisons and clean 2D plots/cross-sections over dense multi-panel grids or cluttered 3D views.
    - Visually inspect every rendered image to verify zero overlapping legends, clipped labels, unreadable contrast, or stale titles.
 

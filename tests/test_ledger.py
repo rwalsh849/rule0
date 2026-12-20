@@ -9,17 +9,21 @@ import unittest
 
 from rule0.ledger import (
     audit_ledger_prf1,
+    audit_ledger_split_provenance,
     check_metrics_prf1_consistency,
     collect_git_provenance,
+    detect_suspicious_metric_jumps,
     flatten_numeric_metrics,
     load_ledger_entries,
     lock_checkpoint,
     restore_locked_checkpoint,
     sanitize_mlflow_key,
     upsert_experiment_run,
+    verify_eval_against_locked_checkpoint,
     verify_ledger_file,
     verify_locked_checkpoints,
 )
+from rule0.split_audit import compute_split_audit_sha256
 
 
 class TestLedgerCore(unittest.TestCase):
@@ -208,6 +212,92 @@ class TestLedgerCore(unittest.TestCase):
             self.assertFalse(vres["ok"])
             self.assertTrue(any("[LedgerPrecisionRecallF1Mismatch]" in x for x in vres["issues"]))
             self.assertTrue(any("[LedgerPrecisionRecallF1Mismatch]" in x for x in audit_ledger_prf1(ledger)))
+
+    def test_checkpoint_train_groups_split_provenance_gate_and_jump_advisory(self) -> None:
+        def _make_clean_audit(train_groups: list[str], eval_groups: list[str], train_count: int = 100) -> dict:
+            blk = {
+                "schema_version": "1.0",
+                "zero_leakage_verified": True,
+                "hash_algorithm": "sha256",
+                "train_count": train_count,
+                "eval_count": 20,
+                "train_groups": train_groups,
+                "eval_groups": eval_groups,
+                "train_split_manifest_sha256": "abc123",
+                "eval_split_manifest_sha256": "def456",
+                "content_hash_overlaps": 0,
+                "group_overlaps": 0,
+                "perceptual_overlaps": 0,
+                "issues": [],
+            }
+            blk["audit_sha256"] = compute_split_audit_sha256(blk)
+            return blk
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            bench = root / "experiments"
+            vault = root / "vault"
+            (root / "models").mkdir()
+            bench.mkdir()
+            model = root / "models" / "det.bin"
+            model.write_bytes(b"det-weights")
+            ledger = bench / "ledger.jsonl"
+
+            clean_sa = _make_clean_audit(["site_a", "site_b"], ["site_holdout"])
+            upsert_experiment_run(
+                {
+                    "run_id": "base-clean",
+                    "status": "baseline",
+                    "params": {"architecture": "det_v1", "imgsz": 640},
+                    "metrics": {"map50": 0.3940},
+                    "split_audit": clean_sa,
+                },
+                ledger_path=ledger,
+            )
+            upsert_experiment_run(
+                {
+                    "run_id": "jump-suspect",
+                    "status": "promoted",
+                    "params": {"architecture": "det_v1", "imgsz": 640},
+                    "metrics": {"map50": 0.8351},
+                },
+                ledger_path=ledger,
+            )
+            upsert_experiment_run(
+                {
+                    "run_id": "jump-explained-res",
+                    "status": "ablation",
+                    "params": {"architecture": "det_v1", "imgsz": 1280},
+                    "metrics": {"map50": 0.85},
+                },
+                ledger_path=ledger,
+            )
+
+            # Checkpoint locks train_groups automatically from split_audit and verifies eval disjointness
+            lk = lock_checkpoint(
+                "base_v1",
+                run_id="base-clean",
+                component="detector",
+                artifact_relpaths=["models/det.bin"],
+                bench_dir=bench,
+                repo_root=root,
+                vault_root=vault,
+            )
+            self.assertEqual(lk["train_groups"], ["site_a", "site_b"])
+            self.assertEqual(lk["train_split_manifest_sha256"], "abc123")
+            self.assertTrue(verify_eval_against_locked_checkpoint("base_v1", ["site_c"], bench_dir=bench)["ok"])
+            self.assertFalse(verify_eval_against_locked_checkpoint("base_v1", ["site_b"], bench_dir=bench)["ok"])
+
+            # Ratcheted split_audit gate catches promoted run missing split_audit unless exempted
+            viols = audit_ledger_split_provenance(ledger)
+            self.assertTrue(any("[LedgerSplitAuditMissing]" in v and "jump-suspect" in v for v in viols))
+            self.assertEqual(audit_ledger_split_provenance(ledger, legacy_run_ids=["jump-suspect"]), [])
+
+            # Jump advisory flags unexplained +44pp jump on matched baseline, ignores imgsz change
+            jumps = detect_suspicious_metric_jumps(ledger, jump_threshold_pp=20.0)
+            self.assertEqual(len(jumps), 1)
+            self.assertIn("jump-suspect", jumps[0])
+            self.assertIn("[LedgerMetricJumpAdvisory]", jumps[0])
 
 
 if __name__ == "__main__":

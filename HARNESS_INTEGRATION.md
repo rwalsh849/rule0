@@ -15,7 +15,7 @@ git submodule add https://github.com/rwalsh849/rule0.git .rule0
 git -C .rule0 checkout v0.13.2
 ```
 
-> **Alternative (No Submodule — `pip` / `uvx`):** Install the pure-stdlib console scripts (`rule0-guard`, `rule0-spec`, `rule0-ledger`, `rule0-queue`, `rule0-train`, `rule0-worktree`, `rule0-bootstrap`) directly from the pinned tag if you avoid Git submodules:
+> **Alternative (No Submodule — `pip` / `uvx`):** Install the pure-stdlib console scripts (`rule0-guard`, `rule0-spec`, `rule0-ledger`, `rule0-split-audit`, `rule0-queue`, `rule0-train`, `rule0-worktree`, `rule0-bootstrap`) directly from the pinned tag if you avoid Git submodules:
 > ```bash
 > pip install "git+https://github.com/rwalsh849/rule0.git@v0.13.2"
 > # or ephemeral:

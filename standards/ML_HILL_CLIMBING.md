@@ -9,6 +9,7 @@
 1. **Match Split Boundaries to Real Correlation Structure:** Never evaluate correlated data with naive random row splits. Group cross-validation and train/val/test splits by the actual unit of correlation — entity, user, session, source document, group/cluster, time window, or physical block — so near-duplicates never leak across splits.
 2. **Lock at Least One Untouched Zero-Shot Holdout:** Designate a representative real-world holdout set strictly off-limits for feature engineering, threshold tuning, hyperparameter sweeps, or prompt iteration. Report its score only as a final generalization check.
 3. **Representative Cohorts Over Toy Fixtures:** Do not promote model, ranking, or preprocessing changes on single-item spot checks or minimal smoke fixtures. Validate against stratified real-corpus cohorts plus hard negatives (see also [`WORK_QUEUE_AND_TRAIN.md`](WORK_QUEUE_AND_TRAIN.md) §2 for sandbox-to-local handoffs).
+4. **Enforce Mechanically (`rule0/split_audit.py`):** Run `rule0-split-audit` against `(train_records, eval_records)` to emit a canonical `split_audit` block (`zero_leakage_verified: true`, `train_groups`, `eval_groups`, `audit_sha256`), seal `train_groups` / `train_split_manifest_sha256` inside `rule0/ledger.py` `lock_checkpoint()`, and enable `ledger.require_split_audit_for_promoted: true` in `.agents/rule0.json` to ratchet promoted runs fail-closed.
 
 ---
 

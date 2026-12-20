@@ -1002,6 +1002,64 @@ class TestRule0GuardDualProfile(unittest.TestCase):
             viols = audit_diff_rule0_invariants(root, base_ref="main")
             self.assertEqual(viols, [])
 
+    def test_guard_ledger_split_audit_gate_and_advise_jump_warning(self) -> None:
+        from rule0.split_audit import compute_split_audit_sha256
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / ".agents").mkdir()
+            (root / "experiments").mkdir()
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "rule0": {"scan_dirs": [], "check_runtime_airgap": False},
+                        "ledger": {"require_split_audit_for_promoted": True, "jump_warning_pp": 20.0},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            clean_sa = {
+                "schema_version": "1.0",
+                "zero_leakage_verified": True,
+                "hash_algorithm": "sha256",
+                "train_count": 50,
+                "eval_count": 10,
+                "train_groups": ["g1"],
+                "eval_groups": ["g2"],
+                "train_split_manifest_sha256": "a1",
+                "eval_split_manifest_sha256": "b2",
+                "content_hash_overlaps": 0,
+                "group_overlaps": 0,
+                "perceptual_overlaps": 0,
+                "issues": [],
+            }
+            clean_sa["audit_sha256"] = compute_split_audit_sha256(clean_sa)
+            ledger = root / "experiments" / "ledger.jsonl"
+            rows = [
+                {
+                    "run_id": "base-1",
+                    "status": "baseline",
+                    "params": {"architecture": "m1"},
+                    "metrics": {"map50": 0.40},
+                    "split_audit": clean_sa,
+                },
+                {
+                    "run_id": "promo-no-audit",
+                    "status": "promoted",
+                    "params": {"architecture": "m1"},
+                    "metrics": {"map50": 0.85},
+                },
+            ]
+            ledger.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+
+            viols = audit_repo_rule0_invariants(root, use_cache=False)
+            self.assertTrue(any("[LedgerSplitAuditMissing]" in v and "promo-no-audit" in v for v in viols), viols)
+
+            advice = build_adoption_advice(root)
+            rec_ids = [r["id"] for r in advice["recommendations"]]
+            self.assertIn("ledger_metric_jump", rec_ids)
+
 
 if __name__ == "__main__":
     unittest.main()

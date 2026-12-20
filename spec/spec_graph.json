@@ -205,7 +205,8 @@
       "path": "spec/capabilities/CAP-004.md",
       "schemas": [],
       "source_issues": [
-        "13"
+        "13",
+        "30"
       ],
       "source_prs": [
         "9"
@@ -291,7 +292,7 @@
     "spec/contracts/CONTRACT-002-release-and-upgrade.md"
   ],
   "coverage": {
-    "issue_count": 6,
+    "issue_count": 7,
     "issues": {
       "13": {
         "capabilities": [
@@ -320,6 +321,12 @@
         "decisions": [
           "DEC-004"
         ]
+      },
+      "30": {
+        "capabilities": [
+          "CAP-004"
+        ],
+        "decisions": []
       },
       "4": {
         "capabilities": [
@@ -430,6 +437,7 @@
       "16",
       "17",
       "18",
+      "30",
       "4",
       "6"
     ],
@@ -674,7 +682,8 @@
       ],
       "depends_on": [
         "config_core",
-        "spec_engine"
+        "spec_engine",
+        "ledger_engine"
       ],
       "forbidden_deps": [
         "queue_tracker",
@@ -704,10 +713,11 @@
       ],
       "id": "ledger_engine",
       "module_globs": [
-        "rule0/ledger.py"
+        "rule0/ledger.py",
+        "rule0/split_audit.py"
       ],
       "name": "Experiment Ledger & Checkpoint Vault",
-      "purpose": "Maintain append-only finite JSONL experiment ledgers, deterministic Markdown summaries, and tamper-evident SHA-256 checkpoint vaults with zero internal dependencies.",
+      "purpose": "Maintain append-only finite JSONL experiment ledgers, split-leakage provenance audits (`rule0/split_audit.py`), deterministic Markdown summaries, and tamper-evident SHA-256 checkpoint vaults with zero internal dependencies.",
       "tier": "data"
     },
     {

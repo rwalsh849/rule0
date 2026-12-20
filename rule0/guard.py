@@ -929,11 +929,64 @@ def build_adoption_advice(
             }
         )
 
+    # 7. Suspicious metric jump advisory (possible split leakage)
+    discovered_ledgers = _discover_ledger_files(root, cfg)
+    if discovered_ledgers:
+        from rule0.ledger import detect_suspicious_metric_jumps
+
+        jump_msgs: List[str] = []
+        for lp in discovered_ledgers:
+            try:
+                jump_msgs.extend(
+                    detect_suspicious_metric_jumps(lp, jump_threshold_pp=cfg.ledger.jump_warning_pp)
+                )
+            except (OSError, UnicodeDecodeError, ValueError, json.JSONDecodeError) as exc:
+                recommendations.append(
+                    {
+                        "id": "ledger_corrupt",
+                        "level": 2,
+                        "reason": f"Failed reading ledger {lp.relative_to(root).as_posix()}: {exc}",
+                        "suggestion": "Run `rule0/ledger.py --ledger <path> --verify` to diagnose corrupt ledger rows.",
+                    }
+                )
+        if jump_msgs:
+            recommendations.append(
+                {
+                    "id": "ledger_metric_jump",
+                    "level": 2,
+                    "reason": jump_msgs[0],
+                    "suggestion": "Run `rule0-split-audit` against train/eval manifests and lock `train_groups` on promoted checkpoints.",
+                }
+            )
+
     return {
         "repo_root": str(root),
         "recommendation_count": len(recommendations),
         "recommendations": recommendations,
     }
+
+
+def _discover_ledger_files(root: Path, cfg: ProjectConfig) -> List[Path]:
+    found: List[Path] = []
+    seen: Set[Path] = set()
+    root_res = root.resolve()
+
+    def _add_if_inside(cand: Path) -> None:
+        resolved = cand.resolve()
+        try:
+            resolved.relative_to(root_res)
+        except ValueError:
+            return
+        if resolved.is_file() and resolved not in seen:
+            seen.add(resolved)
+            found.append(resolved)
+
+    for pattern in cfg.spec.ledger_paths:
+        for match in sorted(root_res.glob(pattern)):
+            _add_if_inside(match)
+    if cfg.ledger.default_ledger_relpath:
+        _add_if_inside(root_res / cfg.ledger.default_ledger_relpath)
+    return found
 
 
 def audit_repo_rule0_invariants(
@@ -999,6 +1052,23 @@ def audit_repo_rule0_invariants(
         from rule0.spec import audit_spec_module_coverage
 
         violations.extend(audit_spec_module_coverage(root, config=cfg))
+
+    if cfg.ledger.require_split_audit_for_promoted:
+        from rule0.ledger import audit_ledger_prf1, audit_ledger_split_provenance
+
+        for lp in _discover_ledger_files(root, cfg):
+            try:
+                violations.extend(
+                    audit_ledger_split_provenance(
+                        lp,
+                        legacy_run_ids=cfg.ledger.split_audit_legacy_run_ids,
+                    )
+                )
+                violations.extend(audit_ledger_prf1(lp))
+            except (OSError, UnicodeDecodeError, ValueError, json.JSONDecodeError) as exc:
+                violations.append(
+                    f"[LedgerAuditFailClosed] Failed auditing ledger {lp.relative_to(root).as_posix()}: {exc}"
+                )
 
     if r0.extra_checks_module:
         try:

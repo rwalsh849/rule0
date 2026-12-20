@@ -22,7 +22,7 @@
       "id": "ledger_engine",
       "name": "Experiment Ledger & Checkpoint Vault",
       "tier": "data",
-      "purpose": "Maintain append-only finite JSONL experiment ledgers, deterministic Markdown summaries, and tamper-evident SHA-256 checkpoint vaults with zero internal dependencies.",
+      "purpose": "Maintain append-only finite JSONL experiment ledgers, split-leakage provenance audits (`rule0/split_audit.py`), deterministic Markdown summaries, and tamper-evident SHA-256 checkpoint vaults with zero internal dependencies.",
       "depends_on": [],
       "forbidden_deps": [
         "config_core",
@@ -33,7 +33,7 @@
         "worktree_runtime"
       ],
       "capabilities": ["CAP-004"],
-      "module_globs": ["rule0/ledger.py"]
+      "module_globs": ["rule0/ledger.py", "rule0/split_audit.py"]
     },
     {
       "id": "spec_engine",
@@ -55,7 +55,7 @@
       "name": "Rule 0 AST/Diff Guard & Advisor",
       "tier": "service",
       "purpose": "Enforce deterministic AST/diff invariants, brownfield one-way ratchets, dev-governance air-gap, external check commands, lifecycle hooks, and read-only `--advise` discovery.",
-      "depends_on": ["config_core", "spec_engine"],
+      "depends_on": ["config_core", "spec_engine", "ledger_engine"],
       "forbidden_deps": [
         "queue_tracker",
         "train_engine",
