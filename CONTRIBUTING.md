@@ -16,7 +16,7 @@ PRs and issues from both **humans and coding agents** are welcome. Most improvem
 1. **Pure stdlib in `rule0/` and `scripts/`:** No third-party runtime dependencies.
 2. **Zero consumer-repo hardcoding:** Put behavioral differences behind `.agents/rule0.json` (`rule0/config.py`).
 3. **Dual-profile regression tests:** Add Profile A and/or Profile B coverage in `tests/` matching your change.
-4. **Upgrade-safe releases (current users first):** When changing behavior, defaults, adapter rules, or schemas, add a `### Upgrade Notes` bullet in `CHANGELOG.md` and keep `adapters/antigravity/plugin.json`, `pyproject.toml`, `README.md`, `HARNESS_INTEGRATION.md`, and `CHANGELOG.md` in sync (enforced by `scripts/rule0_self_checks.py`).
+4. **Upgrade-safe releases (current users first):** When changing behavior, defaults, adapter rules, or schemas, add a `### Upgrade Notes` bullet in `CHANGELOG.md` and keep `adapters/antigravity/plugin.json`, `rule0/__init__.py`, `pyproject.toml`, `README.md`, `HARNESS_INTEGRATION.md`, `enforcement/github-actions/rule0-ci.yml`, `skills/adopt-rule0/SKILL.md`, and `CHANGELOG.md` in sync (enforced by `scripts/rule0_self_checks.py`).
 5. **Pass checks locally:**
    ```bash
    python3 -m unittest discover -s tests -q

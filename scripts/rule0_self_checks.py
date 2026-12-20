@@ -15,6 +15,7 @@ Enforces non-negotiable release & documentation parity invariants:
 
 from __future__ import annotations
 
+import ast
 import json
 from pathlib import Path
 import re
@@ -27,9 +28,15 @@ _TAG_SEMVER_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
 _SEMVER_PIN_RE = re.compile(r"\bv(\d+\.\d+\.\d+)\b")
 
 CANONICAL_VERSION_RELPATH = "adapters/antigravity/plugin.json"
+INIT_RELPATH = "rule0/__init__.py"
 PYPROJECT_RELPATH = "pyproject.toml"
 CHANGELOG_RELPATH = "CHANGELOG.md"
-PINNED_DOC_RELPATHS: Tuple[str, ...] = ("README.md", "HARNESS_INTEGRATION.md")
+PINNED_DOC_RELPATHS: Tuple[str, ...] = (
+    "README.md",
+    "HARNESS_INTEGRATION.md",
+    "enforcement/github-actions/rule0-ci.yml",
+    "skills/adopt-rule0/SKILL.md",
+)
 
 
 def _parse_canonical_version(root: Path, violations: List[str]) -> Optional[Tuple[str, Tuple[int, int, int]]]:
@@ -57,6 +64,36 @@ def _parse_canonical_version(root: Path, violations: List[str]) -> Optional[Tupl
         )
         return None
     return clean_ver, (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+
+
+def _check_package_init_version(root: Path, expected_ver: str, violations: List[str]) -> None:
+    init_path = root / INIT_RELPATH
+    if not init_path.is_file():
+        violations.append(f"[SelfCheckVersion] Missing {INIT_RELPATH}")
+        return
+    try:
+        tree = ast.parse(init_path.read_text(encoding="utf-8"), filename=INIT_RELPATH)
+    except (OSError, UnicodeDecodeError, SyntaxError) as exc:
+        violations.append(f"[SelfCheckVersion] Failed parsing {INIT_RELPATH}: {exc}")
+        return
+    found_ver: Optional[str] = None
+    for node in tree.body:
+        if (
+            isinstance(node, ast.Assign)
+            and any(isinstance(t, ast.Name) and t.id == "__version__" for t in node.targets)
+            and isinstance(node.value, ast.Constant)
+            and isinstance(node.value.value, str)
+        ):
+            found_ver = node.value.value.strip()
+            break
+    if not found_ver:
+        violations.append(f"[SelfCheckVersion] {INIT_RELPATH} is missing string literal assignment '__version__'")
+        return
+    if found_ver != expected_ver:
+        violations.append(
+            f"[SelfCheckVersion] {INIT_RELPATH} __version__ ({found_ver!r}) does not match "
+            f"{CANONICAL_VERSION_RELPATH} ({expected_ver!r})"
+        )
 
 
 def _check_pyproject_version(root: Path, expected_ver: str, violations: List[str]) -> None:
@@ -268,6 +305,7 @@ def audit_repo(repo_root: Path, config: Any) -> List[str]:
     if parsed is not None:
         version_str, ver_tuple = parsed
         expected_tag = f"v{version_str}"
+        _check_package_init_version(root, version_str, violations)
         _check_pyproject_version(root, version_str, violations)
         _check_changelog_upgrade_notes(root, version_str, violations)
         _check_doc_version_pins(root, expected_tag, violations)

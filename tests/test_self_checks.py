@@ -27,19 +27,26 @@ def _write_minimal_repo(
     root: Path,
     *,
     version: str = "0.11.0",
+    init_version: str | None = None,
     pyproject_version: str | None = None,
     readme_pin: str = "v0.11.0",
     harness_pin: str = "v0.11.0",
+    adopt_pin: str | None = None,
     include_changelog_entry: bool = True,
     include_upgrade_notes: bool = True,
 ) -> None:
     (root / "adapters" / "antigravity").mkdir(parents=True, exist_ok=True)
     (root / "rule0").mkdir(parents=True, exist_ok=True)
     (root / "examples" / "trackers").mkdir(parents=True, exist_ok=True)
+    (root / "enforcement" / "github-actions").mkdir(parents=True, exist_ok=True)
+    (root / "skills" / "adopt-rule0").mkdir(parents=True, exist_ok=True)
     (root / "adapters" / "antigravity" / "plugin.json").write_text(
         json.dumps({"name": "rule0", "version": version}),
         encoding="utf-8",
     )
+    eff_init_ver = version if init_version is None else init_version
+    init_body = f'__version__ = "{eff_init_ver}"\n' if eff_init_ver else ""
+    (root / "rule0" / "__init__.py").write_text(init_body, encoding="utf-8")
     eff_py_ver = version if pyproject_version is None else pyproject_version
     (root / "pyproject.toml").write_text(
         f'[project]\nname = "rule0"\nversion = "{eff_py_ver}"\n',
@@ -53,11 +60,19 @@ def _write_minimal_repo(
     else:
         changelog_body += "## 0.0.1 — Old\n\n### Upgrade Notes\n- Old.\n"
     (root / "CHANGELOG.md").write_text(changelog_body, encoding="utf-8")
-    (root / "rule0" / "__init__.py").write_text("", encoding="utf-8")
     (root / "rule0" / "guard.py").write_text("OK = True\n", encoding="utf-8")
     (root / "examples" / "trackers" / "linear_tracker.py").write_text("OK = True\n", encoding="utf-8")
     readme_line = f"Pin to `{readme_pin}`.\n" if readme_pin else "No pin here.\n"
     harness_line = f"Pin to `{harness_pin}`.\n" if harness_pin else "No pin here.\n"
+    eff_adopt_pin = f"v{version}" if adopt_pin is None else adopt_pin
+    (root / "enforcement" / "github-actions" / "rule0-ci.yml").write_text(
+        f"# uses: rwalsh849/rule0/.github/workflows/rule0-ci.yml@v{version}\n",
+        encoding="utf-8",
+    )
+    (root / "skills" / "adopt-rule0" / "SKILL.md").write_text(
+        f"uses: rwalsh849/rule0/.github/workflows/rule0-ci.yml@{eff_adopt_pin}\n",
+        encoding="utf-8",
+    )
     (root / "README.md").write_text(
         readme_line + "Modules: `guard.py`.\nExamples: `examples/trackers/` (`examples/trackers/linear_tracker.py`).\n",
         encoding="utf-8",
@@ -153,6 +168,21 @@ class TestRule0SelfChecks(unittest.TestCase):
 
             _write_minimal_repo(root, version="0.11.1", readme_pin="v0.11.1", harness_pin="v0.11.1")
             self.assertEqual(self.self_checks.audit_repo(root, None), [])
+
+    def test_package_init_version_and_adopt_pin_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write_minimal_repo(root, version="0.11.1", init_version="0.10.0", readme_pin="v0.11.1", harness_pin="v0.11.1")
+            viols_stale = self.self_checks.audit_repo(root, None)
+            self.assertTrue(any("[SelfCheckVersion]" in v and "rule0/__init__.py" in v for v in viols_stale))
+
+            _write_minimal_repo(root, version="0.11.1", init_version="", readme_pin="v0.11.1", harness_pin="v0.11.1")
+            viols_missing = self.self_checks.audit_repo(root, None)
+            self.assertTrue(any("[SelfCheckVersion]" in v and "rule0/__init__.py" in v for v in viols_missing))
+
+            _write_minimal_repo(root, version="0.11.1", readme_pin="v0.11.1", harness_pin="v0.11.1", adopt_pin="v0.10.0")
+            viols_adopt = self.self_checks.audit_repo(root, None)
+            self.assertTrue(any("[SelfCheckVersionPin]" in v and "skills/adopt-rule0/SKILL.md" in v for v in viols_adopt))
 
 
 if __name__ == "__main__":
