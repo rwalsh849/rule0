@@ -91,7 +91,7 @@ Other ecosystem examples: `["npx", "biome", "check", "."]`, `["npx", "dependency
 
 | `queue.tracker_backend` | Behavior | PR Operations |
 | :--- | :--- | :--- |
-| `"github"` *(default)* | Built-in `GitHubTrackerBackend` using GitHub REST/GraphQL (`github_repo` or `--repo`). | Supported (`create-pr`, `flag-context --create-draft-pr`, `retarget-pr`, `promote`). |
+| `"github"` *(default)* | Built-in `GitHubTrackerBackend` using GitHub REST/GraphQL (`github_repo` or `--repo`). Supports `--blocked-by` and `update_issue(..., blocked_by=...)` via GraphQL `addBlockedBy` / `removeBlockedBy` (requires `GITHUB_TOKEN` / `GH_TOKEN`). | Supported (`create-pr`, `flag-context --create-draft-pr`, `retarget-pr`, `promote`). |
 | `"local"` | Built-in offline `LocalJsonlTrackerBackend` stored at `queue.local_queue_relpath` (default `.agents/local_queue.jsonl`, strictly confined inside `repo_root`). Allocates `LOCAL-1`, `LOCAL-2`, ... and enforces `blocked_by` edges. | Fails closed (`supports_prs = False`) before mutating labels/comments. |
 | `"custom"` | Loads a repo-confined Python plugin at `queue.tracker_module` (e.g., `"scripts/linear_tracker.py"` or `"scripts/beads_tracker.py"`). | Opt-in via `supports_prs = True` and PR methods. |
 
@@ -101,5 +101,9 @@ Expose `create_tracker(repo_root, config)` in `queue.tracker_module`, returning 
 - `backend_name: str` (non-empty) and `supports_prs: bool`
 - Callable methods: `ensure_labels(desired)`, `list_open_issues()`, `get_issue(issue_id)`, `create_issue(title=..., body=..., labels=..., blocked_by=...)`, `update_issue(issue_id, labels=..., state=..., title=..., body=..., blocked_by=...)`, `add_comment(issue_id, body)`
 - Optional when `supports_prs = True`: `create_pr(...)`, `retarget_pr(...)`, `promote_pr(...)`
+
+Copy-pasteable reference templates (pure Python standard library):
+- [`examples/trackers/linear_tracker.py`](examples/trackers/linear_tracker.py) — Linear GraphQL API adapter (`LINEAR_API_KEY`, `LINEAR_TEAM_KEY`)
+- [`examples/trackers/beads_tracker.py`](examples/trackers/beads_tracker.py) — Beads (`bd` CLI) adapter
 
 This keeps external SDKs and credentials (Linear, Jira, GitLab, Beads `bd`) strictly out of `rule0/` so `rule0/` stays pure Python standard library.

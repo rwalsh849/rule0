@@ -418,12 +418,168 @@ class GitHubTrackerBackend:
         token: str,
         *,
         requester: GitHubRequester = default_github_request,
+        hydrate_blocked_by: bool = False,
     ) -> None:
-        _split_repo(repo)
+        self._owner, self._name = _split_repo(repo)
         self.repo = repo
         self.target_name = repo
         self.token = token
         self.requester = requester
+        self.hydrate_blocked_by = bool(hydrate_blocked_by)
+
+    def _require_graphql_token(self) -> None:
+        if not str(self.token or "").strip():
+            raise WorkQueueError(
+                "GitHub GraphQL blocked_by operations require GITHUB_TOKEN / GH_TOKEN or `gh auth login`."
+            )
+
+    def _parse_blocker_numbers(self, blocked_by: Sequence[str]) -> List[int]:
+        nums: List[int] = []
+        seen: Set[int] = set()
+        for raw in blocked_by:
+            num = _parse_github_issue_id(raw)
+            if num not in seen:
+                seen.add(num)
+                nums.append(num)
+        return nums
+
+    def _resolve_issue_node_id(self, issue_num: int) -> str:
+        data = graphql_request(
+            "query($owner: String!, $name: String!, $number: Int!) {"
+            "  repository(owner: $owner, name: $name) {"
+            "    issue(number: $number) { id number }"
+            "  }"
+            "}",
+            {"owner": self._owner, "name": self._name, "number": int(issue_num)},
+            self.token,
+            self.requester,
+        )
+        repo_obj = data.get("repository")
+        issue_obj = repo_obj.get("issue") if isinstance(repo_obj, dict) else None
+        node_id = issue_obj.get("id") if isinstance(issue_obj, dict) else None
+        if not isinstance(node_id, str) or not node_id.strip():
+            raise WorkQueueError(f"GitHub issue #{issue_num} not found in {self.repo} (missing GraphQL node ID).")
+        return node_id.strip()
+
+    def _get_issue_and_blocked_by_nodes(self, issue_num: int) -> Tuple[str, List[Dict[str, Any]]]:
+        data = graphql_request(
+            "query($owner: String!, $name: String!, $number: Int!) {"
+            "  repository(owner: $owner, name: $name) {"
+            "    issue(number: $number) {"
+            "      id"
+            "      blockedBy(first: 100) { nodes { id number state } }"
+            "    }"
+            "  }"
+            "}",
+            {"owner": self._owner, "name": self._name, "number": int(issue_num)},
+            self.token,
+            self.requester,
+        )
+        repo_obj = data.get("repository")
+        issue_obj = repo_obj.get("issue") if isinstance(repo_obj, dict) else None
+        if not isinstance(issue_obj, dict):
+            raise WorkQueueError(f"GitHub issue #{issue_num} not found in {self.repo}.")
+        node_id = issue_obj.get("id")
+        if not isinstance(node_id, str) or not node_id.strip():
+            raise WorkQueueError(f"GitHub issue #{issue_num} is missing GraphQL node ID in {self.repo}.")
+        blocked_conn = issue_obj.get("blockedBy")
+        raw_nodes = blocked_conn.get("nodes") if isinstance(blocked_conn, dict) else None
+        nodes = [n for n in (raw_nodes or ()) if isinstance(n, dict) and n.get("number") is not None]
+        return node_id.strip(), nodes
+
+    def _add_blocked_by(self, issue_node_id: str, blocking_node_id: str) -> None:
+        graphql_request(
+            "mutation($issueId: ID!, $blockingIssueId: ID!) {"
+            "  addBlockedBy(input: {issueId: $issueId, blockingIssueId: $blockingIssueId}) {"
+            "    issue { id number }"
+            "    blockingIssue { id number }"
+            "  }"
+            "}",
+            {"issueId": issue_node_id, "blockingIssueId": blocking_node_id},
+            self.token,
+            self.requester,
+        )
+
+    def _remove_blocked_by(self, issue_node_id: str, blocking_node_id: str) -> None:
+        graphql_request(
+            "mutation($issueId: ID!, $blockingIssueId: ID!) {"
+            "  removeBlockedBy(input: {issueId: $issueId, blockingIssueId: $blockingIssueId}) {"
+            "    issue { id number }"
+            "    blockingIssue { id number }"
+            "  }"
+            "}",
+            {"issueId": issue_node_id, "blockingIssueId": blocking_node_id},
+            self.token,
+            self.requester,
+        )
+
+    def get_blocked_by(self, issue_id: str, *, open_only: bool = True) -> List[str]:
+        num = _parse_github_issue_id(issue_id)
+        _node_id, nodes = self._get_issue_and_blocked_by_nodes(num)
+        out: List[str] = []
+        for node in nodes:
+            state = str(node.get("state") or "").upper()
+            if open_only and state != "OPEN":
+                continue
+            out.append(str(int(node["number"])))
+        return sorted(set(out), key=lambda x: int(x))
+
+    def _hydrate_open_issues_blocked_by(self, issues: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        blocked_map: Dict[int, List[str]] = {}
+        cursor: Optional[str] = None
+        while True:
+            data = graphql_request(
+                "query($owner: String!, $name: String!, $cursor: String) {"
+                "  repository(owner: $owner, name: $name) {"
+                "    issues(states: OPEN, first: 100, after: $cursor) {"
+                "      nodes {"
+                "        number"
+                "        blockedBy(first: 100) { nodes { number state } }"
+                "      }"
+                "      pageInfo { hasNextPage endCursor }"
+                "    }"
+                "  }"
+                "}",
+                {"owner": self._owner, "name": self._name, "cursor": cursor},
+                self.token,
+                self.requester,
+            )
+            repo_obj = data.get("repository")
+            issues_conn = repo_obj.get("issues") if isinstance(repo_obj, dict) else None
+            if not isinstance(issues_conn, dict):
+                raise WorkQueueError(f"Unexpected GitHub GraphQL issues response for {self.repo}.")
+            for node in issues_conn.get("nodes") or ():
+                if not isinstance(node, dict) or node.get("number") is None:
+                    continue
+                bconn = node.get("blockedBy")
+                bnodes = bconn.get("nodes") if isinstance(bconn, dict) else ()
+                open_blks = sorted(
+                    {
+                        str(int(bn["number"]))
+                        for bn in (bnodes or ())
+                        if isinstance(bn, dict)
+                        and bn.get("number") is not None
+                        and str(bn.get("state") or "").upper() == "OPEN"
+                    },
+                    key=lambda x: int(x),
+                )
+                blocked_map[int(node["number"])] = open_blks
+            page_info = issues_conn.get("pageInfo") or {}
+            if not page_info.get("hasNextPage"):
+                break
+            next_cursor = page_info.get("endCursor")
+            if not next_cursor:
+                break
+            cursor = str(next_cursor)
+
+        hydrated: List[Dict[str, Any]] = []
+        for item in issues:
+            copy_item = dict(item)
+            raw_num = copy_item.get("number")
+            if isinstance(raw_num, int) and not isinstance(raw_num, bool) and raw_num in blocked_map:
+                copy_item["blocked_by"] = blocked_map[raw_num]
+            hydrated.append(copy_item)
+        return hydrated
 
     def ensure_labels(self, desired: Mapping[str, Mapping[str, str]]) -> Dict[str, Any]:
         existing_raw = self.requester("GET", f"{GITHUB_API_BASE}/repos/{self.repo}/labels?per_page=100", None, self.token)
@@ -436,11 +592,17 @@ class GitHubTrackerBackend:
         return {"repo": self.repo, "created": created, "existing_count": len(existing)}
 
     def list_open_issues(self) -> List[Dict[str, Any]]:
-        return _paginate_open_issues(self.repo, self.token, self.requester)
+        issues = _paginate_open_issues(self.repo, self.token, self.requester)
+        if self.hydrate_blocked_by:
+            return self._hydrate_open_issues_blocked_by(issues)
+        return issues
 
     def get_issue(self, issue_id: str) -> Dict[str, Any]:
         num = _parse_github_issue_id(issue_id)
-        return self.requester("GET", f"{GITHUB_API_BASE}/repos/{self.repo}/issues/{num}", None, self.token)
+        issue = self.requester("GET", f"{GITHUB_API_BASE}/repos/{self.repo}/issues/{num}", None, self.token)
+        if self.hydrate_blocked_by and isinstance(issue, dict):
+            return {**issue, "blocked_by": self.get_blocked_by(str(num), open_only=True)}
+        return issue
 
     def create_issue(
         self,
@@ -450,17 +612,30 @@ class GitHubTrackerBackend:
         labels: Sequence[str],
         blocked_by: Sequence[str] = (),
     ) -> Dict[str, Any]:
-        if blocked_by:
-            raise WorkQueueError(
-                "Creating issues with --blocked-by is not yet supported directly by the GitHub REST backend; "
-                "use GitHub Sub-Issues / blockedBy GraphQL UI or a local/custom tracker backend."
-            )
-        return self.requester(
+        blocker_nums = self._parse_blocker_numbers(blocked_by) if blocked_by else []
+        blocker_node_ids: List[Tuple[int, str]] = []
+        if blocker_nums:
+            self._require_graphql_token()
+            for blk_num in blocker_nums:
+                blocker_node_ids.append((blk_num, self._resolve_issue_node_id(blk_num)))
+
+        created = self.requester(
             "POST",
             f"{GITHUB_API_BASE}/repos/{self.repo}/issues",
             {"title": title, "body": body, "labels": list(labels)},
             self.token,
         )
+        if not blocker_node_ids:
+            return created
+
+        issue_node_id = str(created.get("node_id") or "").strip() if isinstance(created, dict) else ""
+        if not issue_node_id:
+            if not isinstance(created, dict) or created.get("number") is None:
+                raise WorkQueueError("Created GitHub issue is missing both 'node_id' and 'number'.")
+            issue_node_id = self._resolve_issue_node_id(int(created["number"]))
+        for _blk_num, blk_node_id in blocker_node_ids:
+            self._add_blocked_by(issue_node_id, blk_node_id)
+        return {**created, "blocked_by": [str(n) for n in blocker_nums]}
 
     def update_issue(
         self,
@@ -472,9 +647,29 @@ class GitHubTrackerBackend:
         body: Optional[str] = None,
         blocked_by: Optional[Sequence[str]] = None,
     ) -> Dict[str, Any]:
-        if blocked_by is not None:
-            raise WorkQueueError("Updating blocked_by is not supported by the GitHub REST backend.")
         num = _parse_github_issue_id(issue_id)
+        desired_nums: Optional[List[int]] = None
+        if blocked_by is not None:
+            desired_nums = self._parse_blocker_numbers(blocked_by)
+            self._require_graphql_token()
+            target_node_id, existing_nodes = self._get_issue_and_blocked_by_nodes(num)
+            existing_by_num: Dict[int, str] = {}
+            for node in existing_nodes:
+                nid = str(node.get("id") or "").strip()
+                if not nid:
+                    raise WorkQueueError(
+                        f"Existing blockedBy issue #{node['number']} on #{num} is missing GraphQL node ID."
+                    )
+                existing_by_num[int(node["number"])] = nid
+            desired_set = set(desired_nums)
+            to_add_nums = [n for n in desired_nums if n not in existing_by_num]
+            to_add_ids = [(n, self._resolve_issue_node_id(n)) for n in to_add_nums]
+            for _blk_num, blk_node_id in to_add_ids:
+                self._add_blocked_by(target_node_id, blk_node_id)
+            for ex_num, ex_node_id in sorted(existing_by_num.items()):
+                if ex_num not in desired_set:
+                    self._remove_blocked_by(target_node_id, ex_node_id)
+
         patch_body: Dict[str, Any] = {}
         if labels is not None:
             patch_body["labels"] = list(labels)
@@ -484,7 +679,16 @@ class GitHubTrackerBackend:
             patch_body["title"] = title
         if body is not None:
             patch_body["body"] = body
-        return self.requester("PATCH", f"{GITHUB_API_BASE}/repos/{self.repo}/issues/{num}", patch_body, self.token)
+
+        if not patch_body:
+            if desired_nums is not None:
+                return {"number": num, "blocked_by": [str(n) for n in desired_nums]}
+            return {"number": num}
+
+        patched = self.requester("PATCH", f"{GITHUB_API_BASE}/repos/{self.repo}/issues/{num}", patch_body, self.token)
+        if desired_nums is not None and isinstance(patched, dict):
+            return {**patched, "blocked_by": [str(n) for n in desired_nums]}
+        return patched
 
     def add_comment(self, issue_id: str, body: str) -> Dict[str, Any]:
         num = _parse_github_issue_id(issue_id)

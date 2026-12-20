@@ -11,6 +11,7 @@ import unittest
 
 from rule0.config import load_config
 from rule0.queue import (
+    GitHubTrackerBackend,
     WorkQueueError,
     claim_issue,
     complete_issue,
@@ -23,7 +24,7 @@ from rule0.queue import (
     resolve_tracker,
     targets_overlap,
 )
-from rule0.tracker import LocalJsonlTrackerBackend
+from rule0.tracker import LocalJsonlTrackerBackend, load_tracker_plugin
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -412,6 +413,322 @@ class TestCustomTrackerPlugin(unittest.TestCase):
             self._write_custom_config(root, "scripts/bad_obj.py")
             with self.assertRaises(WorkQueueError):
                 resolve_tracker(root, load_config(root, require_config=True))
+
+
+class TestGitHubBlockedByGraphQL(unittest.TestCase):
+    def setUp(self) -> None:
+        self.sample_cfg = load_config(
+            REPO_ROOT,
+            config_path=REPO_ROOT / "examples" / "single-package" / "rule0.json",
+        )
+
+    def test_create_issue_resolves_blockers_upfront_and_calls_add_blocked_by(self) -> None:
+        events: list[tuple[str, str, dict]] = []
+        node_ids = {10: "I_10", 11: "I_11", 20: "I_20"}
+
+        def fake_req(method, url, payload, token):
+            events.append((method, url, payload or {}))
+            if method == "POST" and url.endswith("/graphql"):
+                q = payload["query"]
+                v = payload["variables"]
+                if "addBlockedBy" in q:
+                    return {
+                        "data": {
+                            "addBlockedBy": {
+                                "issue": {"id": v["issueId"], "number": 20},
+                                "blockingIssue": {"id": v["blockingIssueId"], "number": 10},
+                            }
+                        }
+                    }
+                num = v["number"]
+                return {"data": {"repository": {"issue": {"id": node_ids[num], "number": num}}}}
+            if method == "POST" and url.endswith("/repos/acme/sample-service/issues"):
+                return {
+                    "number": 20,
+                    "node_id": "I_20",
+                    "title": payload["title"],
+                    "body": payload["body"],
+                    "labels": [{"name": lbl} for lbl in payload["labels"]],
+                    "state": "open",
+                    "html_url": "https://github.com/acme/sample-service/issues/20",
+                }
+            raise AssertionError(f"Unexpected call: {method} {url}")
+
+        backend = GitHubTrackerBackend("acme/sample-service", "tok", requester=fake_req)
+        created = backend.create_issue(
+            title="Dependent task",
+            body="body",
+            labels=["greenlit:cloud"],
+            blocked_by=["10", "#11", "10"],
+        )
+        self.assertEqual(created["blocked_by"], ["10", "11"])
+
+        # Both GraphQL node-ID lookups must happen BEFORE POST /issues
+        post_issue_idx = next(i for i, (m, u, _) in enumerate(events) if m == "POST" and u.endswith("/issues"))
+        self.assertEqual(post_issue_idx, 2)
+        add_calls = [p["variables"] for m, u, p in events if m == "POST" and u.endswith("/graphql") and "addBlockedBy" in p["query"]]
+        self.assertEqual(
+            add_calls,
+            [
+                {"issueId": "I_20", "blockingIssueId": "I_10"},
+                {"issueId": "I_20", "blockingIssueId": "I_11"},
+            ],
+        )
+
+    def test_create_issue_blocked_by_fails_closed_before_rest_create(self) -> None:
+        rest_creates: list[str] = []
+
+        def fake_req(method, url, payload, token):
+            if method == "POST" and url.endswith("/repos/acme/sample-service/issues"):
+                rest_creates.append(url)
+                return {"number": 99, "node_id": "I_99"}
+            if method == "POST" and url.endswith("/graphql"):
+                return {"data": {"repository": {"issue": None}}}
+            return {}
+
+        # Non-numeric blocker
+        backend = GitHubTrackerBackend("acme/sample-service", "tok", requester=fake_req)
+        with self.assertRaises(WorkQueueError):
+            backend.create_issue(title="T", body="B", labels=[], blocked_by=["LOCAL-1"])
+        self.assertEqual(rest_creates, [])
+
+        # Missing token
+        no_tok = GitHubTrackerBackend("acme/sample-service", "", requester=fake_req)
+        with self.assertRaises(WorkQueueError):
+            no_tok.create_issue(title="T", body="B", labels=[], blocked_by=["10"])
+        self.assertEqual(rest_creates, [])
+
+        # Non-existent blocker issue
+        with self.assertRaises(WorkQueueError):
+            backend.create_issue(title="T", body="B", labels=[], blocked_by=["404"])
+        self.assertEqual(rest_creates, [])
+
+    def test_update_issue_diffs_add_and_remove_blocked_by(self) -> None:
+        added: list[dict] = []
+        removed: list[dict] = []
+
+        def fake_req(method, url, payload, token):
+            if method == "POST" and url.endswith("/graphql"):
+                q = payload["query"]
+                v = payload["variables"]
+                if "addBlockedBy" in q:
+                    added.append(v)
+                    return {"data": {"addBlockedBy": {"issue": {"id": "I_20"}, "blockingIssue": {"id": v["blockingIssueId"]}}}}
+                if "removeBlockedBy" in q:
+                    removed.append(v)
+                    return {"data": {"removeBlockedBy": {"issue": {"id": "I_20"}, "blockingIssue": {"id": v["blockingIssueId"]}}}}
+                if "blockedBy(first: 100)" in q:
+                    return {
+                        "data": {
+                            "repository": {
+                                "issue": {
+                                    "id": "I_20",
+                                    "blockedBy": {
+                                        "nodes": [
+                                            {"id": "I_10", "number": 10, "state": "OPEN"},
+                                            {"id": "I_11", "number": 11, "state": "OPEN"},
+                                        ]
+                                    },
+                                }
+                            }
+                        }
+                    }
+                if v["number"] == 12:
+                    return {"data": {"repository": {"issue": {"id": "I_12", "number": 12}}}}
+            raise AssertionError(f"Unexpected call: {method} {url}")
+
+        backend = GitHubTrackerBackend("acme/sample-service", "tok", requester=fake_req)
+        res = backend.update_issue("20", blocked_by=["11", "12"])
+        self.assertEqual(res, {"number": 20, "blocked_by": ["11", "12"]})
+        self.assertEqual(added, [{"issueId": "I_20", "blockingIssueId": "I_12"}])
+        self.assertEqual(removed, [{"issueId": "I_20", "blockingIssueId": "I_10"}])
+
+    def test_hydrate_blocked_by_enforces_blocking_in_list_and_claim(self) -> None:
+        issues_db = {
+            1: {"number": 1, "title": "Prereq", "labels": [{"name": "greenlit:cloud"}], "body": "", "state": "open"},
+            2: {"number": 2, "title": "Dependent", "labels": [{"name": "greenlit:cloud"}], "body": "", "state": "open"},
+        }
+        blocker_open = True
+
+        def fake_req(method, url, payload, token):
+            if method == "GET" and "/issues?state=open" in url:
+                return [issues_db[1], issues_db[2]] if blocker_open else [issues_db[2]]
+            if method == "GET" and url.endswith("/issues/2"):
+                return dict(issues_db[2])
+            if method == "POST" and url.endswith("/graphql"):
+                q = payload["query"]
+                if "issues(states: OPEN" in q:
+                    bnodes = [{"number": 1, "state": "OPEN"}] if blocker_open else [{"number": 1, "state": "CLOSED"}]
+                    nodes = [{"number": 2, "blockedBy": {"nodes": bnodes}}]
+                    if blocker_open:
+                        nodes.insert(0, {"number": 1, "blockedBy": {"nodes": []}})
+                    return {"data": {"repository": {"issues": {"nodes": nodes, "pageInfo": {"hasNextPage": False, "endCursor": None}}}}}
+                if "blockedBy(first: 100)" in q:
+                    bnodes = [{"id": "I_1", "number": 1, "state": "OPEN"}] if blocker_open else [{"id": "I_1", "number": 1, "state": "CLOSED"}]
+                    return {"data": {"repository": {"issue": {"id": "I_2", "blockedBy": {"nodes": bnodes}}}}}
+            if method in ("PATCH", "POST"):
+                return {"number": 2, "body": "ok"}
+            raise AssertionError(f"Unexpected call: {method} {url}")
+
+        backend = GitHubTrackerBackend("acme/sample-service", "tok", requester=fake_req, hydrate_blocked_by=True)
+        q_blocked = list_queue("acme/sample-service", self.sample_cfg, "tok", tracker=backend)
+        self.assertEqual([x["number"] for x in q_blocked["claimable_now"]], [1])
+        self.assertEqual(q_blocked["blocking_conflicts"][2][0]["reason"], "blocked_by_open_issue")
+
+        with self.assertRaises(WorkQueueError):
+            claim_issue("acme/sample-service", self.sample_cfg, "tok", issue_number=2, branch="feat/2", tracker=backend)
+
+        blocker_open = False
+        q_ready = list_queue("acme/sample-service", self.sample_cfg, "tok", tracker=backend)
+        self.assertEqual([x["number"] for x in q_ready["claimable_now"]], [2])
+        claimed = claim_issue("acme/sample-service", self.sample_cfg, "tok", issue_number=2, branch="feat/2", tracker=backend)
+        self.assertEqual(claimed["claimed_label"], "in-progress:cloud")
+
+
+class TestReferenceTrackerTemplates(unittest.TestCase):
+    def test_templates_conform_to_load_tracker_plugin(self) -> None:
+        cfg = load_config(REPO_ROOT, require_config=True)
+        for rel, expected_name in (
+            ("examples/trackers/linear_tracker.py", "linear"),
+            ("examples/trackers/beads_tracker.py", "beads"),
+        ):
+            tracker = load_tracker_plugin(REPO_ROOT, rel, cfg)
+            self.assertEqual(tracker.backend_name, expected_name)
+            self.assertFalse(tracker.supports_prs)
+
+    def test_linear_template_with_fake_requester_and_missing_key(self) -> None:
+        cfg = load_config(REPO_ROOT, require_config=True)
+        plugin = load_tracker_plugin(REPO_ROOT, "examples/trackers/linear_tracker.py", cfg)
+        cls = type(plugin)
+
+        # Missing API key fails closed
+        no_key = cls(REPO_ROOT, api_key="", team_key="ENG")
+        with self.assertRaises(RuntimeError):
+            no_key.list_open_issues()
+
+        calls: list[tuple[str, dict]] = []
+
+        def fake_linear(query: str, variables: dict, api_key: str) -> dict:
+            calls.append((query, variables))
+            if "teams(filter:" in query:
+                return {"teams": {"nodes": [{"id": "team-1", "key": "ENG"}]}}
+            if "team(id:" in query and "labels" in query:
+                return {"team": {"labels": {"nodes": [{"id": "lbl-1", "name": "greenlit:cloud"}]}}}
+            if "issueLabelCreate" in query:
+                return {"issueLabelCreate": {"success": True, "issueLabel": {"id": "lbl-new", "name": variables["input"]["name"]}}}
+            if "issueCreate" in query:
+                return {
+                    "issueCreate": {
+                        "success": True,
+                        "issue": {
+                            "id": "uuid-2",
+                            "identifier": "ENG-2",
+                            "title": variables["input"]["title"],
+                            "description": variables["input"]["description"],
+                            "url": "https://linear.app/acme/issue/ENG-2",
+                            "state": {"type": "backlog"},
+                            "labels": {"nodes": [{"name": "greenlit:cloud"}]},
+                        },
+                    }
+                }
+            if "issueRelationCreate" in query:
+                return {"issueRelationCreate": {"success": True}}
+            if "workflowStates" in query:
+                return {"workflowStates": {"nodes": [{"id": "state-done"}]}}
+            if "issueUpdate" in query:
+                return {"issueUpdate": {"success": True, "issue": {"id": "uuid-2", "identifier": "ENG-2"}}}
+            if "commentCreate" in query:
+                return {"commentCreate": {"success": True, "comment": {"id": "c-1"}}}
+            if "issues(filter:" in query:
+                return {
+                    "issues": {
+                        "nodes": [
+                            {
+                                "identifier": "ENG-2",
+                                "title": "Wire Linear",
+                                "description": "desc",
+                                "url": "https://linear.app/acme/issue/ENG-2",
+                                "state": {"type": "started"},
+                                "labels": {"nodes": [{"name": "greenlit:cloud"}]},
+                                "inverseRelations": {"nodes": [{"type": "blocks", "issue": {"identifier": "ENG-1"}}]},
+                            }
+                        ]
+                    }
+                }
+            if "issue(id:" in query:
+                return {
+                    "issue": {
+                        "id": f"uuid-{variables['id']}",
+                        "identifier": variables["id"],
+                        "title": "Item",
+                        "description": "desc",
+                        "url": "https://linear.app/acme/issue/ENG-1",
+                        "state": {"type": "started"},
+                        "labels": {"nodes": []},
+                        "inverseRelations": {"nodes": []},
+                    }
+                }
+            raise AssertionError(f"Unexpected Linear query: {query}")
+
+        tracker = cls(REPO_ROOT, api_key="lin_test", team_key="ENG", requester=fake_linear)
+        lbl_res = tracker.ensure_labels({"greenlit:cloud": {"color": "0e8a16"}, "blocked": {"color": "b60205"}})
+        self.assertEqual(lbl_res["created"], ["blocked"])
+        listed = tracker.list_open_issues()
+        self.assertEqual(listed[0]["id"], "ENG-2")
+        self.assertEqual(listed[0]["blocked_by"], ["ENG-1"])
+        created = tracker.create_issue(title="New", body="Body", labels=["greenlit:cloud"], blocked_by=["ENG-1"])
+        self.assertEqual(created["id"], "ENG-2")
+        self.assertEqual(created["blocked_by"], ["ENG-1"])
+        self.assertTrue(any("issueRelationCreate" in q for q, _ in calls))
+        tracker.update_issue("ENG-2", state="closed", labels=["greenlit:cloud"])
+        comment = tracker.add_comment("ENG-2", "done")
+        self.assertEqual(comment["issue"], "ENG-2")
+
+    def test_beads_template_with_fake_runner_and_fail_closed(self) -> None:
+        cfg = load_config(REPO_ROOT, require_config=True)
+        plugin = load_tracker_plugin(REPO_ROOT, "examples/trackers/beads_tracker.py", cfg)
+        cls = type(plugin)
+
+        cmds: list[list[str]] = []
+
+        def fake_runner(cmd: list[str], cwd: Path) -> str:
+            cmds.append(list(cmd))
+            if cmd[1] == "list":
+                return json.dumps(
+                    [
+                        {
+                            "id": "bd-a1b2",
+                            "title": "Bead task",
+                            "description": "details",
+                            "status": "open",
+                            "labels": ["greenlit:cloud"],
+                            "dependencies": [{"type": "blocks", "depends_on_id": "bd-0001"}],
+                        }
+                    ]
+                )
+            if cmd[1] == "create":
+                return json.dumps({"id": "bd-c3d4", "title": cmd[2], "status": "open", "labels": ["greenlit:cloud"]})
+            if cmd[1] == "show":
+                return json.dumps({"id": cmd[2], "title": "Bead task", "status": "closed", "labels": []})
+            return ""
+
+        tracker = cls(REPO_ROOT, runner=fake_runner)
+        self.assertEqual(tracker.ensure_labels({"greenlit:cloud": {}})["backend"], "beads")
+        listed = tracker.list_open_issues()
+        self.assertEqual(listed[0]["id"], "bd-a1b2")
+        self.assertEqual(listed[0]["blocked_by"], ["bd-0001"])
+        created = tracker.create_issue(title="Child", body="b", labels=["greenlit:cloud"], blocked_by=["bd-a1b2"])
+        self.assertEqual(created["blocked_by"], ["bd-a1b2"])
+        self.assertTrue(any(c[1:3] == ["dep", "add"] for c in cmds))
+        updated = tracker.update_issue("bd-c3d4", state="closed", labels=["area:core"])
+        self.assertEqual(updated["state"], "closed")
+        tracker.add_comment("bd-c3d4", "verified")
+        self.assertTrue(any(c[1:3] == ["comments", "add"] for c in cmds))
+
+        # Corrupt JSON fails closed
+        bad_json_tracker = cls(REPO_ROOT, runner=lambda cmd, cwd: "{not-json")
+        with self.assertRaises(RuntimeError):
+            bad_json_tracker.list_open_issues()
 
 
 if __name__ == "__main__":
