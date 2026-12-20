@@ -4,9 +4,9 @@
   "github_repo": "rwalsh849/rule0",
   "venv_candidates": [".venv"],
   "rule0": {
-    "scan_dirs": ["rule0", "examples"],
+    "scan_dirs": ["rule0", "examples", "scripts"],
     "strict_src_dirs": ["rule0"],
-    "watch_paths": ["rule0", "standards", "skills", "enforcement", "adapters", "AGENTS.md", ".agents"],
+    "watch_paths": ["rule0", "examples", "scripts", "standards", "skills", "enforcement", "adapters", "AGENTS.md", ".agents"],
     "skip_dirs": [".git", "__pycache__", ".venv", ".pytest_cache"],
     "agents_md_max_bytes": 24000,
     "check_broad_except": true,
@@ -19,6 +19,7 @@
     "enforce_pr_integration_guard": true,
     "enforce_dependabot_gate": true,
     "use_ast_cache": true,
+    "extra_checks_module": "scripts/rule0_self_checks.py",
     "required_governance_files": [
       "AGENTS.md",
       "standards/RULE0.md",

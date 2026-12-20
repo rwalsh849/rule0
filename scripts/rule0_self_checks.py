@@ -1,0 +1,208 @@
+"""Repository-local Rule 0 self-checks plugin for `rule0` itself.
+
+Loaded automatically by `rule0/guard.py` via `.agents/rule0.json`:
+  `"extra_checks_module": "scripts/rule0_self_checks.py"`
+
+Enforces non-negotiable release & documentation parity invariants:
+  1. Canonical version in `adapters/antigravity/plugin.json` is valid `X.Y.Z` semver.
+  2. Every `vX.Y.Z` pin in `README.md` and `HARNESS_INTEGRATION.md` matches `plugin.json`.
+  3. Git `vX.Y.Z` tags on `HEAD` match `plugin.json`, and `plugin.json` is never lower than
+     the highest reachable `vX.Y.Z` tag.
+  4. Every public `rule0/*.py` module, `examples/*/` profile directory, and
+     `examples/trackers/*.py` template is documented in `README.md` (and
+     `HARNESS_INTEGRATION.md` for tracker templates).
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import re
+import subprocess
+from typing import Any, List, Optional, Tuple
+
+_SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
+_TAG_SEMVER_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
+_SEMVER_PIN_RE = re.compile(r"\bv(\d+\.\d+\.\d+)\b")
+
+CANONICAL_VERSION_RELPATH = "adapters/antigravity/plugin.json"
+PINNED_DOC_RELPATHS: Tuple[str, ...] = ("README.md", "HARNESS_INTEGRATION.md")
+
+
+def _parse_canonical_version(root: Path, violations: List[str]) -> Optional[Tuple[str, Tuple[int, int, int]]]:
+    manifest_path = root / CANONICAL_VERSION_RELPATH
+    if not manifest_path.is_file():
+        violations.append(f"[SelfCheckVersion] Missing canonical version file: {CANONICAL_VERSION_RELPATH}")
+        return None
+    try:
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        violations.append(f"[SelfCheckVersion] Failed parsing {CANONICAL_VERSION_RELPATH}: {exc}")
+        return None
+    if not isinstance(data, dict):
+        violations.append(f"[SelfCheckVersion] {CANONICAL_VERSION_RELPATH} must contain a JSON object")
+        return None
+    raw_ver = data.get("version")
+    if not isinstance(raw_ver, str):
+        violations.append(f"[SelfCheckVersion] {CANONICAL_VERSION_RELPATH} is missing string field 'version'")
+        return None
+    clean_ver = raw_ver.strip()
+    m = _SEMVER_RE.match(clean_ver)
+    if not m:
+        violations.append(
+            f"[SelfCheckVersion] {CANONICAL_VERSION_RELPATH} 'version' must match X.Y.Z, got {raw_ver!r}"
+        )
+        return None
+    return clean_ver, (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+
+
+def _check_doc_version_pins(
+    root: Path,
+    expected_tag: str,
+    violations: List[str],
+) -> None:
+    for rel in PINNED_DOC_RELPATHS:
+        doc_path = root / rel
+        if not doc_path.is_file():
+            violations.append(f"[SelfCheckVersionPin] Missing doc file: {rel}")
+            continue
+        try:
+            text = doc_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            violations.append(f"[SelfCheckVersionPin] Failed reading {rel}: {exc}")
+            continue
+        found = _SEMVER_PIN_RE.findall(text)
+        if not found:
+            violations.append(
+                f"[SelfCheckVersionPin] {rel} contains 0 vX.Y.Z release pins (expected {expected_tag})"
+            )
+            continue
+        mismatched = sorted({f"v{ver}" for ver in found if f"v{ver}" != expected_tag})
+        if mismatched:
+            violations.append(
+                f"[SelfCheckVersionPin] {rel} has stale/mismatched pin(s) {mismatched}; "
+                f"expected {expected_tag} to match {CANONICAL_VERSION_RELPATH}"
+            )
+
+
+def _run_git_tags(root: Path, args: List[str]) -> Tuple[Optional[List[str]], Optional[str]]:
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(root), "tag", *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+    except OSError as exc:
+        return None, str(exc)
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip()
+        return None, f"git tag {' '.join(args)} failed (exit {proc.returncode}): {detail}"
+    tags = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+    return tags, None
+
+
+def _check_git_release_tags(
+    root: Path,
+    expected_tag: str,
+    ver_tuple: Tuple[int, int, int],
+    violations: List[str],
+) -> None:
+    if not (root / ".git").exists():
+        return
+
+    head_tags, head_err = _run_git_tags(root, ["--points-at", "HEAD", "--list", "v*"])
+    if head_err is not None:
+        violations.append(f"[SelfCheckReleaseTag] {head_err}")
+    elif head_tags:
+        for tag in head_tags:
+            if _TAG_SEMVER_RE.match(tag) and tag != expected_tag:
+                violations.append(
+                    f"[SelfCheckReleaseTag] HEAD tag {tag} does not match "
+                    f"{CANONICAL_VERSION_RELPATH} version ({expected_tag})"
+                )
+
+    merged_tags, merged_err = _run_git_tags(root, ["--merged", "HEAD", "--list", "v*"])
+    if merged_err is not None:
+        violations.append(f"[SelfCheckReleaseTag] {merged_err}")
+    elif merged_tags:
+        semver_tags: List[Tuple[Tuple[int, int, int], str]] = []
+        for tag in merged_tags:
+            m = _TAG_SEMVER_RE.match(tag)
+            if m:
+                semver_tags.append(((int(m.group(1)), int(m.group(2)), int(m.group(3))), tag))
+        if semver_tags:
+            highest_tuple, highest_tag = max(semver_tags, key=lambda item: item[0])
+            if ver_tuple < highest_tuple:
+                violations.append(
+                    f"[SelfCheckReleaseTag] {CANONICAL_VERSION_RELPATH} ({expected_tag}) is older than "
+                    f"reachable release tag {highest_tag}"
+                )
+
+
+def _check_layout_parity(root: Path, violations: List[str]) -> None:
+    readme_path = root / "README.md"
+    harness_path = root / "HARNESS_INTEGRATION.md"
+    if not readme_path.is_file() or not harness_path.is_file():
+        return
+    try:
+        readme_text = readme_path.read_text(encoding="utf-8")
+        harness_text = harness_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        violations.append(f"[SelfCheckLayoutDrift] Failed reading layout docs: {exc}")
+        return
+
+    rule0_dir = root / "rule0"
+    if rule0_dir.is_dir():
+        for py_file in sorted(rule0_dir.glob("*.py")):
+            if py_file.name == "__init__.py" or py_file.name.startswith("_"):
+                continue
+            if py_file.name not in readme_text:
+                violations.append(
+                    f"[SelfCheckLayoutDrift] Public module `rule0/{py_file.name}` is missing from README.md"
+                )
+
+    examples_dir = root / "examples"
+    if examples_dir.is_dir():
+        for entry in sorted(examples_dir.iterdir()):
+            if not entry.is_dir() or entry.name.startswith(".") or entry.name == "__pycache__":
+                continue
+            needle = f"examples/{entry.name}/"
+            if needle not in readme_text:
+                violations.append(
+                    f"[SelfCheckLayoutDrift] Example directory `{needle}` is missing from README.md"
+                )
+
+    trackers_dir = examples_dir / "trackers"
+    if trackers_dir.is_dir():
+        for tmpl in sorted(trackers_dir.glob("*.py")):
+            if tmpl.name == "__init__.py" or tmpl.name.startswith("_"):
+                continue
+            rel = f"examples/trackers/{tmpl.name}"
+            if rel not in readme_text:
+                violations.append(
+                    f"[SelfCheckLayoutDrift] Tracker template `{rel}` is missing from README.md"
+                )
+            if rel not in harness_text:
+                violations.append(
+                    f"[SelfCheckLayoutDrift] Tracker template `{rel}` is missing from HARNESS_INTEGRATION.md"
+                )
+
+
+def audit_repo(repo_root: Path, config: Any) -> List[str]:
+    """Run all `rule0` self-enforcement invariants."""
+    _ = config
+    root = Path(repo_root).resolve()
+    violations: List[str] = []
+
+    parsed = _parse_canonical_version(root, violations)
+    if parsed is not None:
+        version_str, ver_tuple = parsed
+        expected_tag = f"v{version_str}"
+        _check_doc_version_pins(root, expected_tag, violations)
+        _check_git_release_tags(root, expected_tag, ver_tuple, violations)
+
+    _check_layout_parity(root, violations)
+    return violations

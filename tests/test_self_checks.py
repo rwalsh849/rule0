@@ -1,0 +1,125 @@
+"""Unit tests for scripts/rule0_self_checks.py (rule0 dogfooded invariants)."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+from rule0.guard import audit_repo_rule0_invariants
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _load_self_checks():
+    mod_path = REPO_ROOT / "scripts" / "rule0_self_checks.py"
+    spec = importlib.util.spec_from_file_location("test_rule0_self_checks_mod", mod_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _write_minimal_repo(
+    root: Path,
+    *,
+    version: str = "0.11.0",
+    readme_pin: str = "v0.11.0",
+    harness_pin: str = "v0.11.0",
+) -> None:
+    (root / "adapters" / "antigravity").mkdir(parents=True, exist_ok=True)
+    (root / "rule0").mkdir(parents=True, exist_ok=True)
+    (root / "examples" / "trackers").mkdir(parents=True, exist_ok=True)
+    (root / "adapters" / "antigravity" / "plugin.json").write_text(
+        json.dumps({"name": "rule0", "version": version}),
+        encoding="utf-8",
+    )
+    (root / "rule0" / "__init__.py").write_text("", encoding="utf-8")
+    (root / "rule0" / "guard.py").write_text("OK = True\n", encoding="utf-8")
+    (root / "examples" / "trackers" / "linear_tracker.py").write_text("OK = True\n", encoding="utf-8")
+    readme_line = f"Pin to `{readme_pin}`.\n" if readme_pin else "No pin here.\n"
+    harness_line = f"Pin to `{harness_pin}`.\n" if harness_pin else "No pin here.\n"
+    (root / "README.md").write_text(
+        readme_line + "Modules: `guard.py`.\nExamples: `examples/trackers/` (`examples/trackers/linear_tracker.py`).\n",
+        encoding="utf-8",
+    )
+    (root / "HARNESS_INTEGRATION.md").write_text(
+        harness_line + "Templates: `examples/trackers/linear_tracker.py`.\n",
+        encoding="utf-8",
+    )
+
+
+def _init_git(root: Path) -> None:
+    subprocess.run(["git", "-C", str(root), "init", "-b", "main"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(root), "config", "user.email", "test@example.com"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(root), "config", "user.name", "Test User"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(root), "add", "-A"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(root), "commit", "-m", "init"], check=True, capture_output=True)
+
+
+class TestRule0SelfChecks(unittest.TestCase):
+    def setUp(self) -> None:
+        self.self_checks = _load_self_checks()
+
+    def test_real_repo_passes_self_checks(self) -> None:
+        self.assertEqual(audit_repo_rule0_invariants(REPO_ROOT, use_cache=False), [])
+
+    def test_version_pin_mismatch_missing_and_corrupt_manifest_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write_minimal_repo(root, version="0.11.0", readme_pin="v0.10.0", harness_pin="v0.11.0")
+            viols = self.self_checks.audit_repo(root, None)
+            self.assertTrue(any("[SelfCheckVersionPin]" in v and "README.md" in v for v in viols))
+
+            _write_minimal_repo(root, version="0.11.0", readme_pin="v0.11.0", harness_pin="")
+            viols_miss = self.self_checks.audit_repo(root, None)
+            self.assertTrue(any("[SelfCheckVersionPin]" in v and "HARNESS_INTEGRATION.md" in v for v in viols_miss))
+
+            (root / "adapters" / "antigravity" / "plugin.json").write_text("{bad json", encoding="utf-8")
+            viols_bad = self.self_checks.audit_repo(root, None)
+            self.assertTrue(any("[SelfCheckVersion]" in v for v in viols_bad))
+
+    def test_head_tag_mismatch_and_version_downgrade_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write_minimal_repo(root, version="0.11.0", readme_pin="v0.11.0", harness_pin="v0.11.0")
+            _init_git(root)
+            subprocess.run(["git", "-C", str(root), "tag", "v0.12.0"], check=True, capture_output=True)
+
+            # HEAD tagged v0.12.0 while files say 0.11.0
+            viols_head = self.self_checks.audit_repo(root, None)
+            self.assertTrue(any("[SelfCheckReleaseTag]" in v and "v0.12.0" in v for v in viols_head))
+
+            # New commit ahead of v0.12.0 while files are still 0.11.0 (downgrade)
+            (root / "NOTES.md").write_text("next\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(root), "add", "NOTES.md"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(root), "commit", "-m", "next"], check=True, capture_output=True)
+            viols_down = self.self_checks.audit_repo(root, None)
+            self.assertTrue(any("[SelfCheckReleaseTag]" in v and "older than" in v for v in viols_down))
+
+            # Bumping all canonical files to 0.12.0 clears the gate
+            _write_minimal_repo(root, version="0.12.0", readme_pin="v0.12.0", harness_pin="v0.12.0")
+            self.assertEqual(self.self_checks.audit_repo(root, None), [])
+
+    def test_layout_drift_catches_undocumented_module_profile_and_template(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write_minimal_repo(root)
+            (root / "rule0" / "new_mod.py").write_text("X = 1\n", encoding="utf-8")
+            (root / "examples" / "new-profile").mkdir(parents=True)
+            (root / "examples" / "trackers" / "jira_tracker.py").write_text("X = 1\n", encoding="utf-8")
+
+            viols = self.self_checks.audit_repo(root, None)
+            self.assertTrue(any("rule0/new_mod.py" in v for v in viols))
+            self.assertTrue(any("examples/new-profile/" in v for v in viols))
+            self.assertTrue(any("examples/trackers/jira_tracker.py" in v and "README.md" in v for v in viols))
+            self.assertTrue(
+                any("examples/trackers/jira_tracker.py" in v and "HARNESS_INTEGRATION.md" in v for v in viols)
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()
