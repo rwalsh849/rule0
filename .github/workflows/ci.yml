@@ -1,0 +1,35 @@
+name: rule0 CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run unit tests
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Run Rule 0 structural guard
+        run: python3 rule0/guard.py --repo-root . --check --no-cache
+
+      - name: Run Rule 0 diff guard (PR)
+        if: github.event_name == 'pull_request'
+        run: python3 rule0/guard.py --repo-root . --check-diff --base-ref "origin/${{ github.base_ref }}"
