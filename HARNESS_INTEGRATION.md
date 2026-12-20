@@ -54,3 +54,52 @@ Plus reference `.rule0/enforcement/github-actions/rule0-ci.yml` from `.github/wo
 2. **Use typed config knobs (`.agents/rule0.json`), never repo-name checks:** Optional behaviors (e.g., `check_inline_vocab_in_diff`, `enforce_dependabot_gate`, `check_hardcoded_paths_in_src`) are explicit booleans/fields in `.agents/rule0.json`.
 3. **Keep domain invariants in `scripts/rule0_repo_checks.py`:** Anything tied to one project's stack (simulator parity, search-engine index rules, Pydantic↔TS schemas) stays out of `rule0`.
 4. **Workspace precedence:** If a single consumer must override a shared skill, placing `.agents/skills/<name>/SKILL.md` in that workspace cleanly takes precedence over the shared skill.
+
+---
+
+## 4. Non-Python & Polyglot Repositories
+
+`rule0`'s core AST scanner checks Python files; non-Python and polyglot repositories get native enforcement without custom regex parsers via two typed config fields in `.agents/rule0.json`:
+
+1. **`spec.source_extensions`** *(default `[".py"]`)* — Tells `rule0/spec.py --check-module-coverage` and `rule0/guard.py --check-diff` (`spec.require_spec_touch_on_new_module`) which source file extensions belong in `spec/architecture/system_graph.json` (e.g., `[".ts", ".tsx"]`, `[".go"]`, `[".rs"]`).
+2. **`rule0.extra_check_commands`** *(default `[]`)* — List of argv string lists executed directly (`shell=False`) inside `rule0/guard.py --check` (and therefore Git hooks and CI). Any missing executable or non-zero exit code fails closed with `[ExtraCheckCommand]`.
+
+```json
+{
+  "rule0": {
+    "strict_src_dirs": ["frontend/src"],
+    "extra_check_commands": [
+      ["npx", "tsc", "--noEmit"],
+      ["npx", "eslint", "src"]
+    ]
+  },
+  "spec": {
+    "source_extensions": [".ts", ".tsx"],
+    "enforce_module_coverage": true,
+    "require_spec_touch_on_new_module": true
+  }
+}
+```
+
+Other ecosystem examples: `["npx", "biome", "check", "."]`, `["npx", "dependency-cruiser", "src"]`, `["golangci-lint", "run"]`, or `["cargo", "clippy", "--", "-D", "warnings"]`.
+
+---
+
+## 5. Pluggable Issue Trackers (`github`, `local`, `custom`)
+
+`rule0/queue.py` talks to an `IssueTrackerBackend` protocol defined in `rule0/tracker.py` so repositories are not locked to GitHub Issues:
+
+| `queue.tracker_backend` | Behavior | PR Operations |
+| :--- | :--- | :--- |
+| `"github"` *(default)* | Built-in `GitHubTrackerBackend` using GitHub REST/GraphQL (`github_repo` or `--repo`). | Supported (`create-pr`, `flag-context --create-draft-pr`, `retarget-pr`, `promote`). |
+| `"local"` | Built-in offline `LocalJsonlTrackerBackend` stored at `queue.local_queue_relpath` (default `.agents/local_queue.jsonl`, strictly confined inside `repo_root`). Allocates `LOCAL-1`, `LOCAL-2`, ... and enforces `blocked_by` edges. | Fails closed (`supports_prs = False`) before mutating labels/comments. |
+| `"custom"` | Loads a repo-confined Python plugin at `queue.tracker_module` (e.g., `"scripts/linear_tracker.py"` or `"scripts/beads_tracker.py"`). | Opt-in via `supports_prs = True` and PR methods. |
+
+### Custom Tracker Plugin Contract
+
+Expose `create_tracker(repo_root, config)` in `queue.tracker_module`, returning an object with:
+- `backend_name: str` (non-empty) and `supports_prs: bool`
+- Callable methods: `ensure_labels(desired)`, `list_open_issues()`, `get_issue(issue_id)`, `create_issue(title=..., body=..., labels=..., blocked_by=...)`, `update_issue(issue_id, labels=..., state=..., title=..., body=..., blocked_by=...)`, `add_comment(issue_id, body)`
+- Optional when `supports_prs = True`: `create_pr(...)`, `retarget_pr(...)`, `promote_pr(...)`
+
+This keeps external SDKs and credentials (Linear, Jira, GitLab, Beads `bd`) strictly out of `rule0/` so `rule0/` stays pure Python standard library.

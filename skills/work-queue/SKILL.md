@@ -5,7 +5,7 @@ description: Manage a GitHub Issues work queue with `area:*` + target-file overl
 
 # GitHub Issues Work Queue & Remote Handoff (`work-queue`)
 
-Harness-agnostic workflow for coordinating local workstations and stateless remote cloud workers (Devin, Antigravity Cloud, Codex Cloud, CI workers) through GitHub Issues and `.agents/rule0.json`.
+Harness-agnostic workflow for coordinating local workstations and stateless remote cloud workers (Devin, Antigravity Cloud, Codex Cloud, CI workers) through `rule0/queue.py` and `.agents/rule0.json`. Defaults to GitHub Issues (`queue.tracker_backend: "github"`), and also supports an offline JSONL queue (`"local"`) or custom tracker plugins (`"custom"` + `queue.tracker_module` for Linear, Jira, GitLab, or Beads).
 
 ## 1. Local Triage & Queueing
 

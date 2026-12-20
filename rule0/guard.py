@@ -866,6 +866,30 @@ def audit_repo_rule0_invariants(
         except (OSError, ImportError, ConfigError, ValueError, RuntimeError) as exc:
             violations.append(f"[ExtraChecksFailClosed] Failed running {r0.extra_checks_module}: {exc}")
 
+    for cmd in r0.extra_check_commands:
+        cmd_display = " ".join(cmd)
+        try:
+            proc = subprocess.run(
+                list(cmd),
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+        except OSError as exc:
+            violations.append(f"[ExtraCheckCommand] Failed executing `{cmd_display}`: {exc}")
+            continue
+        if proc.returncode != 0:
+            raw_out = (proc.stderr or proc.stdout or "").strip()
+            snippet_lines = [ln.strip() for ln in raw_out.splitlines() if ln.strip()][:3]
+            snippet = " | ".join(snippet_lines)[:240]
+            suffix = f": {snippet}" if snippet else ""
+            violations.append(
+                f"[ExtraCheckCommand] Command `{cmd_display}` failed (exit {proc.returncode}){suffix}"
+            )
+
     return violations
 
 
@@ -1016,6 +1040,7 @@ def _audit_diff_new_module_spec_touch(
 
     skip_dirs = set(cfg.rule0.skip_dirs)
     ignore_globs = cfg.spec.module_coverage_ignore_globs
+    source_exts = {ext.lower() for ext in cfg.spec.source_extensions}
     new_strict_modules: Set[str] = set()
     for raw_line in (*added_proc.stdout.splitlines(), *untracked_proc.stdout.splitlines()):
         rel = raw_line.strip().replace("\\", "/")
@@ -1024,7 +1049,7 @@ def _audit_diff_new_module_spec_touch(
         if any(part in skip_dirs for part in Path(rel).parts):
             continue
         fp = (root / rel).resolve()
-        if not fp.is_file() or fp.suffix != ".py":
+        if not fp.is_file() or fp.suffix.lower() not in source_exts:
             continue
         if not _is_under_any_dir(fp, root, cfg.rule0.strict_src_dirs):
             continue

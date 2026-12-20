@@ -33,6 +33,13 @@ if __package__ in (None, ""):
         sys.path.insert(0, _THIS_ROOT)
 
 from rule0.config import ProjectConfig, load_config
+from rule0.tracker import (
+    IssueRecord,
+    IssueTrackerBackend,
+    LocalJsonlTrackerBackend,
+    WorkQueueError,
+    load_tracker_plugin,
+)
 
 logger = logging.getLogger(__name__)
 GITHUB_API_BASE = "https://api.github.com"
@@ -80,10 +87,6 @@ _TARGET_PATH_RE = re.compile(r"`([^`\n]+)`")
 _GLOB_CHARS = frozenset({"*", "?", "["})
 
 GitHubRequester = Callable[[str, str, Optional[Dict[str, Any]], str], Any]
-
-
-class WorkQueueError(RuntimeError):
-    """Fail-closed error raised on queue validation, lock conflict, or GitHub API failures."""
 
 
 class GitHubAPIError(WorkQueueError):
@@ -336,13 +339,271 @@ def targets_overlap(a: str, b: str) -> bool:
     return pa == pb or pa.startswith(pb + "/") or pb.startswith(pa + "/")
 
 
+def _parse_github_issue_id(issue_id: int | str) -> int:
+    if isinstance(issue_id, bool):
+        raise WorkQueueError(f"GitHub issue ID cannot be a boolean: {issue_id!r}")
+    if isinstance(issue_id, int):
+        if issue_id <= 0:
+            raise WorkQueueError(f"GitHub issue ID must be > 0, got {issue_id}")
+        return issue_id
+    clean = str(issue_id).strip()
+    if clean.startswith("#"):
+        clean = clean[1:]
+    if not clean.isdigit() or int(clean) <= 0:
+        raise WorkQueueError(f"GitHub backend requires a positive integer issue ID, got {issue_id!r}")
+    return int(clean)
+
+
+def _issue_id_value(issue: Mapping[str, Any]) -> int | str:
+    raw_num = issue.get("number")
+    if isinstance(raw_num, int) and not isinstance(raw_num, bool):
+        return raw_num
+    raw_id = issue.get("id")
+    if raw_id is not None and not isinstance(raw_id, bool):
+        id_s = str(raw_id).strip()
+        if id_s:
+            return int(id_s) if id_s.isdigit() else id_s
+    if raw_num is not None and not isinstance(raw_num, bool):
+        num_s = str(raw_num).strip()
+        if num_s:
+            return int(num_s) if num_s.isdigit() else num_s
+    raise WorkQueueError(f"Issue object is missing 'id' or 'number': {dict(issue)!r}")
+
+
+def _issue_id_str(issue: Mapping[str, Any]) -> str:
+    return str(_issue_id_value(issue))
+
+
+def _issue_sort_key(val: int | str) -> Tuple[int, int | str]:
+    if isinstance(val, int) and not isinstance(val, bool):
+        return (0, val)
+    return (1, str(val))
+
+
+def _normalize_id_arg(raw: int | str) -> int | str:
+    if isinstance(raw, bool):
+        raise WorkQueueError(f"Issue ID cannot be a boolean: {raw!r}")
+    if isinstance(raw, int):
+        return raw
+    clean = str(raw).strip()
+    if not clean:
+        raise WorkQueueError("Issue ID must be non-empty")
+    return int(clean) if clean.isdigit() else clean
+
+
+def _open_blockers(issue: Mapping[str, Any], open_issues: Sequence[Mapping[str, Any]]) -> List[str]:
+    raw_blockers = issue.get("blocked_by") or ()
+    if not raw_blockers:
+        return []
+    open_ids = {_issue_id_str(it) for it in open_issues}
+    hits: List[str] = []
+    seen: Set[str] = set()
+    for raw in raw_blockers:
+        blk = str(raw).strip()
+        if blk and blk in open_ids and blk not in seen:
+            seen.add(blk)
+            hits.append(blk)
+    return sorted(hits)
+
+
+class GitHubTrackerBackend:
+    """Built-in GitHub Issues & Pull Requests backend implementing `IssueTrackerBackend`."""
+
+    backend_name = "github"
+    supports_prs = True
+
+    def __init__(
+        self,
+        repo: str,
+        token: str,
+        *,
+        requester: GitHubRequester = default_github_request,
+    ) -> None:
+        _split_repo(repo)
+        self.repo = repo
+        self.target_name = repo
+        self.token = token
+        self.requester = requester
+
+    def ensure_labels(self, desired: Mapping[str, Mapping[str, str]]) -> Dict[str, Any]:
+        existing_raw = self.requester("GET", f"{GITHUB_API_BASE}/repos/{self.repo}/labels?per_page=100", None, self.token)
+        existing = {str(x["name"]): x for x in (existing_raw or []) if isinstance(x, dict) and x.get("name")}
+        created: List[str] = []
+        for name, spec in desired.items():
+            if name not in existing:
+                self.requester("POST", f"{GITHUB_API_BASE}/repos/{self.repo}/labels", {"name": name, **spec}, self.token)
+                created.append(name)
+        return {"repo": self.repo, "created": created, "existing_count": len(existing)}
+
+    def list_open_issues(self) -> List[Dict[str, Any]]:
+        return _paginate_open_issues(self.repo, self.token, self.requester)
+
+    def get_issue(self, issue_id: str) -> Dict[str, Any]:
+        num = _parse_github_issue_id(issue_id)
+        return self.requester("GET", f"{GITHUB_API_BASE}/repos/{self.repo}/issues/{num}", None, self.token)
+
+    def create_issue(
+        self,
+        *,
+        title: str,
+        body: str,
+        labels: Sequence[str],
+        blocked_by: Sequence[str] = (),
+    ) -> Dict[str, Any]:
+        if blocked_by:
+            raise WorkQueueError(
+                "Creating issues with --blocked-by is not yet supported directly by the GitHub REST backend; "
+                "use GitHub Sub-Issues / blockedBy GraphQL UI or a local/custom tracker backend."
+            )
+        return self.requester(
+            "POST",
+            f"{GITHUB_API_BASE}/repos/{self.repo}/issues",
+            {"title": title, "body": body, "labels": list(labels)},
+            self.token,
+        )
+
+    def update_issue(
+        self,
+        issue_id: str,
+        *,
+        labels: Optional[Sequence[str]] = None,
+        state: Optional[str] = None,
+        title: Optional[str] = None,
+        body: Optional[str] = None,
+        blocked_by: Optional[Sequence[str]] = None,
+    ) -> Dict[str, Any]:
+        if blocked_by is not None:
+            raise WorkQueueError("Updating blocked_by is not supported by the GitHub REST backend.")
+        num = _parse_github_issue_id(issue_id)
+        patch_body: Dict[str, Any] = {}
+        if labels is not None:
+            patch_body["labels"] = list(labels)
+        if state is not None:
+            patch_body["state"] = state
+        if title is not None:
+            patch_body["title"] = title
+        if body is not None:
+            patch_body["body"] = body
+        return self.requester("PATCH", f"{GITHUB_API_BASE}/repos/{self.repo}/issues/{num}", patch_body, self.token)
+
+    def add_comment(self, issue_id: str, body: str) -> Dict[str, Any]:
+        num = _parse_github_issue_id(issue_id)
+        return self.requester(
+            "POST",
+            f"{GITHUB_API_BASE}/repos/{self.repo}/issues/{num}/comments",
+            {"body": body},
+            self.token,
+        )
+
+    def create_pr(
+        self,
+        *,
+        title: str,
+        head: str,
+        base: str,
+        body: str,
+        draft: bool = False,
+        labels: Sequence[str] = (),
+    ) -> Dict[str, Any]:
+        payload: Dict[str, Any] = {"title": title, "head": head, "base": base, "body": body}
+        if draft:
+            payload["draft"] = True
+        pr = self.requester("POST", f"{GITHUB_API_BASE}/repos/{self.repo}/pulls", payload, self.token)
+        if labels and isinstance(pr, dict) and pr.get("number") is not None:
+            pr_num = int(pr["number"])
+            self.requester(
+                "POST",
+                f"{GITHUB_API_BASE}/repos/{self.repo}/issues/{pr_num}/labels",
+                {"labels": list(labels)},
+                self.token,
+            )
+        return pr
+
+    def retarget_pr(self, *, pr_number: int, base: str, dry_run: bool = False) -> Dict[str, Any]:
+        pr = self.requester("GET", f"{GITHUB_API_BASE}/repos/{self.repo}/pulls/{pr_number}", None, self.token)
+        cur_base = str((pr.get("base") or {}).get("ref") or "")
+        changed = cur_base != base
+        if changed and not dry_run:
+            self.requester("PATCH", f"{GITHUB_API_BASE}/repos/{self.repo}/pulls/{pr_number}", {"base": base}, self.token)
+        return {"pr": pr_number, "previous_base": cur_base, "base": base, "changed": changed, "dry_run": dry_run}
+
+    def promote_pr(self, *, pr_number: int, validation_summary: str) -> Dict[str, Any]:
+        pr = self.requester("GET", f"{GITHUB_API_BASE}/repos/{self.repo}/pulls/{pr_number}", None, self.token)
+        if pr.get("draft"):
+            node_id = str(pr.get("node_id") or "")
+            graphql_request(
+                "mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) { pullRequest { id isDraft } } }",
+                {"id": node_id},
+                self.token,
+                self.requester,
+            )
+        new_title = re.sub(r"^\[WIP\]\s*", "", str(pr.get("title") or ""), flags=re.IGNORECASE).strip()
+        new_body = re.sub(r"\bRefs\s+#(\d+)", r"Closes #\1", str(pr.get("body") or ""))
+        new_body += f"\n\n### Local Validation\n{validation_summary}\n"
+        self.requester(
+            "PATCH",
+            f"{GITHUB_API_BASE}/repos/{self.repo}/pulls/{pr_number}",
+            {"title": new_title, "body": new_body},
+            self.token,
+        )
+        return {"pr": pr_number, "title": new_title, "promoted": True}
+
+
+def resolve_tracker(
+    repo_dir: Path,
+    cfg: ProjectConfig,
+    *,
+    repo_override: Optional[str] = None,
+    token: Optional[str] = None,
+    requester: GitHubRequester = default_github_request,
+) -> IssueTrackerBackend:
+    """Resolve the configured issue tracker backend (`github`, `local`, or `custom`)."""
+    backend = cfg.queue.tracker_backend
+    if backend == "github":
+        slug = _resolve_repo_slug(repo_override, cfg)
+        eff_token = resolve_github_token() if token is None else token
+        return GitHubTrackerBackend(slug, eff_token, requester=requester)
+    if backend == "local":
+        return LocalJsonlTrackerBackend(repo_dir, cfg.queue.local_queue_relpath)
+    if backend == "custom":
+        if not cfg.queue.tracker_module:
+            raise WorkQueueError(
+                "queue.tracker_backend == 'custom' requires non-empty queue.tracker_module in rule0.json"
+            )
+        return load_tracker_plugin(repo_dir, cfg.queue.tracker_module, cfg)
+    raise WorkQueueError(f"Unsupported queue.tracker_backend: {backend!r}")
+
+
+def _resolve_effective_tracker(
+    repo: str,
+    token: str,
+    requester: GitHubRequester,
+    tracker: Optional[IssueTrackerBackend],
+) -> IssueTrackerBackend:
+    if tracker is not None:
+        return tracker
+    return GitHubTrackerBackend(repo, token, requester=requester)
+
+
+def _ensure_pr_support(tracker: IssueTrackerBackend, action: str) -> None:
+    if not getattr(tracker, "supports_prs", False):
+        raise WorkQueueError(
+            f"PR operation ({action}) is not supported by tracker backend {tracker.backend_name!r}; "
+            "use a PR-capable forge backend or omit PR flags."
+        )
+
+
+def _tracker_target_name(tracker: IssueTrackerBackend) -> str:
+    return str(getattr(tracker, "target_name", "") or tracker.backend_name)
+
+
 def detect_active_conflicts(
     candidate: Mapping[str, Any],
     open_issues: Sequence[Mapping[str, Any]],
     cfg: ProjectConfig,
 ) -> List[Dict[str, Any]]:
     """Detect target-file overlap (or fail-closed `area:*` collision when target files are absent)."""
-    cand_num = int(candidate["number"])
+    cand_id = _issue_id_str(candidate)
     cand_labels = set(_extract_label_names(candidate))
     known_areas = set(cfg.queue.area_labels.keys())
     cand_areas = cand_labels & known_areas
@@ -350,8 +611,8 @@ def detect_active_conflicts(
     conflicts: List[Dict[str, Any]] = []
 
     for other in open_issues:
-        onum = int(other["number"])
-        if onum == cand_num:
+        other_val = _issue_id_value(other)
+        if str(other_val) == cand_id:
             continue
         olabels = set(_extract_label_names(other))
         if not (olabels & ACTIVE_AREA_LOCK_LABELS):
@@ -360,11 +621,11 @@ def detect_active_conflicts(
         if cand_targets and other_targets:
             overlaps = sorted({f"{a} <-> {b}" for a in cand_targets for b in other_targets if targets_overlap(a, b)})
             if overlaps:
-                conflicts.append({"issue": onum, "reason": "target_file_overlap", "overlaps": overlaps})
+                conflicts.append({"issue": other_val, "reason": "target_file_overlap", "overlaps": overlaps})
         else:
             shared_areas = sorted(cand_areas & (olabels & known_areas))
             if shared_areas:
-                conflicts.append({"issue": onum, "reason": "area_lock_no_target_files", "areas": shared_areas})
+                conflicts.append({"issue": other_val, "reason": "area_lock_no_target_files", "areas": shared_areas})
     return conflicts
 
 
@@ -388,18 +649,14 @@ def ensure_labels(
     cfg: ProjectConfig,
     token: str,
     requester: GitHubRequester = default_github_request,
+    *,
+    tracker: Optional[IssueTrackerBackend] = None,
 ) -> Dict[str, Any]:
+    eff_tracker = _resolve_effective_tracker(repo, token, requester, tracker)
     desired: Dict[str, Dict[str, str]] = dict(QUEUE_STATUS_LABELS)
     for area in sorted(cfg.queue.area_labels):
         desired.setdefault(area, {"color": DEFAULT_AREA_COLOR, "description": f"Subsystem ownership: {area}"})
-    existing_raw = requester("GET", f"{GITHUB_API_BASE}/repos/{repo}/labels?per_page=100", None, token)
-    existing = {str(x["name"]): x for x in (existing_raw or []) if isinstance(x, dict) and x.get("name")}
-    created: List[str] = []
-    for name, spec in desired.items():
-        if name not in existing:
-            requester("POST", f"{GITHUB_API_BASE}/repos/{repo}/labels", {"name": name, **spec}, token)
-            created.append(name)
-    return {"repo": repo, "created": created, "existing_count": len(existing)}
+    return eff_tracker.ensure_labels(desired)
 
 
 def list_queue(
@@ -410,12 +667,14 @@ def list_queue(
     area_filter: Optional[str] = None,
     include_all: bool = False,
     requester: GitHubRequester = default_github_request,
+    tracker: Optional[IssueTrackerBackend] = None,
 ) -> Dict[str, Any]:
-    issues = _paginate_open_issues(repo, token, requester)
+    eff_tracker = _resolve_effective_tracker(repo, token, requester, tracker)
+    issues = eff_tracker.list_open_issues()
     norm_area = normalize_area_labels([area_filter], cfg)[0] if area_filter else None
     known_areas = set(cfg.queue.area_labels.keys())
     claimable: List[Dict[str, Any]] = []
-    conflicts_map: Dict[int, List[Dict[str, Any]]] = {}
+    conflicts_map: Dict[int | str, List[Dict[str, Any]]] = {}
     active_areas: Set[str] = set()
 
     for issue in issues:
@@ -427,29 +686,33 @@ def list_queue(
         labels = set(_extract_label_names(issue))
         if norm_area and norm_area not in labels:
             continue
-        num = int(issue["number"])
+        issue_key = _issue_id_value(issue)
         is_ready = bool(labels & (CLOUD_CLAIMABLE_LABELS | {"greenlit:local"}))
         if not include_all and not is_ready:
             continue
         if labels & (BLOCKING_QUEUE_LABELS | ACTIVE_AREA_LOCK_LABELS):
             continue
         c_list = detect_active_conflicts(issue, issues, cfg)
+        for blk_id in _open_blockers(issue, issues):
+            c_list.append({"issue": blk_id, "reason": "blocked_by_open_issue"})
         entry = {
-            "number": num,
+            "id": str(issue_key),
+            "number": issue_key,
             "title": str(issue.get("title") or ""),
-            "url": str(issue.get("html_url") or ""),
+            "url": str(issue.get("html_url") or issue.get("url") or ""),
             "labels": sorted(labels),
             "priority_high": "priority:high" in labels,
             "target_files": extract_issue_target_files(str(issue.get("body") or "")),
         }
         if c_list:
-            conflicts_map[num] = c_list
+            conflicts_map[issue_key] = c_list
         elif is_ready:
             claimable.append(entry)
 
-    claimable.sort(key=lambda x: (not x["priority_high"], x["number"]))
+    claimable.sort(key=lambda x: (not x["priority_high"], _issue_sort_key(x["number"])))
     return {
-        "repo": repo,
+        "backend": eff_tracker.backend_name,
+        "repo": _tracker_target_name(eff_tracker),
         "claimable_now": claimable,
         "claimable_now_count": len(claimable),
         "blocking_conflicts": conflicts_map,
@@ -478,12 +741,16 @@ def create_issue(
     mode: str,
     areas: Sequence[str] = (),
     files: Sequence[str] = (),
+    blocked_by: Sequence[str] = (),
     priority_high: bool = False,
     requester: GitHubRequester = default_github_request,
+    tracker: Optional[IssueTrackerBackend] = None,
 ) -> Dict[str, Any]:
     if mode not in MODE_TO_LABEL:
         raise WorkQueueError(f"Invalid --mode {mode!r}; expected one of {sorted(MODE_TO_LABEL)}")
+    eff_tracker = _resolve_effective_tracker(repo, token, requester, tracker)
     norm_files = [_normalize_rel_path(f) for raw in files for f in str(raw).split(",") if f.strip()]
+    norm_blocked = [b.strip() for raw in blocked_by for b in str(raw).split(",") if b.strip()]
     area_labels = normalize_area_labels(areas, cfg) if areas else infer_area_labels_from_paths(norm_files, cfg)
     eff_body = body.strip()
     if norm_files and "## Target Files" not in eff_body:
@@ -491,7 +758,7 @@ def create_issue(
     if mode in ("greenlit-cloud", "greenlit-cloud-draft"):
         eff_body += _build_remote_escalation_footer(cfg)
     labels = sorted({MODE_TO_LABEL[mode], *area_labels, *(["priority:high"] if priority_high else [])})
-    return requester("POST", f"{GITHUB_API_BASE}/repos/{repo}/issues", {"title": title, "body": eff_body, "labels": labels}, token)
+    return eff_tracker.create_issue(title=title, body=eff_body, labels=labels, blocked_by=norm_blocked)
 
 
 def claim_issue(
@@ -499,33 +766,35 @@ def claim_issue(
     cfg: ProjectConfig,
     token: str,
     *,
-    issue_number: int,
+    issue_number: int | str,
     branch: str,
     env: str = "cloud",
     force: bool = False,
     requester: GitHubRequester = default_github_request,
+    tracker: Optional[IssueTrackerBackend] = None,
 ) -> Dict[str, Any]:
-    issue = requester("GET", f"{GITHUB_API_BASE}/repos/{repo}/issues/{issue_number}", None, token)
+    eff_tracker = _resolve_effective_tracker(repo, token, requester, tracker)
+    issue_key = _normalize_id_arg(issue_number)
+    issue = eff_tracker.get_issue(str(issue_key))
     labels = set(_extract_label_names(issue))
     blocked_hits = sorted(labels & BLOCKING_QUEUE_LABELS)
     if blocked_hits and not force:
-        raise WorkQueueError(f"Issue #{issue_number} cannot be claimed; blocking labels: {blocked_hits}")
+        raise WorkQueueError(f"Issue #{issue_key} cannot be claimed; blocking labels: {blocked_hits}")
     if env == "cloud" and not (labels & CLOUD_CLAIMABLE_LABELS) and not force:
-        raise WorkQueueError(f"Issue #{issue_number} is not labeled greenlit:cloud / greenlit:cloud-draft.")
+        raise WorkQueueError(f"Issue #{issue_key} is not labeled greenlit:cloud / greenlit:cloud-draft.")
     if not force:
-        conflicts = detect_active_conflicts(issue, _paginate_open_issues(repo, token, requester), cfg)
+        open_issues = eff_tracker.list_open_issues()
+        open_blk = _open_blockers(issue, open_issues)
+        if open_blk:
+            raise WorkQueueError(f"Issue #{issue_key} is blocked by open issue(s): {open_blk}")
+        conflicts = detect_active_conflicts(issue, open_issues, cfg)
         if conflicts:
-            raise WorkQueueError(f"Issue #{issue_number} conflicts with active work: {conflicts}")
+            raise WorkQueueError(f"Issue #{issue_key} conflicts with active work: {conflicts}")
     lock_label = "in-progress:cloud" if env == "cloud" else "in-progress:local"
     new_labels = sorted((labels - set(TRANSIENT_LOCK_LABELS)) | {lock_label})
-    requester("PATCH", f"{GITHUB_API_BASE}/repos/{repo}/issues/{issue_number}", {"labels": new_labels}, token)
-    requester(
-        "POST",
-        f"{GITHUB_API_BASE}/repos/{repo}/issues/{issue_number}/comments",
-        {"body": f"Claimed (`{lock_label}`) on branch `{branch}`."},
-        token,
-    )
-    return {"number": issue_number, "claimed_label": lock_label, "branch": branch, "labels": new_labels}
+    eff_tracker.update_issue(str(issue_key), labels=new_labels)
+    eff_tracker.add_comment(str(issue_key), f"Claimed (`{lock_label}`) on branch `{branch}`.")
+    return {"number": issue_key, "claimed_label": lock_label, "branch": branch, "labels": new_labels}
 
 
 def _git_verify_commit_on_ref(repo_dir: Path, commit: str, ref: str) -> None:
@@ -543,7 +812,7 @@ def mark_integrated(
     repo: str,
     token: str,
     *,
-    issue_numbers: Sequence[int],
+    issue_numbers: Sequence[int | str],
     branch: str,
     commit: Optional[str] = None,
     pr: Optional[int] = None,
@@ -551,15 +820,18 @@ def mark_integrated(
     verify_on_branch: bool = False,
     repo_dir: Optional[Path] = None,
     requester: GitHubRequester = default_github_request,
+    tracker: Optional[IssueTrackerBackend] = None,
 ) -> Dict[str, Any]:
     if verify_on_branch and commit:
         _git_verify_commit_on_ref(repo_dir or Path.cwd(), commit, f"origin/{branch.removeprefix('origin/')}")
+    eff_tracker = _resolve_effective_tracker(repo, token, requester, tracker)
     updated: List[Dict[str, Any]] = []
-    for num in issue_numbers:
-        issue = requester("GET", f"{GITHUB_API_BASE}/repos/{repo}/issues/{num}", None, token)
+    for raw_num in issue_numbers:
+        num = _normalize_id_arg(raw_num)
+        issue = eff_tracker.get_issue(str(num))
         labels = set(_extract_label_names(issue))
         new_labels = sorted((labels - set(TRANSIENT_LOCK_LABELS)) | {INTEGRATED_TRAIN_LABEL})
-        requester("PATCH", f"{GITHUB_API_BASE}/repos/{repo}/issues/{num}", {"labels": new_labels}, token)
+        eff_tracker.update_issue(str(num), labels=new_labels)
         note = f"Integrated onto `{branch}`"
         if commit:
             note += f" (`{commit[:10]}`)"
@@ -567,8 +839,8 @@ def mark_integrated(
             note += f" via PR #{pr}"
         if summary:
             note += f". {summary}"
-        requester("POST", f"{GITHUB_API_BASE}/repos/{repo}/issues/{num}/comments", {"body": note}, token)
-        updated.append({"number": int(num), "labels": new_labels})
+        eff_tracker.add_comment(str(num), note)
+        updated.append({"number": num, "labels": new_labels})
     return {"branch": branch, "commit": commit or "", "issues": updated, "newly_unblocked_on_train": []}
 
 
@@ -576,31 +848,34 @@ def resolve_issues(
     repo: str,
     token: str,
     *,
-    issue_numbers: Sequence[int],
+    issue_numbers: Sequence[int | str],
     commit: Optional[str] = None,
     pr: Optional[int] = None,
     summary: str = "",
     verify_on_main: bool = False,
     repo_dir: Optional[Path] = None,
     requester: GitHubRequester = default_github_request,
+    tracker: Optional[IssueTrackerBackend] = None,
 ) -> Dict[str, Any]:
     if verify_on_main and commit:
         _git_verify_commit_on_ref(repo_dir or Path.cwd(), commit, "origin/main")
+    eff_tracker = _resolve_effective_tracker(repo, token, requester, tracker)
     strip_set = set(TRANSIENT_LOCK_LABELS) | {INTEGRATED_TRAIN_LABEL} | CLOUD_CLAIMABLE_LABELS | {"greenlit:local"}
-    resolved: List[int] = []
-    for num in issue_numbers:
-        issue = requester("GET", f"{GITHUB_API_BASE}/repos/{repo}/issues/{num}", None, token)
+    resolved: List[int | str] = []
+    for raw_num in issue_numbers:
+        num = _normalize_id_arg(raw_num)
+        issue = eff_tracker.get_issue(str(num))
         labels = set(_extract_label_names(issue))
         new_labels = sorted(labels - strip_set)
-        patch_body: Dict[str, Any] = {"labels": new_labels}
+        new_state: Optional[str] = None
         if str(issue.get("state") or "").lower() != "closed":
-            patch_body["state"] = "closed"
+            new_state = "closed"
             note = f"Resolved on `main`" + (f" (`{commit[:10]}`)" if commit else "") + (f" via PR #{pr}" if pr else "")
             if summary:
                 note += f". {summary}"
-            requester("POST", f"{GITHUB_API_BASE}/repos/{repo}/issues/{num}/comments", {"body": note}, token)
-        requester("PATCH", f"{GITHUB_API_BASE}/repos/{repo}/issues/{num}", patch_body, token)
-        resolved.append(int(num))
+            eff_tracker.add_comment(str(num), note)
+        eff_tracker.update_issue(str(num), labels=new_labels, state=new_state)
+        resolved.append(num)
     return {"resolved": resolved, "commit": commit or ""}
 
 
@@ -609,7 +884,7 @@ def flag_context(
     cfg: ProjectConfig,
     token: str,
     *,
-    issue_number: int,
+    issue_number: int | str,
     needed: str,
     reason: str,
     branch: str = "",
@@ -617,37 +892,37 @@ def flag_context(
     base: str = "main",
     create_draft_pr: bool = False,
     requester: GitHubRequester = default_github_request,
+    tracker: Optional[IssueTrackerBackend] = None,
 ) -> Dict[str, Any]:
     if needed not in cfg.queue.needed_context_choices:
         raise WorkQueueError(f"Invalid --needed {needed!r}; choose from {cfg.queue.needed_context_choices}")
-    issue = requester("GET", f"{GITHUB_API_BASE}/repos/{repo}/issues/{issue_number}", None, token)
+    eff_tracker = _resolve_effective_tracker(repo, token, requester, tracker)
+    if create_draft_pr:
+        _ensure_pr_support(eff_tracker, "flag-context --create-draft-pr")
+        if not branch:
+            raise WorkQueueError("--create-draft-pr requires --branch")
+    issue_key = _normalize_id_arg(issue_number)
+    issue = eff_tracker.get_issue(str(issue_key))
     labels = set(_extract_label_names(issue))
     new_labels = sorted((labels - IN_PROGRESS_LOCK_LABELS) | {"needs-local-context"})
-    requester("PATCH", f"{GITHUB_API_BASE}/repos/{repo}/issues/{issue_number}", {"labels": new_labels}, token)
+    eff_tracker.update_issue(str(issue_key), labels=new_labels)
     comment = f"Paused (`needs-local-context`, needed: `{needed}`): {reason}"
     if branch:
         comment += f"\n- **Branch:** `{branch}`"
     if validation_plan:
         comment += f"\n- **Local Validation Plan:** {validation_plan}"
-    requester("POST", f"{GITHUB_API_BASE}/repos/{repo}/issues/{issue_number}/comments", {"body": comment}, token)
+    eff_tracker.add_comment(str(issue_key), comment)
     pr_url = ""
     if create_draft_pr:
-        if not branch:
-            raise WorkQueueError("--create-draft-pr requires --branch")
-        pr = requester(
-            "POST",
-            f"{GITHUB_API_BASE}/repos/{repo}/pulls",
-            {
-                "title": f"[WIP] {issue.get('title', f'Issue #{issue_number}')}",
-                "head": branch,
-                "base": base,
-                "draft": True,
-                "body": f"Refs #{issue_number}\n\n{comment}",
-            },
-            token,
+        pr = eff_tracker.create_pr(
+            title=f"[WIP] {issue.get('title', f'Issue #{issue_key}')}",
+            head=branch,
+            base=base,
+            draft=True,
+            body=f"Refs #{issue_key}\n\n{comment}",
         )
-        pr_url = str(pr.get("html_url") or "")
-    return {"number": issue_number, "needed": needed, "labels": new_labels, "draft_pr_url": pr_url}
+        pr_url = str(pr.get("html_url") or pr.get("url") or "")
+    return {"number": issue_key, "needed": needed, "labels": new_labels, "draft_pr_url": pr_url}
 
 
 def complete_issue(
@@ -655,48 +930,55 @@ def complete_issue(
     cfg: ProjectConfig,
     token: str,
     *,
-    issue_number: int,
+    issue_number: int | str,
     branch: str,
     summary: str,
     base: str = "main",
     env: str = "cloud",
-    also_closes: Sequence[int] = (),
+    also_closes: Sequence[int | str] = (),
     create_pr: bool = False,
     run_ci: bool = False,
     requester: GitHubRequester = default_github_request,
+    tracker: Optional[IssueTrackerBackend] = None,
 ) -> Dict[str, Any]:
-    issue = requester("GET", f"{GITHUB_API_BASE}/repos/{repo}/issues/{issue_number}", None, token)
+    eff_tracker = _resolve_effective_tracker(repo, token, requester, tracker)
+    if create_pr:
+        _ensure_pr_support(eff_tracker, "complete --create-pr")
+    issue_key = _normalize_id_arg(issue_number)
+    issue = eff_tracker.get_issue(str(issue_key))
     labels = set(_extract_label_names(issue))
     if "greenlit:cloud-draft" in labels and env == "cloud":
         raise WorkQueueError(
-            f"Fail-closed: Issue #{issue_number} is `greenlit:cloud-draft`; use `flag-context --create-draft-pr` instead of `complete`."
+            f"Fail-closed: Issue #{issue_key} is `greenlit:cloud-draft`; use `flag-context --create-draft-pr` instead of `complete`."
         )
-    all_ids = [issue_number, *[int(x) for x in also_closes if int(x) != issue_number]]
+    all_ids: List[int | str] = [issue_key]
+    for raw_other in also_closes:
+        other_key = _normalize_id_arg(raw_other)
+        if str(other_key) != str(issue_key) and str(other_key) not in {str(x) for x in all_ids}:
+            all_ids.append(other_key)
     pr_label = "pr-open:cloud" if env == "cloud" else "pr-open:local"
     known_areas = set(cfg.queue.area_labels.keys())
     pr_areas: Set[str] = set()
     for num in all_ids:
-        it = issue if num == issue_number else requester("GET", f"{GITHUB_API_BASE}/repos/{repo}/issues/{num}", None, token)
+        it = issue if str(num) == str(issue_key) else eff_tracker.get_issue(str(num))
         il = set(_extract_label_names(it))
         pr_areas.update(il & known_areas)
         updated_labels = sorted((il - IN_PROGRESS_LOCK_LABELS - {"needs-local-context"}) | {pr_label})
-        requester("PATCH", f"{GITHUB_API_BASE}/repos/{repo}/issues/{num}", {"labels": updated_labels}, token)
-        requester("POST", f"{GITHUB_API_BASE}/repos/{repo}/issues/{num}/comments", {"body": f"Completed on `{branch}`.\n\n{summary}"}, token)
+        eff_tracker.update_issue(str(num), labels=updated_labels)
+        eff_tracker.add_comment(str(num), f"Completed on `{branch}`.\n\n{summary}")
 
     pr_url = ""
     if create_pr:
         closes_lines = "\n".join(f"Closes #{n}" for n in all_ids)
-        pr = requester(
-            "POST",
-            f"{GITHUB_API_BASE}/repos/{repo}/pulls",
-            {"title": str(issue.get("title") or f"Issue #{issue_number}"), "head": branch, "base": base, "body": f"{closes_lines}\n\n{summary}"},
-            token,
-        )
-        pr_num = int(pr["number"])
-        pr_url = str(pr.get("html_url") or "")
         apply_labels = sorted(pr_areas | ({"run-ci"} if run_ci else set()))
-        if apply_labels:
-            requester("POST", f"{GITHUB_API_BASE}/repos/{repo}/issues/{pr_num}/labels", {"labels": apply_labels}, token)
+        pr = eff_tracker.create_pr(
+            title=str(issue.get("title") or f"Issue #{issue_key}"),
+            head=branch,
+            base=base,
+            body=f"{closes_lines}\n\n{summary}",
+            labels=apply_labels,
+        )
+        pr_url = str(pr.get("html_url") or pr.get("url") or "")
     return {"issues": all_ids, "pr_url": pr_url, "branch": branch, "base": base}
 
 
@@ -708,13 +990,11 @@ def retarget_pr(
     base: str,
     dry_run: bool = False,
     requester: GitHubRequester = default_github_request,
+    tracker: Optional[IssueTrackerBackend] = None,
 ) -> Dict[str, Any]:
-    pr = requester("GET", f"{GITHUB_API_BASE}/repos/{repo}/pulls/{pr_number}", None, token)
-    cur_base = str((pr.get("base") or {}).get("ref") or "")
-    changed = cur_base != base
-    if changed and not dry_run:
-        requester("PATCH", f"{GITHUB_API_BASE}/repos/{repo}/pulls/{pr_number}", {"base": base}, token)
-    return {"pr": pr_number, "previous_base": cur_base, "base": base, "changed": changed, "dry_run": dry_run}
+    eff_tracker = _resolve_effective_tracker(repo, token, requester, tracker)
+    _ensure_pr_support(eff_tracker, "retarget-pr")
+    return eff_tracker.retarget_pr(pr_number=pr_number, base=base, dry_run=dry_run)
 
 
 def promote_pr(
@@ -724,21 +1004,11 @@ def promote_pr(
     pr_number: int,
     validation_summary: str,
     requester: GitHubRequester = default_github_request,
+    tracker: Optional[IssueTrackerBackend] = None,
 ) -> Dict[str, Any]:
-    pr = requester("GET", f"{GITHUB_API_BASE}/repos/{repo}/pulls/{pr_number}", None, token)
-    if pr.get("draft"):
-        node_id = str(pr.get("node_id") or "")
-        graphql_request(
-            "mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) { pullRequest { id isDraft } } }",
-            {"id": node_id},
-            token,
-            requester,
-        )
-    new_title = re.sub(r"^\[WIP\]\s*", "", str(pr.get("title") or ""), flags=re.IGNORECASE).strip()
-    new_body = re.sub(r"\bRefs\s+#(\d+)", r"Closes #\1", str(pr.get("body") or ""))
-    new_body += f"\n\n### Local Validation\n{validation_summary}\n"
-    requester("PATCH", f"{GITHUB_API_BASE}/repos/{repo}/pulls/{pr_number}", {"title": new_title, "body": new_body}, token)
-    return {"pr": pr_number, "title": new_title, "promoted": True}
+    eff_tracker = _resolve_effective_tracker(repo, token, requester, tracker)
+    _ensure_pr_support(eff_tracker, "promote")
+    return eff_tracker.promote_pr(pr_number=pr_number, validation_summary=validation_summary)
 
 
 def probe_host_resources() -> Dict[str, Any]:
@@ -793,7 +1063,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_list.add_argument("--all", dest="include_all", action="store_true")
 
     p_view = sub.add_parser("view")
-    p_view.add_argument("issue", type=int)
+    p_view.add_argument("issue", type=str)
 
     p_create = sub.add_parser("create")
     p_create.add_argument("--title", required=True)
@@ -801,16 +1071,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_create.add_argument("--mode", required=True, choices=sorted(MODE_TO_LABEL))
     p_create.add_argument("--area", action="append", default=[])
     p_create.add_argument("--files", action="append", default=[])
+    p_create.add_argument("--blocked-by", action="append", default=[])
     p_create.add_argument("--priority-high", action="store_true")
 
     p_claim = sub.add_parser("claim")
-    p_claim.add_argument("issue", type=int)
+    p_claim.add_argument("issue", type=str)
     p_claim.add_argument("--branch", required=True)
     p_claim.add_argument("--env", choices=("cloud", "local"), default="cloud")
     p_claim.add_argument("--force", action="store_true")
 
     p_flag = sub.add_parser("flag-context")
-    p_flag.add_argument("issue", type=int)
+    p_flag.add_argument("issue", type=str)
     p_flag.add_argument("--needed", required=True)
     p_flag.add_argument("--reason", required=True)
     p_flag.add_argument("--branch", default="")
@@ -819,12 +1090,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_flag.add_argument("--create-draft-pr", action="store_true")
 
     p_comp = sub.add_parser("complete")
-    p_comp.add_argument("issue", type=int)
+    p_comp.add_argument("issue", type=str)
     p_comp.add_argument("--branch", required=True)
     p_comp.add_argument("--summary", required=True)
     p_comp.add_argument("--base", default="main")
     p_comp.add_argument("--env", choices=("cloud", "local"), default="cloud")
-    p_comp.add_argument("--also-closes", nargs="*", type=int, default=[])
+    p_comp.add_argument("--also-closes", nargs="*", type=str, default=[])
     p_comp.add_argument("--create-pr", action="store_true")
     p_comp.add_argument("--run-ci", action="store_true")
 
@@ -838,7 +1109,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_prom.add_argument("--validation-summary", required=True)
 
     p_mi = sub.add_parser("mark-integrated")
-    p_mi.add_argument("issues", nargs="+", type=int)
+    p_mi.add_argument("issues", nargs="+", type=str)
     p_mi.add_argument("--branch", required=True)
     p_mi.add_argument("--commit", default=None)
     p_mi.add_argument("--pr", type=int, default=None)
@@ -846,7 +1117,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_mi.add_argument("--verify-on-branch", action="store_true")
 
     p_res = sub.add_parser("resolve")
-    p_res.add_argument("issues", nargs="+", type=int)
+    p_res.add_argument("issues", nargs="+", type=str)
     p_res.add_argument("--commit", default=None)
     p_res.add_argument("--pr", type=int, default=None)
     p_res.add_argument("--summary", default="")
@@ -862,33 +1133,100 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     try:
         repo_dir = Path(args.repo_dir).resolve()
         cfg = load_config(repo_dir, config_path=Path(args.config) if args.config else None)
-        slug = _resolve_repo_slug(args.repo, cfg)
-        tok = resolve_github_token()
+        tracker = resolve_tracker(repo_dir, cfg, repo_override=args.repo)
+        target = _tracker_target_name(tracker)
 
         if args.command == "ensure-labels":
-            out: Any = ensure_labels(slug, cfg, tok)
+            out: Any = ensure_labels(target, cfg, "", tracker=tracker)
         elif args.command == "list":
-            out = list_queue(slug, cfg, tok, area_filter=args.area, include_all=args.include_all)
+            out = list_queue(target, cfg, "", area_filter=args.area, include_all=args.include_all, tracker=tracker)
         elif args.command == "view":
-            out = default_github_request("GET", f"{GITHUB_API_BASE}/repos/{slug}/issues/{args.issue}", None, tok)
+            out = tracker.get_issue(args.issue)
         elif args.command == "create":
-            out = create_issue(slug, cfg, tok, title=args.title, body=args.body, mode=args.mode, areas=args.area, files=args.files, priority_high=args.priority_high)
+            out = create_issue(
+                target,
+                cfg,
+                "",
+                title=args.title,
+                body=args.body,
+                mode=args.mode,
+                areas=args.area,
+                files=args.files,
+                blocked_by=args.blocked_by,
+                priority_high=args.priority_high,
+                tracker=tracker,
+            )
         elif args.command == "claim":
-            out = claim_issue(slug, cfg, tok, issue_number=args.issue, branch=args.branch, env=args.env, force=args.force)
+            out = claim_issue(
+                target,
+                cfg,
+                "",
+                issue_number=args.issue,
+                branch=args.branch,
+                env=args.env,
+                force=args.force,
+                tracker=tracker,
+            )
         elif args.command == "flag-context":
-            out = flag_context(slug, cfg, tok, issue_number=args.issue, needed=args.needed, reason=args.reason, branch=args.branch, validation_plan=args.validation_plan, base=args.base, create_draft_pr=args.create_draft_pr)
+            out = flag_context(
+                target,
+                cfg,
+                "",
+                issue_number=args.issue,
+                needed=args.needed,
+                reason=args.reason,
+                branch=args.branch,
+                validation_plan=args.validation_plan,
+                base=args.base,
+                create_draft_pr=args.create_draft_pr,
+                tracker=tracker,
+            )
         elif args.command == "complete":
-            out = complete_issue(slug, cfg, tok, issue_number=args.issue, branch=args.branch, summary=args.summary, base=args.base, env=args.env, also_closes=args.also_closes, create_pr=args.create_pr, run_ci=args.run_ci)
+            out = complete_issue(
+                target,
+                cfg,
+                "",
+                issue_number=args.issue,
+                branch=args.branch,
+                summary=args.summary,
+                base=args.base,
+                env=args.env,
+                also_closes=args.also_closes,
+                create_pr=args.create_pr,
+                run_ci=args.run_ci,
+                tracker=tracker,
+            )
         elif args.command == "retarget-pr":
-            out = retarget_pr(slug, tok, pr_number=args.pr, base=args.base, dry_run=args.dry_run)
+            out = retarget_pr(target, "", pr_number=args.pr, base=args.base, dry_run=args.dry_run, tracker=tracker)
         elif args.command == "promote":
-            out = promote_pr(slug, tok, pr_number=args.pr, validation_summary=args.validation_summary)
+            out = promote_pr(target, "", pr_number=args.pr, validation_summary=args.validation_summary, tracker=tracker)
         elif args.command == "mark-integrated":
-            out = mark_integrated(slug, tok, issue_numbers=args.issues, branch=args.branch, commit=args.commit, pr=args.pr, summary=args.summary, verify_on_branch=args.verify_on_branch, repo_dir=repo_dir)
+            out = mark_integrated(
+                target,
+                "",
+                issue_numbers=args.issues,
+                branch=args.branch,
+                commit=args.commit,
+                pr=args.pr,
+                summary=args.summary,
+                verify_on_branch=args.verify_on_branch,
+                repo_dir=repo_dir,
+                tracker=tracker,
+            )
         elif args.command == "resolve":
-            out = resolve_issues(slug, tok, issue_numbers=args.issues, commit=args.commit, pr=args.pr, summary=args.summary, verify_on_main=args.verify_on_main, repo_dir=repo_dir)
+            out = resolve_issues(
+                target,
+                "",
+                issue_numbers=args.issues,
+                commit=args.commit,
+                pr=args.pr,
+                summary=args.summary,
+                verify_on_main=args.verify_on_main,
+                repo_dir=repo_dir,
+                tracker=tracker,
+            )
         elif args.command == "dispatch-plan":
-            q = list_queue(slug, cfg, tok)
+            q = list_queue(target, cfg, "", tracker=tracker)
             out = {"queue": q, **({"host_resources": probe_host_resources()} if args.with_host_resources else {})}
         else:
             raise WorkQueueError(f"Unknown command: {args.command}")

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -662,6 +663,111 @@ class TestRule0GuardDualProfile(unittest.TestCase):
             (root / "docs" / "spec" / "contracts" / "CONTRACT-BILLING.md").write_text("# Contract\n", encoding="utf-8")
             _git_commit_all(root, "update docs/spec")
             self.assertEqual(audit_diff_rule0_invariants(root, base_ref=base_sha), [])
+
+    def test_extra_check_commands_pass_fail_and_missing_executable(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / ".agents").mkdir()
+            (root / "src").mkdir()
+            cfg_path = root / ".agents" / "rule0.json"
+
+            # Passing command -> 0 violations
+            cfg_path.write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "rule0": {
+                            "scan_dirs": ["src"],
+                            "strict_src_dirs": ["src"],
+                            "extra_check_commands": [[sys.executable, "-c", "print('ok')"]],
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            self.assertEqual(audit_repo_rule0_invariants(root, use_cache=False), [])
+
+            # Failing command -> fail-closed [ExtraCheckCommand] with exit code & stderr snippet
+            cfg_path.write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "rule0": {
+                            "scan_dirs": ["src"],
+                            "strict_src_dirs": ["src"],
+                            "extra_check_commands": [
+                                [sys.executable, "-c", "import sys; sys.stderr.write('lint failed here\\n'); sys.exit(2)"]
+                            ],
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            viols = audit_repo_rule0_invariants(root, use_cache=False)
+            self.assertEqual(len(viols), 1)
+            self.assertIn("[ExtraCheckCommand]", viols[0])
+            self.assertIn("exit 2", viols[0])
+            self.assertIn("lint failed here", viols[0])
+
+            # Missing executable -> fail-closed [ExtraCheckCommand]
+            cfg_path.write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "rule0": {
+                            "scan_dirs": ["src"],
+                            "strict_src_dirs": ["src"],
+                            "extra_check_commands": [["__rule0_nonexistent_linter_bin__"]],
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            miss_viols = audit_repo_rule0_invariants(root, use_cache=False)
+            self.assertEqual(len(miss_viols), 1)
+            self.assertIn("[ExtraCheckCommand]", miss_viols[0])
+            self.assertIn("__rule0_nonexistent_linter_bin__", miss_viols[0])
+
+    def test_new_module_spec_touch_multilang_profile_b(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _init_git_repo(root)
+            (root / ".agents").mkdir()
+            (root / "frontend" / "src").mkdir(parents=True)
+            (root / "spec" / "architecture").mkdir(parents=True)
+            (root / "spec" / "capabilities").mkdir(parents=True)
+            (root / "frontend" / "src" / "index.ts").write_text("export const ok = true;\n", encoding="utf-8")
+            (root / "spec" / "architecture" / "system_graph.json").write_text('{"nodes": []}\n', encoding="utf-8")
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "rule0": {
+                            "scan_dirs": ["frontend/src"],
+                            "strict_src_dirs": ["frontend/src"],
+                        },
+                        "spec": {
+                            "spec_dir": "spec",
+                            "source_extensions": [".ts", ".tsx"],
+                            "require_spec_touch_on_new_module": True,
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            _git_commit_all(root, "ts monorepo init")
+
+            # Adding a new .ts file without touching spec/ fails closed
+            (root / "frontend" / "src" / "widget.ts").write_text("export const w = 1;\n", encoding="utf-8")
+            v_miss = audit_diff_rule0_invariants(root, base_ref="HEAD")
+            self.assertTrue(any("[Diff SpecDrift]" in v and "frontend/src/widget.ts" in v for v in v_miss))
+
+            # Updating system_graph.json + capabilities/ clears the gate
+            (root / "spec" / "architecture" / "system_graph.json").write_text(
+                '{"nodes": [{"id": "UI"}]}\n', encoding="utf-8"
+            )
+            (root / "spec" / "capabilities" / "CAP-UI.md").write_text("# UI\n", encoding="utf-8")
+            self.assertEqual(audit_diff_rule0_invariants(root, base_ref="HEAD"), [])
 
 
 if __name__ == "__main__":

@@ -219,6 +219,80 @@ class TestConfig(unittest.TestCase):
                 with self.assertRaises(ConfigError):
                     load_config(root, require_config=True)
 
+    def test_multi_lang_and_pluggable_tracker_config_validation(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cfg_path = root / ".agents" / "rule0.json"
+            cfg_path.parent.mkdir(parents=True)
+
+            # Defaults
+            cfg_path.write_text(json.dumps({"schema_version": "1.0"}), encoding="utf-8")
+            default_cfg = load_config(root, require_config=True)
+            self.assertEqual(default_cfg.rule0.extra_check_commands, ())
+            self.assertEqual(default_cfg.spec.source_extensions, (".py",))
+            self.assertEqual(default_cfg.queue.tracker_backend, "github")
+            self.assertEqual(default_cfg.queue.local_queue_relpath, ".agents/local_queue.jsonl")
+            self.assertIsNone(default_cfg.queue.tracker_module)
+
+            # Valid custom values with normalization & deduplication
+            cfg_path.write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "rule0": {
+                            "extra_check_commands": [["npx", "tsc", "--noEmit"], ["golangci-lint", "run"]],
+                        },
+                        "spec": {
+                            "source_extensions": [".TS", ".tsx", ".ts", ".Go"],
+                        },
+                        "queue": {
+                            "tracker_backend": "custom",
+                            "local_queue_relpath": ".agents/tasks.jsonl",
+                            "tracker_module": "scripts/linear_tracker.py",
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            cfg = load_config(root, require_config=True)
+            self.assertEqual(
+                cfg.rule0.extra_check_commands,
+                (("npx", "tsc", "--noEmit"), ("golangci-lint", "run")),
+            )
+            self.assertEqual(cfg.spec.source_extensions, (".ts", ".tsx", ".go"))
+            self.assertEqual(cfg.queue.tracker_backend, "custom")
+            self.assertEqual(cfg.queue.local_queue_relpath, ".agents/tasks.jsonl")
+            self.assertEqual(cfg.queue.tracker_module, "scripts/linear_tracker.py")
+
+            # Valid local backend without tracker_module
+            cfg_path.write_text(
+                json.dumps({"schema_version": "1.0", "queue": {"tracker_backend": "local"}}),
+                encoding="utf-8",
+            )
+            self.assertEqual(load_config(root, require_config=True).queue.tracker_backend, "local")
+
+            # Fail-closed rejections
+            bad_docs = [
+                {"schema_version": "1.0", "rule0": {"extra_check_commands": "eslint ."}},
+                {"schema_version": "1.0", "rule0": {"extra_check_commands": [[]]}},
+                {"schema_version": "1.0", "rule0": {"extra_check_commands": [["eslint", " "]]}},
+                {"schema_version": "1.0", "rule0": {"extra_check_commands": [["eslint", 123]]}},
+                {"schema_version": "1.0", "spec": {"source_extensions": []}},
+                {"schema_version": "1.0", "spec": {"source_extensions": ["ts"]}},
+                {"schema_version": "1.0", "spec": {"source_extensions": ["."]}},
+                {"schema_version": "1.0", "spec": {"source_extensions": ["./ts"]}},
+                {"schema_version": "1.0", "spec": {"source_extensions": [".t s"]}},
+                {"schema_version": "1.0", "spec": {"source_extensions": [123]}},
+                {"schema_version": "1.0", "queue": {"tracker_backend": "jira"}},
+                {"schema_version": "1.0", "queue": {"tracker_backend": "custom"}},
+                {"schema_version": "1.0", "queue": {"tracker_backend": "custom", "tracker_module": "  "}},
+                {"schema_version": "1.0", "queue": {"local_queue_relpath": ""}},
+            ]
+            for bad in bad_docs:
+                cfg_path.write_text(json.dumps(bad), encoding="utf-8")
+                with self.assertRaises(ConfigError, msg=f"Expected ConfigError for {bad!r}"):
+                    load_config(root, require_config=True)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -48,7 +48,7 @@ spec/
   - `tier` (allowlist: `core`, `domain`, `service`, `adapter`, `interface`, `runtime`, `infra`, `data`, `eval`, `tooling`)
   - `purpose` (non-empty string)
   - `depends_on` (list of node IDs), `forbidden_deps` (list of node IDs), `capabilities` (list of `CAP-*` IDs)
-  - `module_globs` *(optional list of repo-relative path globs, e.g. `["backend/app/**"]`)* — bridges `system_graph.json` directly to real Python AST import checking via `rule0/spec.py --check-graph-imports` or `spec.enforce_graph_imports: true` in `.agents/rule0.json` so `forbidden_deps` are enforced automatically on code imports. Also powers module-coverage drift prevention via `--check-module-coverage` (and optional `--disallow-ambiguous-ownership`), controlled in `.agents/rule0.json` by `spec.enforce_module_coverage` (default `false`), `spec.enforce_unique_module_ownership` (default `false`), `spec.module_coverage_ignore_globs` (default `["**/__init__.py"]`), and `spec.require_spec_touch_on_new_module` (default `false`, enforced in `rule0/guard.py --check-diff` so newly added `strict_src_dirs` modules must update `system_graph.json` and at least one of `capabilities/`, `contracts/`, `decisions/`, or `schemas/`).
+  - `module_globs` *(optional list of repo-relative path globs, e.g. `["backend/app/**"]`)* — bridges `system_graph.json` directly to real Python AST import checking via `rule0/spec.py --check-graph-imports` or `spec.enforce_graph_imports: true` in `.agents/rule0.json` so `forbidden_deps` are enforced automatically on code imports. Also powers module-coverage drift prevention via `--check-module-coverage` (and optional `--disallow-ambiguous-ownership`), controlled in `.agents/rule0.json` by `spec.source_extensions` (default `[".py"]`; supports polyglot repos such as `[".ts", ".tsx"]`, `[".go"]`, `[".rs"]`), `spec.enforce_module_coverage` (default `false`), `spec.enforce_unique_module_ownership` (default `false`), `spec.module_coverage_ignore_globs` (default `["**/__init__.py"]`), and `spec.require_spec_touch_on_new_module` (default `false`, enforced in `rule0/guard.py --check-diff` so newly added `strict_src_dirs` modules must update `system_graph.json` and at least one of `capabilities/`, `contracts/`, `decisions/`, or `schemas/`).
 - Invariants: no dangling node IDs, no self-edges, no cycles in `depends_on`, no direct or transitive `depends_on` edge reaching any node in `forbidden_deps`, and symmetric `capabilities` links with `CAP-*.md` (`owner_node`).
 
 ### Layer 2 — `spec/schemas/*.schema.json`
@@ -68,7 +68,8 @@ spec/
   - `status` in `("accepted", "provisional", "pending_decision", "superseded", "rejected")`
   - `evidence_refs` (non-empty list of evidence references). Supports typed prefixes so ML/experimental and pure architecture/security ADRs coexist cleanly under `--verify-ledger` / `--ledger-path`:
     - `run:<run_id>` (or unprefixed `<run_id>`): verified against all configured/supplied JSONL ledgers (supports repeatable `--ledger-path` and glob patterns via `spec.ledger_paths` in `.agents/rule0.json`). An `accepted` decision cannot cite *only* `rejected_dead_end` ledger runs.
-    - `pr:<N>`, `issue:<N>`: positive integer or `owner/repo#N`.
+    - `pr:<N>`: positive integer or `owner/repo#N`.
+    - `issue:<ref>`: positive integer, `owner/repo#N`, or alphanumeric ticket key (e.g., `ENG-142`, `LOCAL-1`, `bd-a1b2`).
     - `commit:<sha>`: 7–40 hex characters.
     - `doc:<rel_path>`, `test:<rel_path>`, `audit:<rel_path>`: must resolve strictly inside `--repo-root` and exist on disk.
   - `reopen_triggers` (non-empty list of concrete, falsifiable conditions that invalidate the decision)
@@ -81,7 +82,7 @@ spec/
     - `default_in_code` (non-empty string): exact fail-closed default currently running, keeping clean-room rebuilds unambiguous while unresolved.
     - `blocking_for`: one of `"none"`, `"preprod"`, or `"release"`.
     - `options` (non-empty list of strings): candidate choices.
-    - Optional `tracking_issue`: positive integer, `owner/repo#N`, or `http(s)` URL linking to the corresponding `needs-decision` GitHub Issue.
+    - Optional `tracking_issue`: positive integer, `owner/repo#N`, alphanumeric ticket key (e.g., `ENG-142`, `bd-a1b2`), or `http(s)` URL linking to the corresponding `needs-decision` issue.
   - Each `open_questions` entry also requires `question` (non-empty string) and supports an optional unique `id` (defaults to `<DEC-ID>-OQ<N>`).
   - **Division of labor:** `spec/decisions/DEC-*.md` is the git-versioned source of truth for technical/architectural pending decisions, active fail-closed defaults, options, and resolution triggers. GitHub Issues (`needs-decision`) serve as the action queue / inbox / stakeholder discussion linking back to the `DEC-*` ID.
   - Compiled into the `## Pending Decisions & Open Questions` table in `spec/SPEC_INDEX.md` and `pending_decisions` array in `spec/spec_graph.json`. Query via `rule0/spec.py --pending-decisions` and enforce milestone gates with `--fail-on-blocking-decisions preprod|release` (exact `blocking_for` match; exits `1` on blockers).

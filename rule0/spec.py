@@ -89,6 +89,7 @@ TYPED_EVIDENCE_PREFIXES: Tuple[str, ...] = (
 )
 
 _ISSUE_OR_PR_REF_RE = re.compile(r"^(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#?([1-9][0-9]*)$")
+_TICKET_KEY_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*-[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*$")
 _COMMIT_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
 _RULE0_OK_RE = re.compile(r"#\s*rule0-ok\s*:")
 
@@ -951,11 +952,18 @@ def _validate_decision_evidence_refs(
             cited_ledger_runs.append(run_id)
             if ledger_outcomes is not None and run_id not in ledger_outcomes:
                 errors.append(f"[Decisions] {rel}: evidence_ref {ref!r} (run_id={run_id!r}) not found in ledger(s)")
-        elif ref.startswith(("pr:", "issue:")):
-            prefix, val = ref.split(":", 1)
-            if not _ISSUE_OR_PR_REF_RE.match(val.strip()):
+        elif ref.startswith("pr:"):
+            val = ref[len("pr:") :].strip()
+            if not _ISSUE_OR_PR_REF_RE.match(val):
                 errors.append(
-                    f"[Decisions] {rel}: invalid {prefix} evidence_ref {ref!r} (expected positive integer or owner/repo#N)"
+                    f"[Decisions] {rel}: invalid pr evidence_ref {ref!r} (expected positive integer or owner/repo#N)"
+                )
+        elif ref.startswith("issue:"):
+            val = ref[len("issue:") :].strip()
+            if not (_ISSUE_OR_PR_REF_RE.match(val) or _TICKET_KEY_RE.match(val)):
+                errors.append(
+                    f"[Decisions] {rel}: invalid issue evidence_ref {ref!r} "
+                    "(expected positive integer, owner/repo#N, or ticket key like ENG-142 / bd-a1b2)"
                 )
         elif ref.startswith("commit:"):
             sha = ref[len("commit:") :].strip()
@@ -1001,14 +1009,19 @@ def _validate_tracking_issue(val: Any, *, field: str, source: str) -> str:
     if isinstance(val, str):
         s = val.strip()
         if not s:
-            raise SpecGuardError(f"{source}: Field {field!r} must be a non-empty issue number or http(s) URL")
+            raise SpecGuardError(
+                f"{source}: Field {field!r} must be a non-empty issue number, ticket key, or http(s) URL"
+            )
         if _ISSUE_OR_PR_REF_RE.match(s):
             return s[1:] if _HASH_DIGITS_RE.match(s) else s
+        if _TICKET_KEY_RE.match(s):
+            return s
         parsed = urlparse(s)
         if parsed.scheme in ("http", "https") and parsed.netloc and not any(ch.isspace() for ch in s):
             return s
         raise SpecGuardError(
-            f"{source}: Field {field!r} must be a positive issue ID, owner/repo#N, or http(s) URL, got {val!r}"
+            f"{source}: Field {field!r} must be a positive issue ID, owner/repo#N, "
+            f"ticket key (e.g. ENG-142 / bd-a1b2), or http(s) URL, got {val!r}"
         )
     raise SpecGuardError(f"{source}: Field {field!r} must be a positive integer or string, got {type(val).__name__}")
 
@@ -1864,20 +1877,29 @@ def match_module_glob(rel_posix: str, pattern: str) -> bool:
     return fnmatch.fnmatch(norm, pat)
 
 
-def _walk_spec_py_files(base_dir: Path, skip_dirs: Set[str]) -> List[Path]:
+def _walk_spec_source_files(
+    base_dir: Path,
+    skip_dirs: Set[str],
+    extensions: Sequence[str] = (".py",),
+) -> List[Path]:
     found: List[Path] = []
     if not base_dir.is_dir():
         return found
+    ext_set = {ext.lower() for ext in extensions}
     for dirpath, dirnames, filenames in os.walk(base_dir, followlinks=False):
         dirnames[:] = sorted(
             d for d in dirnames if d not in skip_dirs and not (Path(dirpath) / d).is_symlink()
         )
         for fn in sorted(filenames):
-            if fn.endswith(".py"):
+            if Path(fn).suffix.lower() in ext_set:
                 cand = Path(dirpath) / fn
                 if not cand.is_symlink():
                     found.append(cand)
     return found
+
+
+def _walk_spec_py_files(base_dir: Path, skip_dirs: Set[str]) -> List[Path]:
+    return _walk_spec_source_files(base_dir, skip_dirs, (".py",))
 
 
 def _module_to_candidate_relpaths(mod_name: str) -> Tuple[str, ...]:
@@ -1954,7 +1976,7 @@ def audit_spec_graph_imports(
             seen.add(base)
             py_files.append(base)
         elif base.is_dir():
-            for fp in _walk_spec_py_files(base, skip_dirs):
+            for fp in _walk_spec_source_files(base, skip_dirs, (".py",)):
                 if fp not in seen:
                     seen.add(fp)
                     py_files.append(fp)
@@ -2030,8 +2052,9 @@ def audit_spec_module_coverage(
 ) -> List[str]:
     """Fail closed when source modules under `rule0.strict_src_dirs` lack `system_graph.json` ownership.
 
-    Every `.py` file under `config.rule0.strict_src_dirs` (excluding `spec.module_coverage_ignore_globs`)
-    must match at least one node's `module_globs` in `spec/architecture/system_graph.json`.
+    Every source file matching `spec.source_extensions` (default `[".py"]`) under
+    `config.rule0.strict_src_dirs` (excluding `spec.module_coverage_ignore_globs`) must match
+    at least one node's `module_globs` in `spec/architecture/system_graph.json`.
     When `check_ambiguous` (or `config.spec.enforce_unique_module_ownership`) is True, modules matching
     more than one node also fail closed with `[SpecAmbiguousModuleOwnership]`.
     """
@@ -2059,15 +2082,16 @@ def audit_spec_module_coverage(
     }
 
     skip_dirs = set(cfg.rule0.skip_dirs)
+    source_exts = {ext.lower() for ext in cfg.spec.source_extensions}
     seen: Set[Path] = set()
-    py_files: List[Tuple[str, Path]] = []
+    source_files: List[Tuple[str, Path]] = []
     for raw_dir in cfg.rule0.strict_src_dirs:
         base = (root / raw_dir).resolve()
         candidates: List[Path] = []
-        if base.is_file() and base.suffix == ".py":
+        if base.is_file() and base.suffix.lower() in source_exts:
             candidates.append(base)
         elif base.is_dir():
-            candidates.extend(_walk_spec_py_files(base, skip_dirs))
+            candidates.extend(_walk_spec_source_files(base, skip_dirs, cfg.spec.source_extensions))
         for fp in candidates:
             if fp in seen:
                 continue
@@ -2077,7 +2101,7 @@ def audit_spec_module_coverage(
                 errors.append(f"[SpecModuleCoverage] Source file escapes repo_root: {fp}")
                 continue
             seen.add(fp)
-            py_files.append((rel, fp))
+            source_files.append((rel, fp))
 
     if errors:
         return errors
@@ -2088,7 +2112,7 @@ def audit_spec_module_coverage(
     )
 
     violations: List[str] = []
-    for rel, _fp in sorted(py_files, key=lambda item: item[0]):
+    for rel, _fp in sorted(source_files, key=lambda item: item[0]):
         if any(match_module_glob(rel, pat) for pat in ignore_globs):
             continue
         matched_nodes = sorted(

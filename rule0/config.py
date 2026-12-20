@@ -84,6 +84,8 @@ VALID_RATCHET_CATEGORIES: Tuple[str, ...] = (
 )
 
 DEFAULT_MODULE_COVERAGE_IGNORE_GLOBS: Tuple[str, ...] = ("**/__init__.py",)
+DEFAULT_SPEC_SOURCE_EXTENSIONS: Tuple[str, ...] = (".py",)
+VALID_TRACKER_BACKENDS: Tuple[str, ...] = ("github", "local", "custom")
 
 
 class ConfigError(ValueError):
@@ -151,6 +153,7 @@ class Rule0Config:
     enforce_dependabot_gate: bool = True
     use_ast_cache: bool = True
     extra_checks_module: Optional[str] = None
+    extra_check_commands: Tuple[Tuple[str, ...], ...] = ()
     required_governance_files: Tuple[str, ...] = ()
     domain_probes_doc: str = "docs/agents/DOMAIN_PROBES.md"
     locked_clean_paths: Tuple[str, ...] = ()
@@ -169,6 +172,9 @@ class QueueConfig:
     bootstrap_commands: Dict[str, str] = field(default_factory=dict)
     integration_branch: str = "integrate/train"
     drift_cap_prs: int = 15
+    tracker_backend: str = "github"
+    local_queue_relpath: str = ".agents/local_queue.jsonl"
+    tracker_module: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -227,6 +233,7 @@ class SpecConfig:
     enforce_unique_module_ownership: bool = False
     module_coverage_ignore_globs: Tuple[str, ...] = DEFAULT_MODULE_COVERAGE_IGNORE_GLOBS
     require_spec_touch_on_new_module: bool = False
+    source_extensions: Tuple[str, ...] = DEFAULT_SPEC_SOURCE_EXTENSIONS
 
 
 @dataclass(frozen=True)
@@ -284,6 +291,7 @@ _KNOWN_RULE0_KEYS = frozenset(
         "enforce_dependabot_gate",
         "use_ast_cache",
         "extra_checks_module",
+        "extra_check_commands",
         "required_governance_files",
         "domain_probes_doc",
         "locked_clean_paths",
@@ -300,6 +308,9 @@ _KNOWN_QUEUE_KEYS = frozenset(
         "bootstrap_commands",
         "integration_branch",
         "drift_cap_prs",
+        "tracker_backend",
+        "local_queue_relpath",
+        "tracker_module",
     }
 )
 _KNOWN_TRAIN_KEYS = frozenset(
@@ -350,6 +361,7 @@ _KNOWN_SPEC_KEYS = frozenset(
         "enforce_unique_module_ownership",
         "module_coverage_ignore_globs",
         "require_spec_touch_on_new_module",
+        "source_extensions",
     }
 )
 
@@ -381,6 +393,57 @@ def _parse_min_python_version(raw: Any) -> Tuple[int, int]:
             "Config field 'rule0.min_python_version' must be a 2-element integer list [major, minor] with major >= 3"
         )
     return (int(raw[0]), int(raw[1]))
+
+
+def _parse_extra_check_commands(raw: Any) -> Tuple[Tuple[str, ...], ...]:
+    if not isinstance(raw, list):
+        raise ConfigError(
+            f"Config field 'rule0.extra_check_commands' must be a list of argv string lists, got {type(raw).__name__}"
+        )
+    commands: List[Tuple[str, ...]] = []
+    for idx, entry in enumerate(raw):
+        if not isinstance(entry, list) or not entry:
+            raise ConfigError(
+                f"Config field 'rule0.extra_check_commands[{idx}]' must be a non-empty list of non-empty strings"
+            )
+        argv: List[str] = []
+        for tok_idx, tok in enumerate(entry):
+            if not isinstance(tok, str) or not tok.strip():
+                raise ConfigError(
+                    f"Config field 'rule0.extra_check_commands[{idx}][{tok_idx}]' must be a non-empty string"
+                )
+            argv.append(tok.strip())
+        commands.append(tuple(argv))
+    return tuple(commands)
+
+
+def _parse_source_extensions(raw: Any) -> Tuple[str, ...]:
+    if not isinstance(raw, list) or not raw:
+        raise ConfigError(
+            "Config field 'spec.source_extensions' must be a non-empty list of file extensions starting with '.'"
+        )
+    out: List[str] = []
+    seen: set[str] = set()
+    for idx, item in enumerate(raw):
+        if not isinstance(item, str):
+            raise ConfigError(
+                f"Config field 'spec.source_extensions[{idx}]' must be a string, got {type(item).__name__}"
+            )
+        ext = item.strip().lower()
+        if (
+            len(ext) < 2
+            or not ext.startswith(".")
+            or any(ch.isspace() for ch in ext)
+            or "/" in ext
+            or "\\" in ext
+        ):
+            raise ConfigError(
+                f"Config field 'spec.source_extensions[{idx}]' must be a valid extension like '.py' or '.ts', got {item!r}"
+            )
+        if ext not in seen:
+            seen.add(ext)
+            out.append(ext)
+    return tuple(out)
 
 
 def _parse_ratchet_caps(raw: Any) -> Dict[str, int]:
@@ -481,6 +544,9 @@ def _parse_rule0_section(raw: Mapping[str, Any]) -> Rule0Config:
         if "use_ast_cache" in raw
         else defaults.use_ast_cache,
         extra_checks_module=extra_mod,
+        extra_check_commands=_parse_extra_check_commands(raw["extra_check_commands"])
+        if "extra_check_commands" in raw
+        else defaults.extra_check_commands,
         required_governance_files=_require_str_tuple(
             raw["required_governance_files"], "rule0.required_governance_files"
         )
@@ -522,6 +588,27 @@ def _parse_queue_section(raw: Mapping[str, Any]) -> QueueConfig:
             bootstrap_commands[_require_str(k, "queue.bootstrap_commands key")] = _require_str(
                 v, f"queue.bootstrap_commands[{k!r}]"
             )
+    tracker_backend = (
+        _require_str(raw["tracker_backend"], "queue.tracker_backend")
+        if "tracker_backend" in raw
+        else defaults.tracker_backend
+    )
+    if tracker_backend not in VALID_TRACKER_BACKENDS:
+        raise ConfigError(
+            f"Config field 'queue.tracker_backend' must be one of {VALID_TRACKER_BACKENDS}, got {tracker_backend!r}"
+        )
+    local_queue_relpath = (
+        _require_str(raw["local_queue_relpath"], "queue.local_queue_relpath")
+        if "local_queue_relpath" in raw
+        else defaults.local_queue_relpath
+    )
+    tracker_module = raw.get("tracker_module")
+    if tracker_module is not None:
+        tracker_module = _require_str(tracker_module, "queue.tracker_module")
+    if tracker_backend == "custom" and not tracker_module:
+        raise ConfigError(
+            "Config field 'queue.tracker_backend' == 'custom' requires non-empty 'queue.tracker_module'"
+        )
     return QueueConfig(
         area_labels=area_labels,
         seam_files=_require_str_tuple(raw["seam_files"], "queue.seam_files")
@@ -537,6 +624,9 @@ def _parse_queue_section(raw: Mapping[str, Any]) -> QueueConfig:
         drift_cap_prs=_require_int(raw["drift_cap_prs"], "queue.drift_cap_prs", minimum=1)
         if "drift_cap_prs" in raw
         else defaults.drift_cap_prs,
+        tracker_backend=tracker_backend,
+        local_queue_relpath=local_queue_relpath,
+        tracker_module=tracker_module,
     )
 
 
@@ -691,6 +781,9 @@ def _parse_spec_section(raw: Mapping[str, Any]) -> SpecConfig:
         )
         if "require_spec_touch_on_new_module" in raw
         else defaults.require_spec_touch_on_new_module,
+        source_extensions=_parse_source_extensions(raw["source_extensions"])
+        if "source_extensions" in raw
+        else defaults.source_extensions,
     )
 
 

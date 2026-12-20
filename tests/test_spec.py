@@ -1418,6 +1418,112 @@ class TestSpecGuard(unittest.TestCase):
             self.assertFalse(bad_heading["ok"])
             self.assertIn("missing required body heading '## Purpose & Behavior'", "\n".join(bad_heading["errors"]))
 
+    def test_module_coverage_multilang_source_extensions_profile_b(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write_valid_spec_fixture(root, with_ledger=False)
+            (root / ".agents").mkdir(exist_ok=True)
+            (root / "frontend" / "src" / "views").mkdir(parents=True)
+            (root / "frontend" / "src" / "components").mkdir(parents=True)
+            (root / "frontend" / "src" / "views" / "Home.tsx").write_text("export const Home = () => null;\n", encoding="utf-8")
+            (root / "frontend" / "src" / "components" / "Chart.ts").write_text("export const chart = 1;\n", encoding="utf-8")
+            # .py file should be ignored when source_extensions is strictly [".ts", ".tsx"]
+            (root / "frontend" / "src" / "helper.py").write_text("X = 1\n", encoding="utf-8")
+
+            graph_path = root / "spec" / "architecture" / "system_graph.json"
+            graph = json.loads(graph_path.read_text(encoding="utf-8"))
+            graph["nodes"][0]["module_globs"] = ["frontend/src/views/**"]
+            graph_path.write_text(json.dumps(graph, indent=2), encoding="utf-8")
+
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "rule0": {
+                            "scan_dirs": ["frontend/src"],
+                            "strict_src_dirs": ["frontend/src"],
+                        },
+                        "spec": {
+                            "spec_dir": "spec",
+                            "source_extensions": [".ts", ".tsx"],
+                            "enforce_module_coverage": True,
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            viols = audit_spec_module_coverage(root)
+            self.assertEqual(len(viols), 1)
+            self.assertIn("frontend/src/components/Chart.ts", viols[0])
+            self.assertNotIn("Home.tsx", viols[0])
+            self.assertNotIn("helper.py", viols[0])
+
+            # Registering components/** passes cleanly
+            graph["nodes"][0]["module_globs"] = ["frontend/src/views/**", "frontend/src/components/**"]
+            graph_path.write_text(json.dumps(graph, indent=2), encoding="utf-8")
+            self.assertEqual(audit_spec_module_coverage(root), [])
+
+    def test_ticket_keys_accepted_on_issue_refs_and_tracking_issue_only(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write_valid_spec_fixture(root, with_ledger=False)
+            dec1 = root / "spec" / "decisions" / "DEC-001.md"
+            orig = dec1.read_text(encoding="utf-8")
+
+            # Valid ticket keys on issue: and tracking_issue
+            dec1.write_text(
+                orig.replace(
+                    "evidence_refs: [run-watchdog-01]",
+                    "evidence_refs: [issue:ENG-142, issue:bd-a1b2.1, issue:LOCAL-1]",
+                ).replace(
+                    "source_prs: [21, 25]\n",
+                    "source_prs: [21, 25]\n"
+                    "open_questions:\n"
+                    "  - id: OQ-TICKET\n"
+                    '    question: "Use Linear key?"\n'
+                    '    default_in_code: "strict"\n'
+                    "    blocking_for: none\n"
+                    '    options: ["a", "b"]\n'
+                    "    tracking_issue: ENG-142\n"
+                    "  - id: OQ-BEADS\n"
+                    '    question: "Use Beads key?"\n'
+                    '    default_in_code: "strict"\n'
+                    "    blocking_for: none\n"
+                    '    options: ["a", "b"]\n'
+                    "    tracking_issue: bd-a1b2\n",
+                ),
+                encoding="utf-8",
+            )
+            ok_res = validate_spec(root)
+            self.assertTrue(ok_res["ok"], ok_res["errors"])
+
+            # Invalid: pr: must remain numeric, bare words still fail closed
+            for bad_ev in ("pr:ENG-142", "pr:notanumber", "issue:notanumber"):
+                dec1.write_text(
+                    orig.replace("evidence_refs: [run-watchdog-01]", f"evidence_refs: [{bad_ev}]"),
+                    encoding="utf-8",
+                )
+                bad_res = validate_spec(root)
+                self.assertFalse(bad_res["ok"], f"Expected failure for {bad_ev}")
+
+            dec1.write_text(
+                orig.replace("evidence_refs: [run-watchdog-01]", "evidence_refs: [issue:ENG-142]").replace(
+                    "source_prs: [21, 25]\n",
+                    "source_prs: [21, 25]\n"
+                    "open_questions:\n"
+                    "  - id: OQ-BAD\n"
+                    '    question: "Bad tracking?"\n'
+                    '    default_in_code: "strict"\n'
+                    "    blocking_for: none\n"
+                    '    options: ["a", "b"]\n'
+                    "    tracking_issue: notanumber\n",
+                ),
+                encoding="utf-8",
+            )
+            bad_ti = validate_spec(root)
+            self.assertFalse(bad_ti["ok"])
+            self.assertIn("tracking_issue", "\n".join(bad_ti["errors"]))
+
 
 if __name__ == "__main__":
     unittest.main()
