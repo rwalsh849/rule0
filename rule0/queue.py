@@ -32,6 +32,7 @@ if __package__ in (None, ""):
     if _THIS_ROOT not in sys.path:
         sys.path.insert(0, _THIS_ROOT)
 
+from rule0 import __version__
 from rule0.config import ProjectConfig, load_config
 from rule0.tracker import (
     IssueRecord,
@@ -155,7 +156,7 @@ def default_github_request(
     headers = {
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
-        "User-Agent": "rule0-queue/0.3",
+        "User-Agent": f"rule0-queue/{__version__}",
     }
     if clean_token:
         headers["Authorization"] = f"Bearer {clean_token}"

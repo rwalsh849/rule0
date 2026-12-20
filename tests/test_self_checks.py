@@ -202,6 +202,37 @@ class TestRule0SelfChecks(unittest.TestCase):
             viols_adopt = self.self_checks.audit_repo(root, None)
             self.assertTrue(any("[SelfCheckVersionPin]" in v and "skills/adopt-rule0/SKILL.md" in v for v in viols_adopt))
 
+    def test_repo_wide_scan_catches_new_file_stale_pin_and_respects_exemptions(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write_minimal_repo(root, version="0.11.0", readme_pin="v0.11.0", harness_pin="v0.11.0")
+
+            # 1. Brand-new file with stale pin fails closed
+            new_skill = root / "skills" / "new-skill" / "SKILL.md"
+            new_skill.parent.mkdir(parents=True, exist_ok=True)
+            new_skill.write_text("uses: rwalsh849/rule0/.github/workflows/rule0-ci.yml@v0.10.0\n", encoding="utf-8")
+            viols_stale = self.self_checks.audit_repo(root, None)
+            self.assertTrue(any("[SelfCheckVersionPin]" in v and "skills/new-skill/SKILL.md" in v for v in viols_stale))
+
+            # 2. Inline exemption clears the violation
+            new_skill.write_text(
+                "Historical note: v0.10.0 behavior. <!-- rule0-version-exempt -->\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(self.self_checks.audit_repo(root, None), [])
+
+            # 3. Matching pin in a new file passes cleanly
+            guide = root / "docs" / "guide.md"
+            guide.parent.mkdir(parents=True, exist_ok=True)
+            guide.write_text("Pin to @v0.11.0.\n", encoding="utf-8")
+            self.assertEqual(self.self_checks.audit_repo(root, None), [])
+
+            # 4. Historical mention in spec/decisions/ passes without an inline marker
+            dec = root / "spec" / "decisions" / "DEC-001.md"
+            dec.parent.mkdir(parents=True, exist_ok=True)
+            dec.write_text("Caught at v0.10.0.\n", encoding="utf-8")
+            self.assertEqual(self.self_checks.audit_repo(root, None), [])
+
 
 if __name__ == "__main__":
     unittest.main()

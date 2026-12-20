@@ -5,10 +5,14 @@ Loaded automatically by `rule0/guard.py` via `.agents/rule0.json`:
 
 Enforces non-negotiable release & documentation parity invariants:
   1. Canonical version in `adapters/antigravity/plugin.json` is valid `X.Y.Z` semver.
-  2. Every `vX.Y.Z` pin in `README.md` and `HARNESS_INTEGRATION.md` matches `plugin.json`.
-  3. Git `vX.Y.Z` tags on `HEAD` match `plugin.json`, and `plugin.json` is never lower than
+  2. `rule0/__init__.py` (`__version__`) and `pyproject.toml` (`[project].version`) match `plugin.json`.
+  3. `CHANGELOG.md` contains a `## <version>` heading with a `### Upgrade Notes` subsection.
+  4. Every `vX.Y.Z` pin in `PINNED_DOC_RELPATHS` matches `plugin.json` (and count > 0).
+  5. Repo-wide scan catches stale `vX.Y.Z` pins in newly added files unless skipped
+     (historical files/prefixes) or marked inline with `rule0-version-exempt`.
+  6. Git `vX.Y.Z` tags on `HEAD` match `plugin.json`, and `plugin.json` is never lower than
      the highest reachable `vX.Y.Z` tag.
-  4. Every public `rule0/*.py` module, `examples/*/` profile directory, and
+  7. Every public `rule0/*.py` module, `examples/*/` profile directory, and
      `examples/trackers/*.py` template is documented in `README.md` (and
      `HARNESS_INTEGRATION.md` for tracker templates).
 """
@@ -17,6 +21,7 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -37,6 +42,30 @@ PINNED_DOC_RELPATHS: Tuple[str, ...] = (
     "enforcement/github-actions/rule0-ci.yml",
     "skills/adopt-rule0/SKILL.md",
 )
+VERSION_EXEMPT_MARKER = "rule0-version-exempt"
+_SKIP_SCAN_DIRS = frozenset(
+    {
+        ".git",
+        "__pycache__",
+        ".pytest_cache",
+        ".venv",
+        "venv",
+        "node_modules",
+        "dist",
+        "build",
+        ".mypy_cache",
+        ".ruff_cache",
+        ".tox",
+        ".eggs",
+    }
+)
+_VERSION_SCAN_SUFFIXES = frozenset(
+    {".md", ".yml", ".yaml", ".json", ".toml", ".py", ".sh", ".txt", ".cfg", ".ini", ".rst"}
+)
+_REPO_WIDE_SKIP_RELPATHS = frozenset(
+    {CHANGELOG_RELPATH, "spec/SPEC_INDEX.md", "spec/spec_graph.json", *PINNED_DOC_RELPATHS}
+)
+_REPO_WIDE_SKIP_PREFIXES: Tuple[str, ...] = ("tests/", "spec/decisions/")
 
 
 def _parse_canonical_version(root: Path, violations: List[str]) -> Optional[Tuple[str, Tuple[int, int, int]]]:
@@ -189,6 +218,42 @@ def _check_doc_version_pins(
             )
 
 
+def _check_repo_wide_version_pins(
+    root: Path,
+    expected_tag: str,
+    violations: List[str],
+) -> None:
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_SCAN_DIRS)
+        for fname in sorted(filenames):
+            full_path = Path(dirpath) / fname
+            rel = full_path.relative_to(root).as_posix()
+            if rel in _REPO_WIDE_SKIP_RELPATHS:
+                continue
+            if any(rel.startswith(prefix) for prefix in _REPO_WIDE_SKIP_PREFIXES):
+                continue
+            if full_path.suffix.lower() not in _VERSION_SCAN_SUFFIXES:
+                continue
+            try:
+                text = full_path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                violations.append(f"[SelfCheckVersionPin] Failed reading {rel}: {exc}")
+                continue
+            hits: List[str] = []
+            for lineno, line in enumerate(text.splitlines(), start=1):
+                if VERSION_EXEMPT_MARKER in line:
+                    continue
+                for ver in _SEMVER_PIN_RE.findall(line):
+                    if f"v{ver}" != expected_tag:
+                        hits.append(f"L{lineno}:v{ver}")
+            if hits:
+                violations.append(
+                    f"[SelfCheckVersionPin] {rel} has stale/mismatched pin(s) {hits}; "
+                    f"expected {expected_tag} to match {CANONICAL_VERSION_RELPATH} "
+                    f"(or mark intentional historical lines with '{VERSION_EXEMPT_MARKER}')"
+                )
+
+
 def _run_git_tags(root: Path, args: List[str]) -> Tuple[Optional[List[str]], Optional[str]]:
     try:
         proc = subprocess.run(
@@ -309,6 +374,7 @@ def audit_repo(repo_root: Path, config: Any) -> List[str]:
         _check_pyproject_version(root, version_str, violations)
         _check_changelog_upgrade_notes(root, version_str, violations)
         _check_doc_version_pins(root, expected_tag, violations)
+        _check_repo_wide_version_pins(root, expected_tag, violations)
         _check_git_release_tags(root, expected_tag, ver_tuple, violations)
 
     _check_layout_parity(root, violations)

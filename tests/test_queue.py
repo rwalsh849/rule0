@@ -8,13 +8,16 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
+from rule0 import __version__
 from rule0.config import load_config
 from rule0.queue import (
     GitHubTrackerBackend,
     WorkQueueError,
     claim_issue,
     complete_issue,
+    default_github_request,
     detect_active_conflicts,
     extract_issue_target_files,
     infer_area_labels_from_paths,
@@ -729,6 +732,31 @@ class TestReferenceTrackerTemplates(unittest.TestCase):
         bad_json_tracker = cls(REPO_ROOT, runner=lambda cmd, cwd: "{not-json")
         with self.assertRaises(RuntimeError):
             bad_json_tracker.list_open_issues()
+
+    def test_default_github_request_uses_package_version_user_agent(self) -> None:
+        captured: dict[str, object] = {}
+
+        class _FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+            def read(self) -> bytes:
+                return b"{}"
+
+        def _fake_urlopen(req, timeout=0):
+            captured["req"] = req
+            captured["timeout"] = timeout
+            return _FakeResponse()
+
+        with mock.patch("urllib.request.urlopen", side_effect=_fake_urlopen):
+            result = default_github_request("GET", "https://api.github.com/repos/o/r", None, "tok")
+
+        self.assertEqual(result, {})
+        req = captured["req"]
+        self.assertEqual(req.get_header("User-agent"), f"rule0-queue/{__version__}")
 
 
 if __name__ == "__main__":

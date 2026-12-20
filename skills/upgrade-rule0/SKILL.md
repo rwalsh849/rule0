@@ -14,7 +14,7 @@ Run this 4-step workflow whenever bumping a consumer repository's `.rule0` submo
 Never jump across tags blindly. After checking out `<NEW_TAG>` in `.rule0/`:
 
 1. Read `.rule0/CHANGELOG.md` for **every** version between `<OLD_TAG>` and `<NEW_TAG>` (inclusive).
-2. List any breaking renames, moved adapter rules (e.g., `v0.11.1`'s lean 3-rule `adapters/antigravity/rules/AGENTS.md` + optional `examples/agents-md/level3-sdlc.md`), or changed defaults before touching consumer files.
+2. List any breaking renames, moved adapter rules (e.g., `v0.11.1`'s lean 3-rule `adapters/antigravity/rules/AGENTS.md` + optional `examples/agents-md/level3-sdlc.md`), or changed defaults before touching consumer files. <!-- rule0-version-exempt -->
 
 ---
 
