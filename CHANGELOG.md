@@ -2,6 +2,28 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
+## 0.13.0 — Cold-Audit Hardening, Self-Referential Domain Probes & Level-3 Modernization
+
+- **CI Workflow Security, Hook Safety & Self-Referential Probes (`.github/workflows/rule0-ci.yml`, `enforcement/`, `docs/agents/DOMAIN_PROBES.md`, `scripts/rule0_self_checks.py`):**
+  - Eliminated direct `${{ inputs.* }}` interpolation inside `run:` blocks via step `env:`, synced `permissions: contents: read` across hosted and template `rule0-ci.yml` workflows, and added fail-closed base-ref resolution supporting non-`main` branches.
+  - Hardened `enforcement/git-hooks/install_hooks.sh` to detect existing non-`*.sample` hooks in `.git/hooks/` (e.g., Python `pre-commit`) before overriding `core.hooksPath` without `--force`.
+  - Synced `spec/schemas/rule0_config.schema.json` with all `rule0/config.py` dataclass fields, moved `rule0/hook_python.py` to `config_core` in `spec/architecture/system_graph.json` (`CAP-001` / `CAP-007`), created `docs/agents/DOMAIN_PROBES.md`, and enforced all three via new Rung-2 checks in `scripts/rule0_self_checks.py`.
+- **Queue & Tracker Seam Fixes (`rule0/queue.py`, `examples/trackers/` — closes #23):**
+  - Enabled `hydrate_blocked_by=True` automatically in `resolve_tracker()` whenever a GitHub token is present (with `--no-hydrate-blocked-by` CLI opt-out), populated `newly_unblocked_on_train` in `mark_integrated()`, defaulted `flag-context` / `complete` `--base` to `queue.integration_branch`, resolved default upstream refs dynamically in `resolve_issues()`, and reconciled the `queue.py` docstring.
+  - Added bounded cursor pagination (labels & issues) to `examples/trackers/linear_tracker.py` and stale `blocked_by` relation removal to both `linear_tracker.py` and `beads_tracker.py`.
+- **Opt-In Worktree Sync & Dynamic Base Refs (`rule0/bootstrap.py`, `rule0/guard.py` — closes #24):**
+  - Made `SessionStart` worktree auto-sync (`git reset --hard` / `git rebase`) strictly opt-in via `worktree.auto_sync_fresh_worktree` (default `false`), checked all `worktree.sandbox_marker_paths`, recorded `<gitdir>/rule0_bootstrapped` to run at most once per linked worktree, and resolved default branches dynamically via config / `origin/HEAD` / `origin/main` / `origin/master`.
+- **Modernized `rule0/train.py` (`rule0/train.py`, `rule0/config.py` — closes #25):**
+  - Removed legacy `--skip-full-t0` CLI alias, upgraded `--mark-integrated` and `marked_issues` to alphanumeric string IDs, added `train.test_command`, accepted both argv arrays and legacy strings for `train.extra_validation_commands`, and resolved default upstream branches cleanly (accepting `master` merge commits).
+- **Ledger Atomicity, Telemetry, Timeouts & `pip`/`uvx` Docs (`rule0/ledger.py`, `rule0/queue.py`, `rule0/guard.py`, `rule0/worktree.py`, `README.md`, `HARNESS_INTEGRATION.md` — closes #26):**
+  - Switched `rule0/ledger.py` writes to atomic `NamedTemporaryFile` + `fsync` + `os.replace`, defaulted ledger resolution to `ledger.jsonl` (falling back to existing `experiment_ledger.jsonl`), replaced hardcoded `16384`-byte macOS page size in `probe_host_resources()` with dynamic lookup, added `rule0.extra_check_command_timeout_seconds` (default `60`), generalized `worktree.py` CLI help text per `DEC-002`, and documented `pip` / `uvx` installation alongside Git submodules.
+
+### Upgrade Notes
+- **Breaking (`rule0/train.py`):** Removed legacy `--skip-full-t0` CLI alias — replace with `--skip-full-tests`. `marked_issues` in `run_sweep()` JSON output now returns strings (supporting alphanumeric ticket IDs) instead of integers.
+- **Behavioral change (`rule0/bootstrap.py`):** `SessionStart` worktree auto-sync (`git reset --hard` / `git rebase`) is now **opt-in** via `worktree.auto_sync_fresh_worktree: true` (default `false`). Existing consumers relying on automatic worktree sync on `SessionStart` should add `"auto_sync_fresh_worktree": true` under `"worktree"` in `.agents/rule0.json`.
+- **Behavioral change (`rule0/queue.py`):** `resolve_tracker()` now enables GitHub GraphQL `blockedBy` hydration automatically whenever a GitHub token is present (pass `--no-hydrate-blocked-by` to opt out). `flag-context` and `complete` CLI `--base` now default to `queue.integration_branch`.
+- **Drop-in enhancements:** `rule0.extra_check_command_timeout_seconds` (default `60`), `train.test_command`, argv-list `train.extra_validation_commands`, `worktree.default_branch`, `pip`/`uvx` installation option, and fail-closed `.git/hooks/*` protection in `install_hooks.sh`.
+
 ## 0.12.1 — Dynamic Queue User-Agent & Repo-Wide Version Pin Self-Checks
 
 - **Dynamic HTTP `User-Agent` (`rule0/queue.py`):**
