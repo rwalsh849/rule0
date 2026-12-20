@@ -1,0 +1,55 @@
+name: Rule 0 Gate (Reusable)
+
+on:
+  workflow_call:
+    inputs:
+      rule0_path:
+        description: "Relative path to the pinned rule0 submodule inside the consumer repository"
+        required: false
+        default: ".rule0"
+        type: string
+      python_version:
+        description: "Python version (>= 3.12)"
+        required: false
+        default: "3.12"
+        type: string
+      base_ref:
+        description: "Optional git base ref for --check-diff"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  rule0-check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository with submodules
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ inputs.python_version }}
+
+      - name: Run cold Rule 0 structural and diff checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          RULE0_DIR="${{ inputs.rule0_path }}"
+          BASE_REF="${{ inputs.base_ref }}"
+          if [ ! -f "$RULE0_DIR/rule0/guard.py" ]; then
+            echo "ERROR: Missing $RULE0_DIR/rule0/guard.py (did submodule checkout fail?)" >&2
+            exit 1
+          fi
+          python3 "$RULE0_DIR/rule0/guard.py" --repo-root . --check --no-cache
+          if [ -n "$BASE_REF" ]; then
+            python3 "$RULE0_DIR/rule0/guard.py" --repo-root . --check-diff --base-ref "$BASE_REF"
+          elif git rev-parse --verify origin/main >/dev/null 2>&1; then
+            python3 "$RULE0_DIR/rule0/guard.py" --repo-root . --check-diff --base-ref origin/main
+          fi

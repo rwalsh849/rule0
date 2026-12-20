@@ -57,6 +57,7 @@ See [`HARNESS_INTEGRATION.md`](HARNESS_INTEGRATION.md) for harness-specific wiri
 | When You Want To… | Skill / Command |
 | :--- | :--- |
 | Onboard a new or brownfield repo | [`skills/adopt-rule0/SKILL.md`](skills/adopt-rule0/SKILL.md) + `rule0/guard.py --baseline-report` |
+| Upgrade `.rule0` & discover newly applicable features | [`skills/upgrade-rule0/SKILL.md`](skills/upgrade-rule0/SKILL.md) + `rule0/guard.py --advise` |
 | Cold-audit your diff before committing/merging | [`skills/rule0-diff-audit/SKILL.md`](skills/rule0-diff-audit/SKILL.md) + `rule0/guard.py --check --check-diff` |
 | Run a proactive codebase / live-system audit | [`skills/looking-for-trouble/SKILL.md`](skills/looking-for-trouble/SKILL.md) |
 | Distill proven prototypes & ledger runs into `spec/` (SDID) | [`skills/spec-distill-and-audit/SKILL.md`](skills/spec-distill-and-audit/SKILL.md) + `rule0/spec.py --check --verify-ledger` |
@@ -82,10 +83,10 @@ Traditional Spec-Driven Development (SDD) assumes you can write a perfect specif
 
 - `rule0/` — Pure-stdlib Python `>= 3.12` package (`config.py`, `hook_python.py`, `guard.py`, `spec.py`, `ledger.py`, `tracker.py`, `queue.py`, `train.py`, `worktree.py`, `bootstrap.py`).
 - `standards/` — Harness-agnostic engineering policies (`RULE0.md`, `SDID.md`, `GITHUB_WORKFLOW.md`, `LOOKING_FOR_TROUBLE.md`, `WORK_QUEUE_AND_TRAIN.md`, `EXPERIMENT_LEDGER.md`, `ML_HILL_CLIMBING.md`, `EVAL_AND_OUTPUT_AUDIT.md`, `RELEASE_AND_DEPLOY.md`, `LONG_JOB_MONITORING.md`).
-- `skills/` — Open Agent Skills (`SKILL.md` with YAML frontmatter, written in capability terms for any harness, including `adopt-rule0`, `looking-for-trouble`, `rule0-diff-audit`, `session-shutdown-check`, `close-the-worktree`, `pr-integration-train`, `work-queue`, `spec-distill-and-audit`, and `presentation-prep`).
+- `skills/` — Open Agent Skills (`SKILL.md` with YAML frontmatter, written in capability terms for any harness, including `adopt-rule0`, `upgrade-rule0`, `looking-for-trouble`, `rule0-diff-audit`, `session-shutdown-check`, `close-the-worktree`, `pr-integration-train`, `work-queue`, `spec-distill-and-audit`, and `presentation-prep`).
 - `enforcement/` — Portable Git hooks (`pre-commit`, `pre-push`) and reusable GitHub Actions CI (`rule0-ci.yml`).
 - `adapters/antigravity/` — Optional Antigravity plugin bundle, lifecycle hooks (`PreInvocation`/`PreToolUse`/`Stop`), and `/swarm` Mode A orchestration.
-- `examples/` — Starter `.agents/rule0.json` manifests for Level 1 (`examples/minimal/`), single-package (`examples/single-package/`), and monorepo (`examples/monorepo/`) profiles, pure-stdlib custom tracker templates (`examples/trackers/linear_tracker.py`, `examples/trackers/beads_tracker.py`), and opt-in Level-3 `AGENTS.md` rules (`examples/agents-md/level3-sdlc.md`).
+- `examples/` — Starter `.agents/rule0.json` manifests for Level 1 (`examples/minimal/`), single-package (`examples/single-package/`), and monorepo (`examples/monorepo/`) profiles, pure-stdlib custom tracker templates (`examples/trackers/linear_tracker.py`, `examples/trackers/beads_tracker.py`), and Thin-Router `AGENTS.md` templates (`examples/agents-md/minimal-root-AGENTS.md`, `examples/agents-md/level3-sdlc.md`).
 - `tests/` — Dual-profile unit test suite covering Profile A (`src/`+`scripts/`) and Profile B (`backend/`+`frontend/`+worktrees).
 
 ## Quick Verification
@@ -99,6 +100,10 @@ python3 rule0/spec.py --repo-root . --context-for <path_or_node>
 ```
 
 See [`HARNESS_INTEGRATION.md`](HARNESS_INTEGRATION.md) for mounting `rule0` in Antigravity, Devin, Codex, Claude Code, Cursor, or CI.
+
+## Contributing & Upstreaming
+
+PRs and issues from both humans and coding agents are welcome! If a failure mode, guard, skill, or tracker adapter discovered in a consumer repository is domain-neutral and pure Python stdlib, see [`CONTRIBUTING.md`](CONTRIBUTING.md) for the upstreaming bar and release upgrade-note rules.
 
 ## License
 

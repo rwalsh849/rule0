@@ -27,8 +27,11 @@ def _write_minimal_repo(
     root: Path,
     *,
     version: str = "0.11.0",
+    pyproject_version: str | None = None,
     readme_pin: str = "v0.11.0",
     harness_pin: str = "v0.11.0",
+    include_changelog_entry: bool = True,
+    include_upgrade_notes: bool = True,
 ) -> None:
     (root / "adapters" / "antigravity").mkdir(parents=True, exist_ok=True)
     (root / "rule0").mkdir(parents=True, exist_ok=True)
@@ -37,6 +40,19 @@ def _write_minimal_repo(
         json.dumps({"name": "rule0", "version": version}),
         encoding="utf-8",
     )
+    eff_py_ver = version if pyproject_version is None else pyproject_version
+    (root / "pyproject.toml").write_text(
+        f'[project]\nname = "rule0"\nversion = "{eff_py_ver}"\n',
+        encoding="utf-8",
+    )
+    changelog_body = "# Changelog\n\n"
+    if include_changelog_entry:
+        changelog_body += f"## {version} — Release\n\n- Something changed.\n"
+        if include_upgrade_notes:
+            changelog_body += "\n### Upgrade Notes\n- Drop-in compatible.\n"
+    else:
+        changelog_body += "## 0.0.1 — Old\n\n### Upgrade Notes\n- Old.\n"
+    (root / "CHANGELOG.md").write_text(changelog_body, encoding="utf-8")
     (root / "rule0" / "__init__.py").write_text("", encoding="utf-8")
     (root / "rule0" / "guard.py").write_text("OK = True\n", encoding="utf-8")
     (root / "examples" / "trackers" / "linear_tracker.py").write_text("OK = True\n", encoding="utf-8")
@@ -119,6 +135,24 @@ class TestRule0SelfChecks(unittest.TestCase):
             self.assertTrue(
                 any("examples/trackers/jira_tracker.py" in v and "HARNESS_INTEGRATION.md" in v for v in viols)
             )
+
+    def test_pyproject_mismatch_and_changelog_upgrade_notes_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write_minimal_repo(root, version="0.11.1", pyproject_version="0.10.0", readme_pin="v0.11.1", harness_pin="v0.11.1")
+            viols_py = self.self_checks.audit_repo(root, None)
+            self.assertTrue(any("[SelfCheckVersion]" in v and "pyproject.toml" in v for v in viols_py))
+
+            _write_minimal_repo(root, version="0.11.1", readme_pin="v0.11.1", harness_pin="v0.11.1", include_changelog_entry=False)
+            viols_cl_miss = self.self_checks.audit_repo(root, None)
+            self.assertTrue(any("[SelfCheckChangelog]" in v and "## 0.11.1" in v for v in viols_cl_miss))
+
+            _write_minimal_repo(root, version="0.11.1", readme_pin="v0.11.1", harness_pin="v0.11.1", include_upgrade_notes=False)
+            viols_up_miss = self.self_checks.audit_repo(root, None)
+            self.assertTrue(any("[SelfCheckChangelog]" in v and "### Upgrade Notes" in v for v in viols_up_miss))
+
+            _write_minimal_repo(root, version="0.11.1", readme_pin="v0.11.1", harness_pin="v0.11.1")
+            self.assertEqual(self.self_checks.audit_repo(root, None), [])
 
 
 if __name__ == "__main__":

@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from contextlib import redirect_stdout
+import io
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -14,11 +17,13 @@ import zipfile
 from rule0.guard import (
     audit_diff_rule0_invariants,
     audit_repo_rule0_invariants,
+    build_adoption_advice,
     build_brownfield_baseline_report,
     check_bundle_airgap,
     check_pr_integration_command_guard,
     classify_release_cmd,
     handle_hook_payload,
+    main as guard_main,
     resolve_plugin_cache_path,
 )
 
@@ -768,6 +773,131 @@ class TestRule0GuardDualProfile(unittest.TestCase):
             )
             (root / "spec" / "capabilities" / "CAP-UI.md").write_text("# UI\n", encoding="utf-8")
             self.assertEqual(audit_diff_rule0_invariants(root, base_ref="HEAD"), [])
+
+    def test_advise_surfaces_repo_specific_recommendations_non_intrusively(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            clean_root = Path(td) / "clean"
+            clean_root.mkdir()
+            (clean_root / ".agents").mkdir()
+            (clean_root / "src").mkdir()
+            (clean_root / "src" / "app.py").write_text("X = 1\n", encoding="utf-8")
+            (clean_root / "AGENTS.md").write_text("# Guide\n- Keep crisp.\n", encoding="utf-8")
+            (clean_root / ".agents" / "rule0.json").write_text(
+                json.dumps({"schema_version": "1.0", "rule0": {"scan_dirs": ["src"], "strict_src_dirs": ["src"]}}),
+                encoding="utf-8",
+            )
+            self.assertEqual(build_adoption_advice(clean_root)["recommendations"], [])
+
+            rich_root = Path(td) / "rich"
+            (rich_root / ".agents").mkdir(parents=True)
+            (rich_root / "src").mkdir()
+            (rich_root / "frontend" / "src").mkdir(parents=True)
+            (rich_root / "spec" / "architecture").mkdir(parents=True)
+            (rich_root / "experiments").mkdir()
+            (rich_root / "Dockerfile").write_text("FROM python:3.12-slim\n", encoding="utf-8")
+            (rich_root / "src" / "app.py").write_text("X = 1\n", encoding="utf-8")
+            (rich_root / "frontend" / "src" / "App.tsx").write_text("export const App = () => null;\n", encoding="utf-8")
+            (rich_root / "spec" / "architecture" / "system_graph.json").write_text(
+                json.dumps({"nodes": [{"id": "core", "module_globs": ["src/**"]}]}),
+                encoding="utf-8",
+            )
+            (rich_root / "experiments" / "ledger.jsonl").write_text('{"run_id":"r1"}\n', encoding="utf-8")
+            (rich_root / "AGENTS.md").write_text(
+                "# Bloated\n" + ("```bash\necho hi\n```\n" * 3) + ("x" * 100),
+                encoding="utf-8",
+            )
+            (rich_root / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "rule0": {
+                            "scan_dirs": ["src", "frontend/src"],
+                            "strict_src_dirs": ["src"],
+                            "ratchet_caps": {"broad_except": 3},
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = guard_main(["--repo-root", str(rich_root), "--advise", "--json"])
+            self.assertEqual(rc, 0)
+            payload = json.loads(buf.getvalue())
+            ids = {r["id"] for r in payload["recommendations"]}
+            self.assertEqual(
+                ids,
+                {
+                    "dockerignore_airgap",
+                    "ratchet_tighten",
+                    "agents_md_bloat",
+                    "polyglot_extensibility",
+                    "sdid_module_coverage",
+                    "sdid_ledger_verify",
+                },
+            )
+
+    def test_install_hooks_refuses_clobber_and_uses_relative_path(self) -> None:
+        installer_src = Path(__file__).resolve().parent.parent / "enforcement" / "git-hooks"
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _init_git_repo(root)
+            hooks_dst = root / ".rule0" / "enforcement" / "git-hooks"
+            shutil.copytree(installer_src, hooks_dst)
+
+            # First install sets repo-relative path
+            r1 = subprocess.run(
+                ["sh", str(hooks_dst / "install_hooks.sh")],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(r1.returncode, 0, r1.stderr)
+            configured = subprocess.run(
+                ["git", "-C", str(root), "config", "--local", "--get", "core.hooksPath"],
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout.strip()
+            self.assertEqual(configured, ".rule0/enforcement/git-hooks")
+            self.assertFalse(configured.startswith("/"))
+
+            # Simulate existing hook manager -> must fail closed without --force
+            subprocess.run(["git", "-C", str(root), "config", "--local", "core.hooksPath", ".husky"], check=True)
+            r2 = subprocess.run(
+                ["sh", str(hooks_dst / "install_hooks.sh")],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(r2.returncode, 0)
+            self.assertIn(".husky", r2.stderr)
+            still_husky = subprocess.run(
+                ["git", "-C", str(root), "config", "--local", "--get", "core.hooksPath"],
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout.strip()
+            self.assertEqual(still_husky, ".husky")
+
+            # Explicit --force overrides cleanly
+            r3 = subprocess.run(
+                ["sh", str(hooks_dst / "install_hooks.sh"), "--force"],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(r3.returncode, 0, r3.stderr)
+            after_force = subprocess.run(
+                ["git", "-C", str(root), "config", "--local", "--get", "core.hooksPath"],
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout.strip()
+            self.assertEqual(after_force, ".rule0/enforcement/git-hooks")
 
 
 if __name__ == "__main__":

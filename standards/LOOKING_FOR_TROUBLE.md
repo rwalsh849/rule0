@@ -53,7 +53,7 @@ Most real defects are first discovered *outside* `looking-for-trouble` (producti
 | **1. Regression Test** *(always)* | Unit / integration test | Locks down the exact bug instance. |
 | **2. Deterministic Guard** *(preferred)* | `scripts/rule0_repo_checks.py` or `.rule0/rule0/guard.py` | Bug class is statically detectable (AST, imports, config schema, deploy bundle, file paths) → fails closed at commit/CI time forever. |
 | **3. Domain Probe** | `docs/agents/DOMAIN_PROBES.md` | Bug class is semantic, runtime, or operational (silent empty results, frame/CRS drift, stale cache/index, OOM/cost spike) → checked by future cold audits across all sibling surfaces. |
-| **4. Upstream `rule0`** | `rwalsh849/rule0` | Failure class is stack-agnostic and benefits every consumer repository. |
+| **4. Upstream `rule0`** | `rwalsh849/rule0` | Failure class is stack-agnostic and benefits every consumer repository. *(Never edit files inside `.rule0/` from a consumer repo; flag it once in `Follow-ups / Unlogged Discoveries:` as an optional upstream PR/issue candidate referencing `.rule0/CONTRIBUTING.md`.)* |
 
 ### Automatic Feedback Triggers
 1. **`rule0-diff-audit` (PR fix time):** When auditing a PR that fixes a `P0`/`P1` or recurring bug, verify whether the failure class should be promoted to `rule0_repo_checks.py` or `DOMAIN_PROBES.md`.

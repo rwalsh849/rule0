@@ -779,6 +779,163 @@ def build_brownfield_baseline_report(
     }
 
 
+_POLYGLOT_SOURCE_EXTS: Tuple[str, ...] = (".ts", ".tsx", ".go", ".rs", ".java", ".kt")
+_AGENTS_MD_ADVISE_BYTES = 8000
+_AGENTS_MD_ADVISE_FENCES = 3
+
+
+def _find_polyglot_extensions(root: Path, cfg: ProjectConfig) -> List[str]:
+    skip_dirs = set(cfg.rule0.skip_dirs)
+    found: Set[str] = set()
+    wanted = set(_POLYGLOT_SOURCE_EXTS)
+    search_dirs: List[str] = []
+    for raw in (*cfg.rule0.scan_dirs, *cfg.rule0.strict_src_dirs):
+        if raw not in search_dirs:
+            search_dirs.append(raw)
+    for raw_dir in search_dirs:
+        base = (root / raw_dir).resolve()
+        if not base.exists():
+            continue
+        if base.is_file():
+            ext = base.suffix.lower()
+            if ext in wanted:
+                found.add(ext)
+            continue
+        for dirpath, dirs, files in os.walk(base, followlinks=False):
+            cur_dir = Path(dirpath)
+            dirs[:] = sorted(d for d in dirs if d not in skip_dirs and not _is_link_or_junction(cur_dir / d))
+            for fname in sorted(files):
+                ext = Path(fname).suffix.lower()
+                if ext in wanted:
+                    found.add(ext)
+                    if found == wanted:
+                        return sorted(found)
+    return sorted(found)
+
+
+def build_adoption_advice(
+    repo_root: Path,
+    *,
+    config: Optional[ProjectConfig] = None,
+) -> Dict[str, Any]:
+    """Read-only, non-intrusive advisor surfacing newly applicable `rule0` capabilities."""
+    root = Path(repo_root).resolve()
+    cfg = config if config is not None else load_config(root)
+    r0 = cfg.rule0
+    skip_dirs = set(r0.skip_dirs)
+    recommendations: List[Dict[str, Any]] = []
+
+    # 1. Container air-gap check
+    if (root / "Dockerfile").is_file() and not r0.check_dockerignore_airgap:
+        recommendations.append(
+            {
+                "id": "dockerignore_airgap",
+                "level": 1,
+                "reason": "Dockerfile detected while rule0.check_dockerignore_airgap is false.",
+                "suggestion": "Set `rule0.check_dockerignore_airgap: true` and exclude `.rule0`, `.agents`, and `docs/agents` in `.dockerignore`.",
+            }
+        )
+
+    # 2. Brownfield ratchet tightening opportunities
+    if r0.ratchet_caps:
+        baseline = build_brownfield_baseline_report(root, config=cfg)
+        tighten = baseline.get("tighten_opportunities") or {}
+        if tighten:
+            recommendations.append(
+                {
+                    "id": "ratchet_tighten",
+                    "level": 1,
+                    "reason": f"Existing ratchet_caps can be tightened: {tighten}",
+                    "suggestion": "Lower `rule0.ratchet_caps` to actual counts (and delete keys that reached 0).",
+                    "tighten_opportunities": tighten,
+                }
+            )
+
+    # 3. Thin-Router AGENTS.md bloat check (soft warning below 24KB hard cap)
+    bloated_agents: List[Dict[str, Any]] = []
+    for am in iter_agents_md_files(root, skip_dirs):
+        raw_text = am.read_text(encoding="utf-8", errors="replace")
+        size_bytes = len(raw_text.encode("utf-8"))
+        fence_count = sum(1 for ln in raw_text.splitlines() if ln.strip().startswith("```")) // 2
+        if size_bytes > _AGENTS_MD_ADVISE_BYTES or fence_count >= _AGENTS_MD_ADVISE_FENCES:
+            bloated_agents.append(
+                {
+                    "file": am.relative_to(root).as_posix(),
+                    "bytes": size_bytes,
+                    "fenced_blocks": fence_count,
+                }
+            )
+    if bloated_agents:
+        recommendations.append(
+            {
+                "id": "agents_md_bloat",
+                "level": 1,
+                "reason": f"Large or playbook-heavy AGENTS.md file(s) detected: {bloated_agents}",
+                "suggestion": "Adopt the Thin-Router pattern (`examples/agents-md/minimal-root-AGENTS.md`): keep 1-line stop-rules and `<trigger> -> <pointer>` rows, moving inline playbooks into `docs/agents/` or `.rule0/`.",
+                "files": bloated_agents,
+            }
+        )
+
+    # 4. Polyglot extensibility
+    polyglot_exts = _find_polyglot_extensions(root, cfg)
+    if polyglot_exts and cfg.spec.source_extensions == (".py",) and not r0.extra_check_commands:
+        recommendations.append(
+            {
+                "id": "polyglot_extensibility",
+                "level": 1,
+                "reason": f"Non-Python source file(s) detected ({polyglot_exts}) with default Python-only settings.",
+                "suggestion": "Wire native linters via `rule0.extra_check_commands` (e.g. `[\"npx\", \"tsc\", \"--noEmit\"]`, `[\"golangci-lint\", \"run\"]`, `[\"cargo\", \"clippy\"]`) and optionally set `spec.source_extensions`.",
+                "extensions": polyglot_exts,
+            }
+        )
+
+    # 5. SDID module coverage drift gate
+    spec_dir = (root / cfg.spec.spec_dir).resolve()
+    graph_path = spec_dir / "architecture" / "system_graph.json"
+    if graph_path.is_file() and not cfg.spec.enforce_module_coverage:
+        try:
+            graph_doc = json.loads(graph_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            graph_doc = {}
+            recommendations.append(
+                {
+                    "id": "sdid_system_graph_corrupt",
+                    "level": 2,
+                    "reason": f"Failed parsing {graph_path.relative_to(root).as_posix()}: {exc}",
+                    "suggestion": "Run `rule0/spec.py --check` to diagnose and fix the corrupt system_graph.json.",
+                }
+            )
+        nodes = graph_doc.get("nodes") if isinstance(graph_doc, dict) else ()
+        has_globs = any(isinstance(n, dict) and bool(n.get("module_globs")) for n in (nodes or ()))
+        if has_globs:
+            recommendations.append(
+                {
+                    "id": "sdid_module_coverage",
+                    "level": 2,
+                    "reason": "system_graph.json declares `module_globs` while `spec.enforce_module_coverage` is false.",
+                    "suggestion": "Enable `spec.enforce_module_coverage: true` (and optionally `spec.require_spec_touch_on_new_module: true`) to prevent unmapped module drift.",
+                }
+            )
+
+    # 6. SDID ledger verification wiring
+    ledger_path = (root / cfg.ledger.default_ledger_relpath).resolve()
+    if spec_dir.is_dir() and ledger_path.is_file() and not cfg.spec.ledger_paths:
+        recommendations.append(
+            {
+                "id": "sdid_ledger_verify",
+                "level": 2,
+                "reason": f"Both `{cfg.spec.spec_dir}/` and `{cfg.ledger.default_ledger_relpath}` exist, but `spec.ledger_paths` is empty.",
+                "suggestion": "Configure `spec.ledger_paths` so `rule0/spec.py --verify-ledger` validates ADR evidence references automatically.",
+            }
+        )
+
+    return {
+        "repo_root": str(root),
+        "recommendation_count": len(recommendations),
+        "recommendations": recommendations,
+    }
+
+
 def audit_repo_rule0_invariants(
     repo_root: Path,
     *,
@@ -1989,7 +2146,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--list-data-swallowers", nargs="+", default=None, metavar="PATH")
     parser.add_argument("--check-bundle", type=str, default=None, metavar="PATH", help="Fail-closed air-gap check on a deploy archive or directory")
     parser.add_argument("--baseline-report", action="store_true", help="Emit read-only brownfield onboarding baseline & suggested one-way ratchet config")
-    parser.add_argument("--json", action="store_true", help="Emit JSON output for --list-* / --baseline-report commands")
+    parser.add_argument("--advise", action="store_true", help="Emit read-only, non-intrusive suggestions for newly applicable rule0 capabilities")
+    parser.add_argument("--json", action="store_true", help="Emit JSON output for --list-* / --baseline-report / --advise commands")
     parser.add_argument("--fail-on-swallowers", action="store_true", help="Exit non-zero if --list-* finds items")
     parser.add_argument("--repo-root", type=str, default=None, help="Target repository root")
     parser.add_argument("--config", type=str, default=None, help="Explicit path to rule0.json")
@@ -2005,6 +2163,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             args.list_data_swallowers is not None,
             args.check_bundle is not None,
             args.baseline_report,
+            args.advise,
         ]
     )
 
@@ -2111,6 +2270,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 print("Suggested locked_clean_paths:", json.dumps(report["suggested_locked_clean_paths"]))
             if report["tighten_opportunities"]:
                 print("Ratchet tighten opportunities:", json.dumps(report["tighten_opportunities"]))
+
+    if args.advise:
+        advice = build_adoption_advice(root, config=cfg)
+        if args.json:
+            print(json.dumps(advice, indent=2))
+        elif not advice["recommendations"]:
+            print(f"OK: 0 adoption recommendations in {root}")
+        else:
+            print(f"Adoption recommendations ({advice['recommendation_count']}) for {root}:")
+            for rec in advice["recommendations"]:
+                print(f"  - [Level {rec['level']} / {rec['id']}] {rec['reason']} -> {rec['suggestion']}")
 
     return exit_code
 

@@ -2,6 +2,34 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
+## 0.11.1 — Incremental Adoption Ladder, Lean Antigravity Core, Self-Checks & CI
+
+- **Incremental Adoption Ladder (`README.md`, `skills/adopt-rule0/SKILL.md`, `examples/minimal/rule0.json`):**
+  - Added Level 1 (Code Guard & Hooks) → Level 2 (Living Specs / SDID) → Level 3 (Multi-Worker Queue & Train) onboarding ladder, Step 0 scope selection in `adopt-rule0`, and a 9-line Level-1 `examples/minimal/rule0.json` starter manifest (#19).
+- **Lean 3-Rule Antigravity Core (`adapters/antigravity/rules/AGENTS.md`, `examples/agents-md/level3-sdlc.md`):**
+  - Trimmed the default Antigravity plugin rules from 7 bundled rules to the 3 universal core rules (Rule 0, Human Authorization Gate, Audit Footer) and moved the Level-3 SDLC rules into an opt-in snippet (#19).
+- **Self-CI & Dogfooded Self-Enforcement (`.github/workflows/ci.yml`, `scripts/rule0_self_checks.py`, `.agents/rule0.json`):**
+  - Added GitHub Actions CI running `unittest`, `guard.py --check --no-cache`, and `guard.py --check-diff`, plus `scripts/rule0_self_checks.py` enforcing canonical version parity, tag-vs-files safety, and README layout parity (#19).
+- **Lazy Ledger Import (`rule0/spec.py`):**
+  - Deferred `from rule0.ledger import load_ledger_entries` into `_load_ledger_outcomes()` so `rule0/spec.py` avoids eager coupling to `rule0/ledger.py` (#19).
+
+### Upgrade Notes
+- **Breaking for Antigravity plugin users relying on bundled Rules 2, 4, 5, or 7:** `adapters/antigravity/rules/AGENTS.md` now ships only the 3 universal rules. Existing repos that still want clickable issue/PR links, `ssc`/`ctw`, long-job monitoring, or Micro-`ssc` follow-up harvesting should append `.rule0/examples/agents-md/level3-sdlc.md` to their root `AGENTS.md` when bumping to `v0.11.1`.
+- **Config & CLI:** Fully backwards compatible (`enforce_pr_integration_guard` and `enforce_dependabot_gate` remain `true` by default; `examples/minimal/rule0.json` opts out of Dependabot gating for Level-1 repos).
+
+## 0.11.0 — Multi-Language Extensibility, Pluggable Issue Trackers, GitHub GraphQL `blockedBy` & UTF-8 Spec JSON
+
+- **Multi-Language Extensibility (`rule0/config.py`, `rule0/spec.py`, `rule0/guard.py`):**
+  - Added `spec.source_extensions` (default `[".py"]`), `rule0.extra_check_commands` (argv string lists executed with `shell=False`), and alphanumeric ticket keys (`ENG-142`, `LOCAL-1`, `bd-a1b2.1`) on `issue:` evidence refs and `tracking_issue` (#15).
+- **Pluggable Issue Tracker Layer (`rule0/tracker.py`, `rule0/queue.py`, `examples/trackers/`):**
+  - Added `IssueRecord`, `IssueTrackerBackend` protocol, built-in offline `LocalJsonlTrackerBackend`, `GitHubTrackerBackend` with GraphQL `addBlockedBy`/`removeBlockedBy`/`blockedBy` hydration (#16), repo-confined `queue.tracker_module` plugin loader, and reference templates for Linear and Beads `bd` (#17).
+- **Readable UTF-8 Spec JSON (`rule0/spec.py`):**
+  - Switched `render_compiled_index()` (`spec/spec_graph.json`) and CLI `--json` stdout to `ensure_ascii=False` while keeping `rule0/ledger.py` canonical hashes byte-stable (#18).
+
+### Upgrade Notes
+- **Drop-in backwards compatible:** `queue.tracker_backend` defaults to `"github"`, `spec.source_extensions` defaults to `[".py"]`, and `GitHubTrackerBackend(..., hydrate_blocked_by=False)` avoids extra GraphQL calls on existing REST callers.
+- **Optional for non-ASCII SDID specs:** Re-run `python3 .rule0/rule0/spec.py --repo-root . --compile-index` once if you want readable unescaped UTF-8 in `spec/spec_graph.json`.
+
 ## 0.10.0 — Domain-Neutral SDID Enum & Heading Names (Breaking)
 
 - **Breaking SDID Renames (`rule0/spec.py`, `standards/SDID.md`, `skills/spec-distill-and-audit/SKILL.md`, `README.md`):**

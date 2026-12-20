@@ -25,7 +25,17 @@ And enable universal mechanical enforcement at the Git + CI boundary:
 ```bash
 sh .rule0/enforcement/git-hooks/install_hooks.sh
 ```
-Plus reference `.rule0/enforcement/github-actions/rule0-ci.yml` from `.github/workflows/ci.yml`.
+*(Sets a repo-relative `core.hooksPath` and fails closed if another hook manager such as `pre-commit`, `husky`, or `lefthook` already owns `core.hooksPath` — invoke `python3 .rule0/rule0/guard.py --repo-root . --check --check-diff` inside that manager instead, or pass `--force` to replace it.)*
+
+For GitHub Actions CI, either call the hosted reusable workflow directly:
+```yaml
+jobs:
+  rule0:
+    uses: rwalsh849/rule0/.github/workflows/rule0-ci.yml@v0.11.1
+    with:
+      rule0_path: .rule0
+```
+or copy `.rule0/enforcement/github-actions/rule0-ci.yml` into your own `.github/workflows/` (GitHub Actions only allows `workflow_call` targets directly inside `.github/workflows/`).
 
 ### Dev-Governance Air-Gap Checklist (Production Builds & Bundles)
 `.rule0/`, `.agents/`, and `docs/agents/` are strictly **dev/CI-time** governance files:

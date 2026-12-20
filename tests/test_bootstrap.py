@@ -40,6 +40,7 @@ class TestSessionBootstrap(unittest.TestCase):
 
             out = bootstrap_worktree_session({"workspacePaths": [str(root)]}, fetch=False)
             msg = out["injectSteps"][0]["systemMessage"]["systemMessage"]
+            self.assertEqual(out["summary"], msg)
             self.assertIn("repo=demo-repo", msg)
             self.assertIn("APP_ENV=dev PORT=8012", msg)
             self.assertIn("sandbox=existing_env", msg)

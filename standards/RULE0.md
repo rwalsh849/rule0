@@ -47,11 +47,11 @@ Classify every finding during pre-completion diff review without asking `"should
 - **L1 (Deterministic CLI & Unit Tests):** `rule0/guard.py --check --check-diff` + repo-specific plugin (`rule0.extra_checks_module`).
 - **L2 (Mechanical Pre-Commit / CI / Lifecycle Hooks):** Portable Git `pre-commit`/`pre-push` hooks + GitHub Actions CI + optional harness lifecycle hooks (e.g., Antigravity `PreToolUse` / `Stop`).
 - **L3 (Cold-Context Diff Audit):** Zero-backstory diff review using [`skills/rule0-diff-audit/SKILL.md`](../skills/rule0-diff-audit/SKILL.md).
-- **L4 (Instruction Token Budget):** Every `AGENTS.md` file stays strictly `< 24,000` bytes so harnesses never truncate operational rules.
+- **L4 (Instruction Token Budget & Thin-Router Pattern):** Every `AGENTS.md` file stays strictly `< 24,000` bytes so harnesses never truncate operational rules. Keep root `AGENTS.md` as 1-line always-on stop-rules plus 1-line `<trigger> → <pointer>` rows — move multi-step playbooks into `docs/agents/` or `.rule0/` (`rule0/guard.py --advise` flags bloated files > `8,000` bytes or with 3+ fenced blocks).
 
 ---
 
-## 6. Brownfield Onboarding & One-Way Ratchets (Existing Repositories)
+## 5. Brownfield Onboarding & One-Way Ratchets (Existing Repositories)
 
 When attaching `rule0` to an existing codebase that already contains legacy Rule 0 violations, **never** plaster `# rule0-ok: legacy` across old code and **never** weaken `--check-diff` for new code. Instead, follow [`skills/adopt-rule0/SKILL.md`](../skills/adopt-rule0/SKILL.md):
 

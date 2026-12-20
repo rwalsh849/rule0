@@ -171,7 +171,7 @@ def bootstrap_worktree_session(
         if os.environ.get(wcfg.remote_sandbox_env_marker, "").strip():
             msg += f"\n{wcfg.remote_sandbox_escalation_note}"
 
-    return {"injectSteps": [{"systemMessage": {"systemMessage": msg}}]}
+    return {"injectSteps": [{"systemMessage": {"systemMessage": msg}}], "summary": msg}
 
 
 def main() -> int:

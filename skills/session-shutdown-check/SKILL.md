@@ -18,7 +18,7 @@ Execute whenever the user types **`ssc`** or **`session shutdown check`** (case-
 
 ### 1. Conversation & Ephemeral Context (Lost Once Session Closes)
 - **Unlogged ideas, bugs, or Rule 0 follow-ups:** Flag any prose-only `Follow-ups / Unlogged Discoveries:` bullet lacking a clickable GitHub issue URL or explicit waiver, and draft ready-to-file issue specs (`title`, `area:*`, T-shirt size `XS`–`XL`, target files, queue lane).
-- **Defense-loop gaps (`LOOKING_FOR_TROUBLE.md` §5):** Flag any `P0`/`P1` or recurring bug class discovered this session that should be promoted to `scripts/rule0_repo_checks.py`, `docs/agents/DOMAIN_PROBES.md`, or upstream `rule0`.
+- **Defense-loop gaps (`LOOKING_FOR_TROUBLE.md` §5):** Flag any `P0`/`P1` or recurring bug class discovered this session that should be promoted to `scripts/rule0_repo_checks.py`, `docs/agents/DOMAIN_PROBES.md`, or as an optional upstream `rule0` PR/issue candidate (never edit `.rule0/` from a consumer repo; point to `.rule0/CONTRIBUTING.md`).
 - **Unconfirmed next steps & promises:** Verify every agreed next step or check was actually executed with evidence.
 - **Unresolved decisions / pending authorizations:** Flag open `needs-decision` trade-offs, `"do the workaround"` gates, or pending merge/release/deploy approvals.
 - **Unlogged experiment runs:** Flag any benchmark, ablation, win, or `rejected_dead_end` discussed in chat not yet recorded in the repo's JSONL experiment ledger.
@@ -37,6 +37,7 @@ git log --oneline origin/main..HEAD
 
 ### 3. Verification & Runtime State
 - Confirm `rule0/guard.py --check --check-diff`, cold diff audit, relevant unit/integration tests, and any triggered CI run passed against the latest `HEAD` (flag stale checks after subsequent edits).
+- If `rule0.ratchet_caps` is configured, optionally run `python3 <rule0>/rule0/guard.py --repo-root . --advise` to catch ratchet-tightening opportunities or newly applicable capabilities (read-only, zero noise when clean).
 - When `spec` is configured (`.agents/rule0.json` defines `spec` or `spec/` exists), run:
   ```bash
   python3 <rule0>/rule0/spec.py --repo-root . --check --check-index-fresh --check-graph-imports --check-module-coverage --pending-decisions
