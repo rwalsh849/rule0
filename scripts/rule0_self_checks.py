@@ -18,8 +18,11 @@ Enforces non-negotiable release & documentation parity invariants:
   8. `spec/schemas/rule0_config.schema.json` matches every public dataclass field in
      `rule0.config`, and `.agents/rule0.json` + all `examples/*/rule0.json` conform to it.
   9. `.github/workflows/rule0-ci.yml` and `enforcement/github-actions/rule0-ci.yml` match
-     from `name:` onward, and no workflow `run:` block interpolates `${{ inputs.* }}`.
+     from `name:` onward, and no workflow `run:` block interpolates `${{ inputs.* }}`
+     or `${{ github.* }}`.
   10. `docs/agents/DOMAIN_PROBES.md` exists and is non-empty.
+  11. Every public `rule0/*.py` module defining top-level `def main(` has a corresponding
+      `rule0.<mod>:main` console script in `pyproject.toml` `[project.scripts]`.
 """
 
 from __future__ import annotations
@@ -94,7 +97,7 @@ _SECTION_DATACLASSES: Tuple[Tuple[str, type], ...] = (
     ("ledger", LedgerConfig),
     ("spec", SpecConfig),
 )
-_INPUT_EXPR_RE = re.compile(r"\$\{\{\s*inputs\.")
+_UNSAFE_RUN_EXPR_RE = re.compile(r"\$\{\{\s*(?:inputs|github)\.")
 
 
 def _parse_canonical_version(root: Path, violations: List[str]) -> Optional[Tuple[str, Tuple[int, int, int]]]:
@@ -558,10 +561,10 @@ def _check_run_block_input_interpolation(root: Path, violations: List[str]) -> N
             if in_run_block:
                 if stripped and not stripped.startswith("#") and indent <= run_indent:
                     in_run_block = False
-                elif _INPUT_EXPR_RE.search(line):
+                elif _UNSAFE_RUN_EXPR_RE.search(line):
                     violations.append(
-                        f"[SelfCheckCIWorkflow] {rel}:{lineno} interpolates '${{{{ inputs.* }}}}' directly inside "
-                        "a 'run:' block (pass via step 'env:' instead)"
+                        f"[SelfCheckCIWorkflow] {rel}:{lineno} interpolates '${{{{ inputs.*/github.* }}}}' directly "
+                        "inside a 'run:' block (pass via step 'env:' instead)"
                     )
                     continue
             run_match = re.match(r"^(?:-\s+)?run:\s*(.*)$", stripped)
@@ -570,10 +573,10 @@ def _check_run_block_input_interpolation(root: Path, violations: List[str]) -> N
                 if rhs in ("|", ">", "|-", ">-", "|+", ">+"):
                     in_run_block = True
                     run_indent = indent
-                elif _INPUT_EXPR_RE.search(rhs):
+                elif _UNSAFE_RUN_EXPR_RE.search(rhs):
                     violations.append(
-                        f"[SelfCheckCIWorkflow] {rel}:{lineno} interpolates '${{{{ inputs.* }}}}' directly inside "
-                        "a 'run:' command (pass via step 'env:' instead)"
+                        f"[SelfCheckCIWorkflow] {rel}:{lineno} interpolates '${{{{ inputs.*/github.* }}}}' directly "
+                        "inside a 'run:' command (pass via step 'env:' instead)"
                     )
 
 
@@ -619,6 +622,42 @@ def _check_domain_probes_present(root: Path, violations: List[str]) -> None:
         violations.append(f"[SelfCheckDomainProbes] {DOMAIN_PROBES_RELPATH} must not be empty")
 
 
+def _check_pyproject_cli_scripts(root: Path, violations: List[str]) -> None:
+    pyproject_path = root / PYPROJECT_RELPATH
+    rule0_dir = root / "rule0"
+    if not pyproject_path.is_file() or not rule0_dir.is_dir():
+        return
+    try:
+        data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        violations.append(f"[SelfCheckCLIScripts] Failed parsing {PYPROJECT_RELPATH}: {exc}")
+        return
+    project = data.get("project")
+    scripts = project.get("scripts") if isinstance(project, dict) else None
+    declared_targets = (
+        {str(v).strip() for v in scripts.values() if isinstance(v, str)}
+        if isinstance(scripts, dict)
+        else set()
+    )
+    for py_file in sorted(rule0_dir.glob("*.py")):
+        if py_file.name == "__init__.py" or py_file.name.startswith("_"):
+            continue
+        try:
+            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=py_file.name)
+        except (OSError, UnicodeDecodeError, SyntaxError) as exc:
+            violations.append(f"[SelfCheckCLIScripts] Failed parsing rule0/{py_file.name}: {exc}")
+            continue
+        has_main = any(isinstance(node, ast.FunctionDef) and node.name == "main" for node in tree.body)
+        if not has_main:
+            continue
+        expected_target = f"rule0.{py_file.stem}:main"
+        if expected_target not in declared_targets:
+            violations.append(
+                f"[SelfCheckCLIScripts] CLI module `rule0/{py_file.name}` defines `main()` but "
+                f"'{expected_target}' is missing from {PYPROJECT_RELPATH} [project.scripts]"
+            )
+
+
 def audit_repo(repo_root: Path, config: Any) -> List[str]:
     """Run all `rule0` self-enforcement invariants."""
     _ = config
@@ -640,4 +679,5 @@ def audit_repo(repo_root: Path, config: Any) -> List[str]:
     _check_config_schema_parity(root, violations)
     _check_ci_workflow_hygiene_and_parity(root, violations)
     _check_domain_probes_present(root, violations)
+    _check_pyproject_cli_scripts(root, violations)
     return violations

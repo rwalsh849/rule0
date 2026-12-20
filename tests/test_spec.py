@@ -803,7 +803,7 @@ class TestSpecGuard(unittest.TestCase):
             self.assertTrue(any("[SpecAmbiguousModuleOwnership]" in v for v in amb_cfg_v))
 
             # --disallow-ambiguous-ownership without --check-module-coverage fails via argparse
-            with self.assertRaises(SystemExit) as ctx:
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as ctx:
                 spec_guard_main(["--repo-root", str(root), "--disallow-ambiguous-ownership"])
             self.assertNotEqual(ctx.exception.code, 0)
 
@@ -1299,7 +1299,7 @@ class TestSpecGuard(unittest.TestCase):
                 self.assertIn(expected_msg, err_txt)
 
             # 5. --include-bodies without --context-for fails via argparse
-            with self.assertRaises(SystemExit) as ctx_err:
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as ctx_err:
                 spec_guard_main(["--repo-root", str(root), "--include-bodies"])
             self.assertNotEqual(ctx_err.exception.code, 0)
 
@@ -1553,6 +1553,73 @@ class TestSpecGuard(unittest.TestCase):
             self.assertIn(sample_text, compiled_graph)
             self.assertNotIn("\\u65e5", compiled_graph)
             self.assertTrue(check_index_fresh(root)["ok"])
+
+    def test_spec_graph_imports_detects_src_layout_and_backend_absolute_imports(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write_valid_spec_fixture(root, with_ledger=False)
+            (root / ".agents").mkdir(exist_ok=True)
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "rule0": {
+                            "scan_dirs": ["src", "backend"],
+                            "strict_src_dirs": ["src", "backend"],
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            graph_path = root / "spec" / "architecture" / "system_graph.json"
+            graph = json.loads(graph_path.read_text(encoding="utf-8"))
+            graph["nodes"] = [
+                {
+                    "id": "online_core",
+                    "name": "Online Core",
+                    "tier": "core",
+                    "purpose": "Online serving.",
+                    "depends_on": [],
+                    "forbidden_deps": ["offline_jobs"],
+                    "capabilities": ["CAP-001"],
+                    "module_globs": ["src/mypkg/online/**", "backend/app/online/**"],
+                },
+                {
+                    "id": "offline_jobs",
+                    "name": "Offline Jobs",
+                    "tier": "domain",
+                    "purpose": "Offline batch jobs.",
+                    "depends_on": ["online_core"],
+                    "forbidden_deps": [],
+                    "capabilities": ["CAP-002"],
+                    "module_globs": ["src/mypkg/offline/**", "backend/app/offline/**"],
+                },
+            ]
+            graph_path.write_text(json.dumps(graph, indent=2), encoding="utf-8")
+
+            (root / "src" / "mypkg" / "online").mkdir(parents=True)
+            (root / "src" / "mypkg" / "offline").mkdir(parents=True)
+            (root / "src" / "mypkg" / "offline" / "trainer.py").write_text("X = 1\n", encoding="utf-8")
+            (root / "src" / "mypkg" / "online" / "service.py").write_text(
+                "from mypkg.offline import trainer\n", encoding="utf-8"
+            )
+
+            (root / "backend" / "app" / "online").mkdir(parents=True)
+            (root / "backend" / "app" / "offline").mkdir(parents=True)
+            (root / "backend" / "app" / "offline" / "batch.py").write_text("Y = 1\n", encoding="utf-8")
+            (root / "backend" / "app" / "online" / "api.py").write_text(
+                "import app.offline.batch\n", encoding="utf-8"
+            )
+
+            viols = audit_spec_graph_imports(root)
+            self.assertTrue(
+                any("[SpecForbiddenImport]" in v and "src/mypkg/online/service.py" in v for v in viols),
+                viols,
+            )
+            self.assertTrue(
+                any("[SpecForbiddenImport]" in v and "backend/app/online/api.py" in v for v in viols),
+                viols,
+            )
 
 
 if __name__ == "__main__":

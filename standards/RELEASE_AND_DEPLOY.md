@@ -54,3 +54,13 @@ Whenever production is degraded or an explicit human override activates **iterat
 1. **Register One-Off Migrations as Code (Never Prose Comments):** Never leave a mandatory production backfill or migration as a prose PR note. Register it declaratively in code so pre-prod rehearsal, release validation, and post-deploy verification track it automatically.
 2. **Commit-Bound Pre-Prod Receipts & OS Parity:** Run pre-prod rehearsal from a clean isolated worktree on target OS/architecture parity and emit a verification receipt bound to the exact release commit SHA (failing closed if `HEAD` diverges). Any emergency bypass requires an explicit, loudly logged reason.
 3. **Throttled Post-Deploy Backfills:** Run heavy post-deploy backfills or index rebuilds with conservative throttling while monitoring live latency and resource headroom.
+
+---
+
+## 7. Pre-Release Zero-Context Cold Audit (Public Libraries & Developer Toolkits)
+
+For shared libraries, CLIs, and developer toolkits consumed by external repositories, maintainers accumulate blind spots across incremental PRs. Before cutting any **minor or major release tag** (or any public release with behavioral/surface changes):
+
+1. **Dispatch a Fresh Cold-Context Audit Before Tagging:** Run a zero-backstory read-only subagent using [`skills/looking-for-trouble/SKILL.md`](../skills/looking-for-trouble/SKILL.md) and the repository's `docs/agents/DOMAIN_PROBES.md` against the release candidate branch — **before** tagging, not after.
+2. **Triage Every `P0`/`P1` Finding:** Fix release-blocking bugs or self-contradictions before cutting the tag, and file tracked issues for deferred items so nothing silently slips through.
+3. **Climb the 4-Rung Defense Ladder:** Promote every newly discovered static failure class (schema drift, workflow script injection, missing CLI entrypoints, version parity) into deterministic checks (`scripts/rule0_repo_checks.py` / `scripts/rule0_self_checks.py`) and every semantic class into `docs/agents/DOMAIN_PROBES.md` so the cold audit never has to rediscover the same class twice.

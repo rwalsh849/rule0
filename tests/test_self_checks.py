@@ -309,7 +309,21 @@ class TestRule0SelfChecks(unittest.TestCase):
                 encoding="utf-8",
             )
             viols_inj = self.self_checks.audit_repo(root, None)
-            self.assertTrue(any("[SelfCheckCIWorkflow]" in v and "inputs.*" in v for v in viols_inj))
+            self.assertTrue(any("[SelfCheckCIWorkflow]" in v and "inputs.*/github.*" in v for v in viols_inj))
+
+            # Direct ${{ github.base_ref }} interpolation inside ci.yml run: fails closed
+            hosted.write_text(orig_body, encoding="utf-8")
+            (root / "enforcement" / "github-actions" / "rule0-ci.yml").write_text(
+                f"# uses: rwalsh849/rule0/.github/workflows/rule0-ci.yml@v0.11.0\n{orig_body}",
+                encoding="utf-8",
+            )
+            (root / ".github" / "workflows" / "ci.yml").write_text(
+                "name: CI\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n"
+                '      - run: echo "origin/${{ github.base_ref }}"\n',
+                encoding="utf-8",
+            )
+            viols_gh = self.self_checks.audit_repo(root, None)
+            self.assertTrue(any("[SelfCheckCIWorkflow]" in v and "ci.yml" in v for v in viols_gh))
 
     def test_missing_domain_probes_fails_closed(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -318,6 +332,20 @@ class TestRule0SelfChecks(unittest.TestCase):
             (root / "docs" / "agents" / "DOMAIN_PROBES.md").unlink()
             viols = self.self_checks.audit_repo(root, None)
             self.assertTrue(any("[SelfCheckDomainProbes]" in v and "DOMAIN_PROBES.md" in v for v in viols))
+
+    def test_unregistered_cli_script_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write_minimal_repo(root)
+            (root / "rule0" / "guard.py").write_text("def main():\n    return 0\n", encoding="utf-8")
+            viols = self.self_checks.audit_repo(root, None)
+            self.assertTrue(any("[SelfCheckCLIScripts]" in v and "rule0.guard:main" in v for v in viols))
+
+            (root / "pyproject.toml").write_text(
+                '[project]\nname = "rule0"\nversion = "0.11.0"\n\n[project.scripts]\nrule0-guard = "rule0.guard:main"\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(self.self_checks.audit_repo(root, None), [])
 
 
 if __name__ == "__main__":

@@ -26,8 +26,14 @@
 - **Read-only check & sibling surfaces:** Review `rule0/queue.py`, `rule0/train.py`, `rule0/worktree.py`, `rule0/hook_python.py`, and `rule0/ledger.py` for hardcoded page sizes, integer-only ticket parsing, POSIX-only shell assumptions, hardcoded `pytest`, or non-atomic `write_text` overwrites on mutable state files.
 - **Fail criterion:** Any documented cross-platform or multi-language path breaks on Intel Macs, Linux, Windows, alphanumeric issue IDs, or non-`pytest` repositories, or overwrites state files non-atomically.
 
-## Probe 5 — Pre-Release Zero-Context Cold-Agent Audit
+## Probe 5 — Pre-Release Zero-Context Cold-Agent Audit (Mandatory Release Gate)
 - **Failure class:** Subtle documentation drift, half-generalized seams, or self-contradictions that maintainers overlook due to familiarity.
-- **Origin:** Repeated cold-context subagent audits catching release-blocking mismatches missed during incremental PR work.
-- **Read-only check & sibling surfaces:** Before tagging any minor or major release, invoke a zero-backstory read-only research subagent across the full repository using `skills/looking-for-trouble/SKILL.md` and this file.
-- **Fail criterion:** Any unaddressed `P0`/`P1` bug, self-contradiction between `spec/`, docs, and code, or security anti-pattern (e.g., CI script injection) remains untriaged before release tagging.
+- **Origin:** Repeated cold-context subagent audits catching release-blocking mismatches missed during incremental PR work; now formalized in `standards/RELEASE_AND_DEPLOY.md` Section 7 and `AGENTS.md` Maintainer Invariant #5.
+- **Read-only check & sibling surfaces:** Before tagging any minor or major release (or public release with surface changes), dispatch a zero-backstory read-only research subagent across the full repository using `skills/looking-for-trouble/SKILL.md` and this file.
+- **Fail criterion:** Any unaddressed `P0`/`P1` bug, self-contradiction between `spec/`, docs, and code, or security anti-pattern remains untriaged before release tagging.
+
+## Probe 6 — Submodule Mount, `src/`-Layout, Merge-Base & Pagination Semantics
+- **Failure class:** Code that passes inside `rule0`'s own standalone repo but breaks when consumed as `<consumer>/.rule0/`, in PEP 517 `src/`-layout / `backend/`-rooted repos, on PR branches behind `main`, or on APIs with `> 100` items.
+- **Origin:** Issue #28 (`hook_python.py` resolving `.rule0/` instead of `<consumer>/`, `audit_spec_graph_imports()` missing `src/`-layout imports, `--check-diff --base-ref` running two-dot diff instead of `merge-base`, `ensure_labels()` stopping at page 1).
+- **Read-only check & sibling surfaces:** Sweep `rule0/hook_python.py`, `rule0/spec.py`, `rule0/guard.py`, `rule0/queue.py`, `rule0/bootstrap.py`, and `examples/trackers/*.py` for `Path(__file__).parent.parent`, repo-relative-only import resolution, raw `git diff <base_ref>`, and unpaginated REST/GraphQL calls.
+- **Fail criterion:** Any path lookup breaks under `.rule0/` mounting, any `forbidden_deps` check misses `src/`/`backend/` absolute imports, any diff guard flags untouched commits from `main`, or any list endpoint truncates silently at page 1.

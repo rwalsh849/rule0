@@ -961,6 +961,27 @@ class TestReferenceTrackerTemplates(unittest.TestCase):
         self.assertEqual(res["status"], "ok")
         self.assertEqual(res["free_ram_gb"], 2.0)
 
+    def test_github_ensure_labels_paginates_beyond_100(self) -> None:
+        calls: list[tuple[str, str]] = []
+
+        def fake_req(method: str, url: str, payload, token: str):
+            calls.append((method, url))
+            if method == "GET" and "&page=1" in url:
+                return [{"name": f"lbl-{i}"} for i in range(100)]
+            if method == "GET" and "&page=2" in url:
+                return [{"name": "greenlit:cloud"}]
+            if method == "POST":
+                return {"name": payload["name"]}
+            raise AssertionError(f"Unexpected call: {method} {url}")
+
+        backend = GitHubTrackerBackend("o/r", "tok", requester=fake_req)
+        res = backend.ensure_labels(
+            {"greenlit:cloud": {"color": "0e8a16"}, "blocked": {"color": "b60205"}}
+        )
+        self.assertEqual(res["existing_count"], 101)
+        self.assertEqual(res["created"], ["blocked"])
+        self.assertTrue(any("page=2" in url for _, url in calls))
+
 
 if __name__ == "__main__":
     unittest.main()

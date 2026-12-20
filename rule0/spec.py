@@ -1903,12 +1903,25 @@ def _walk_spec_py_files(base_dir: Path, skip_dirs: Set[str]) -> List[Path]:
     return _walk_spec_source_files(base_dir, skip_dirs, (".py",))
 
 
-def _module_to_candidate_relpaths(mod_name: str) -> Tuple[str, ...]:
+def _module_to_candidate_relpaths(
+    mod_name: str,
+    source_roots: Sequence[str] = (),
+) -> Tuple[str, ...]:
     parts = [p for p in mod_name.split(".") if p]
     if not parts:
         return ()
     joined = "/".join(parts)
-    return (f"{joined}.py", f"{joined}/__init__.py")
+    candidates: List[str] = [f"{joined}.py", f"{joined}/__init__.py"]
+    seen: Set[str] = set(candidates)
+    for raw_root in source_roots:
+        prefix = str(raw_root or "").replace("\\", "/").strip("/")
+        if not prefix or prefix == ".":
+            continue
+        for cand in (f"{prefix}/{joined}.py", f"{prefix}/{joined}/__init__.py"):
+            if cand not in seen:
+                seen.add(cand)
+                candidates.append(cand)
+    return tuple(candidates)
 
 
 def _resolve_relative_import_module(file_rel_posix: str, level: int, module: Optional[str]) -> str:
@@ -1982,6 +1995,12 @@ def audit_spec_graph_imports(
                     seen.add(fp)
                     py_files.append(fp)
 
+    source_roots: List[str] = []
+    for raw_src_root in (*cfg.rule0.strict_src_dirs, *cfg.rule0.scan_dirs):
+        norm_root = str(raw_src_root or "").replace("\\", "/").strip("/")
+        if norm_root and norm_root != "." and norm_root not in source_roots:
+            source_roots.append(norm_root)
+
     violations: List[str] = []
     for fp in sorted(py_files):
         rel = fp.relative_to(root).as_posix()
@@ -2027,7 +2046,7 @@ def audit_spec_graph_imports(
                 if _RULE0_OK_RE.search(line_txt):
                     continue
                 dst_nodes: Set[str] = set()
-                for cand_rel in _module_to_candidate_relpaths(mod):
+                for cand_rel in _module_to_candidate_relpaths(mod, source_roots=source_roots):
                     dst_nodes.update(_matching_nodes(cand_rel))
                 if not dst_nodes:
                     continue
@@ -2111,6 +2130,12 @@ def audit_spec_module_coverage(
     eff_check_ambiguous = (
         cfg.spec.enforce_unique_module_ownership if check_ambiguous is None else bool(check_ambiguous)
     )
+
+    source_roots: List[str] = []
+    for raw_src_root in (*cfg.rule0.strict_src_dirs, *cfg.rule0.scan_dirs):
+        norm_root = str(raw_src_root or "").replace("\\", "/").strip("/")
+        if norm_root and norm_root != "." and norm_root not in source_roots:
+            source_roots.append(norm_root)
 
     violations: List[str] = []
     for rel, _fp in sorted(source_files, key=lambda item: item[0]):

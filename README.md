@@ -54,13 +54,15 @@ sh .rule0/enforcement/git-hooks/install_hooks.sh
 
 #### Alternative — Install via `pip` / `uvx` (No Submodule)
 
-If your team prefers avoiding Git submodules, install the console scripts (`rule0-guard`, `rule0-spec`, `rule0-ledger`, `rule0-queue`, `rule0-train`, `rule0-worktree`) directly from the pinned tag:
+If your team prefers avoiding Git submodules, install the console scripts (`rule0-guard`, `rule0-spec`, `rule0-ledger`, `rule0-queue`, `rule0-train`, `rule0-worktree`, `rule0-bootstrap`) directly from the pinned tag:
 
 ```bash
 pip install "git+https://github.com/rwalsh849/rule0.git@v0.13.0"
 # or run ephemerally with uvx:
 uvx --from "git+https://github.com/rwalsh849/rule0.git@v0.13.0" rule0-guard --repo-root . --check
 ```
+
+*(Note: `pip` / `uvx` installs the pure-stdlib Python CLIs only; Markdown `standards/`, `skills/`, portable Git hooks, and local submodule CI still live in `.rule0/`, though you can call the hosted CI workflow directly via `uses: rwalsh849/rule0/.github/workflows/rule0-ci.yml@v0.13.0`.)*
 
 See [`HARNESS_INTEGRATION.md`](HARNESS_INTEGRATION.md) for harness-specific wiring (Antigravity, Devin, Codex, Claude Code, Cursor, GitHub Actions CI) and [`examples/`](examples/) for starter `.agents/rule0.json` manifests.
 

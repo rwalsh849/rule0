@@ -582,8 +582,20 @@ class GitHubTrackerBackend:
         return hydrated
 
     def ensure_labels(self, desired: Mapping[str, Mapping[str, str]]) -> Dict[str, Any]:
-        existing_raw = self.requester("GET", f"{GITHUB_API_BASE}/repos/{self.repo}/labels?per_page=100", None, self.token)
-        existing = {str(x["name"]): x for x in (existing_raw or []) if isinstance(x, dict) and x.get("name")}
+        existing: Dict[str, Dict[str, Any]] = {}
+        for page in range(1, 21):
+            batch = self.requester(
+                "GET",
+                f"{GITHUB_API_BASE}/repos/{self.repo}/labels?per_page=100&page={page}",
+                None,
+                self.token,
+            )
+            items = [x for x in (batch or []) if isinstance(x, dict)]
+            for x in items:
+                if x.get("name"):
+                    existing[str(x["name"])] = x
+            if len(items) < 100:
+                break
         created: List[str] = []
         for name, spec in desired.items():
             if name not in existing:

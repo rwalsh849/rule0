@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from pathlib import Path
+from contextlib import redirect_stderr
+import io
 import json
+from pathlib import Path
 import tempfile
 import unittest
 
@@ -78,7 +80,7 @@ class TestTrainSweep(unittest.TestCase):
 
     def test_alphanumeric_mark_integrated_custom_test_command_and_no_legacy_shim(self) -> None:
         parser = build_parser()
-        with self.assertRaises(SystemExit):
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             parser.parse_args(["--prs", "1", "--skip-full-t0"])
 
         parsed = parser.parse_args(["--prs", "1", "--mark-integrated", "ENG-142", "LOCAL-7", "--push"])

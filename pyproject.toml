@@ -21,6 +21,7 @@ rule0-ledger = "rule0.ledger:main"
 rule0-queue = "rule0.queue:main"
 rule0-train = "rule0.train:main"
 rule0-worktree = "rule0.worktree:main"
+rule0-bootstrap = "rule0.bootstrap:main"
 
 [tool.setuptools.packages.find]
 include = ["rule0*"]

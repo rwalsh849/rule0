@@ -1067,6 +1067,15 @@ def _resolve_diff_base_ref(root: Path, base_ref: Optional[str] = None) -> Option
         )
         if proc.returncode != 0:
             raise RuntimeError(f"Explicit --base-ref {base_ref!r} could not be resolved: {proc.stderr.strip()}")
+        if base_ref != "HEAD":
+            mb = subprocess.run(
+                ["git", "-C", str(root), "merge-base", base_ref, "HEAD"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if mb.returncode == 0 and mb.stdout.strip():
+                return mb.stdout.strip()
         return base_ref
     candidates: List[str] = []
     sym = subprocess.run(

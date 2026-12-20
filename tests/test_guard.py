@@ -969,6 +969,39 @@ class TestRule0GuardDualProfile(unittest.TestCase):
                 viols,
             )
 
+    def test_check_diff_explicit_base_ref_uses_merge_base(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _init_git_repo(root)
+            (root / ".agents").mkdir()
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps({"schema_version": "1.0", "rule0": {"scan_dirs": ["src"], "strict_src_dirs": ["src"]}}),
+                encoding="utf-8",
+            )
+            (root / "src").mkdir()
+            (root / "src" / "legacy.py").write_text("X = 1\n", encoding="utf-8")
+            (root / "src" / "feature.py").write_text("Y = 1\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(root), "add", "-A"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(root), "commit", "-m", "base"], check=True, capture_output=True)
+
+            subprocess.run(["git", "-C", str(root), "checkout", "-b", "feat/clean"], check=True, capture_output=True)
+            (root / "src" / "feature.py").write_text("Y = 2\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(root), "add", "src/feature.py"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(root), "commit", "-m", "clean feat"], check=True, capture_output=True)
+
+            # Main advances with an unrelated violation after branch point
+            subprocess.run(["git", "-C", str(root), "checkout", "main"], check=True, capture_output=True)
+            (root / "src" / "legacy.py").write_text(
+                "def bad():\n    try:\n        return 1\n    except Exception:\n        return 0\n",
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "-C", str(root), "add", "src/legacy.py"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(root), "commit", "-m", "main violation"], check=True, capture_output=True)
+
+            subprocess.run(["git", "-C", str(root), "checkout", "feat/clean"], check=True, capture_output=True)
+            viols = audit_diff_rule0_invariants(root, base_ref="main")
+            self.assertEqual(viols, [])
+
 
 if __name__ == "__main__":
     unittest.main()

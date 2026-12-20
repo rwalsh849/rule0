@@ -109,6 +109,43 @@ def is_python_312_plus(exe_path: Path) -> bool:
         return False
 
 
+def resolve_hook_repo_root(
+    script_file: str,
+    repo_root: Optional[Path] = None,
+    argv: Optional[Sequence[str]] = None,
+) -> Path:
+    """Resolve the consumer repository root even when invoked from a `.rule0/` submodule."""
+    if repo_root is not None:
+        return Path(repo_root).resolve()
+
+    cli_args = list(sys.argv[1:]) if argv is None else list(argv)
+    for idx, arg in enumerate(cli_args):
+        if arg == "--repo-root" and idx + 1 < len(cli_args):
+            cand = Path(cli_args[idx + 1])
+            if cand.is_dir():
+                return cand.resolve()
+        elif arg.startswith("--repo-root="):
+            cand = Path(arg.split("=", 1)[1])
+            if cand.is_dir():
+                return cand.resolve()
+
+    pkg_root = Path(script_file).resolve().parent.parent
+    if pkg_root.name == ".rule0" and pkg_root.parent.is_dir():
+        parent = pkg_root.parent
+        if (
+            (parent / ".git").exists()
+            or (parent / ".agents" / "rule0.json").is_file()
+            or (parent / ".rule0.json").is_file()
+        ):
+            return parent.resolve()
+
+    cwd = Path.cwd().resolve()
+    if (cwd / ".agents" / "rule0.json").is_file() or (cwd / ".rule0.json").is_file():
+        return cwd
+
+    return pkg_root
+
+
 def ensure_hook_python_312(
     script_file: str,
     repo_root: Optional[Path] = None,
@@ -118,7 +155,7 @@ def ensure_hook_python_312(
     if sys.version_info >= MIN_HOOK_PYTHON:
         return
 
-    resolved_root = Path(repo_root).resolve() if repo_root is not None else Path(script_file).resolve().parent.parent
+    resolved_root = resolve_hook_repo_root(script_file, repo_root=repo_root)
     if os.environ.get(_REEXEC_ENV_FLAG) != "1":
         for cand in candidate_python_paths(resolved_root, venv_candidates=venv_candidates):
             if is_python_312_plus(cand):
