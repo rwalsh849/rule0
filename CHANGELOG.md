@@ -2,6 +2,23 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
+## 0.14.0 — Split-Leakage Audit Gate, Checkpoint `train_groups` Vault & Ratcheted Ledger Provenance
+
+- **Reusable Split-Leakage Audit Engine & CLI (`rule0/split_audit.py`, `rule0-split-audit` — closes #30):**
+  - Added pure-stdlib `audit_splits()`, `verify_split_audit_block()`, `verify_eval_groups_disjoint()`, `load_records_manifest()`, `hamming_distance_hex()`, and `rule0-split-audit` CLI checking exact content-hash disjointness (`sha256`/`md5`), group-key disjointness, optional perceptual-hash Hamming-radius near-duplicates, broken symlinks, missing files/labels, empty splits, and tamper-evident `audit_sha256` seals.
+- **Checkpoint `train_groups` Locking, Ratcheted Ledger Gate & Jump Advisory (`rule0/ledger.py`, `rule0/config.py`, `rule0/guard.py` — closes #30):**
+  - Extended `lock_checkpoint()` to seal `train_groups` and `train_split_manifest_sha256` inside `content_sha256` (auto-populated from validated `run_record["split_audit"]` or passed explicitly), and added `verify_eval_against_locked_checkpoint()` enforcing `eval_groups ∩ train_groups == ∅` with full `content_sha256` verification even when training media is offline.
+  - Added `ledger.require_split_audit_for_promoted`, `ledger.split_audit_legacy_run_ids`, and `ledger.jump_warning_pp` (default `20.0`, rejecting `NaN`/`Infinity` in `load_config()`), wired fail-closed into `rule0/guard.py --check` (`audit_ledger_split_provenance` + `audit_ledger_prf1`) and non-blocking into `--advise` (`detect_suspicious_metric_jumps`).
+- **Presentation, Eval Audit & ML Hill-Climbing Integration (`skills/presentation-prep/SKILL.md`, `standards/EVAL_AND_OUTPUT_AUDIT.md`, `standards/ML_HILL_CLIMBING.md`):**
+  - Required ML benchmark figures and eval audits to cite JSON artifacts carrying `"zero_leakage_verified": true` and model SHA-256 digests verifiable against `locked_checkpoints.json`.
+- **Pre-Release Zero-Context Cold-Audit Hardening & Rung-2 Defense (`scripts/rule0_self_checks.py`, `docs/agents/DOMAIN_PROBES.md`):**
+  - Caught and fixed **1 P0 + 7 P1 blockers before tagging**: added `sys.path` bootstrap to `rule0/ledger.py`, enforced mandatory `audit_sha256` / `content_sha256` tamper-seal verification and `train_groups ∩ eval_groups == ∅` on all read/gate/CLI paths, rejected ungrouped eval records in `--verify-checkpoint-lock`, fixed custom `--group-field` overrides, fixed absolute `spec.ledger_paths` globs in `guard.py`, rejected bare-string/`None` group inputs and non-finite config constants, and promoted `_check_cli_script_sys_path_bootstrap()` + clean subprocess `--help` tests + Probe 6 tamper-seal checks.
+
+### Upgrade Notes
+- **Drop-in backwards compatible** with `v0.13.2`: `ledger.require_split_audit_for_promoted` defaults to `false`. Opt in via `.agents/rule0.json` (`"ledger": {"require_split_audit_for_promoted": true, "split_audit_legacy_run_ids": [...]}`) to ratchet promoted runs cleanly without failing legacy historical entries.
+- **New console script:** `rule0-split-audit` (`rule0.split_audit:main`) is now installed by `pyproject.toml` and runnable directly via `python3 .rule0/rule0/split_audit.py`.
+- **Direct CLI safety:** `rule0/ledger.py` now includes the `sys.path` bootstrap so `python3 .rule0/rule0/ledger.py ...` runs cleanly without `pip install`.
+
 ## 0.13.2 — Shared Ledger P/R/F1 Harmonic-Mean Guard
 
 - **Experiment Ledger Metric Consistency Guard (`rule0/ledger.py`, `rule0/spec.py`, `spec/capabilities/CAP-004.md` — closes #13):**
