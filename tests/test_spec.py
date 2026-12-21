@@ -3333,6 +3333,483 @@ class TestSpecPendingFragmentsAndDefrag(unittest.TestCase):
                 self.assertEqual(rc_gate_fail, 1)
                 self.assertIn("[SpecApiDrift]", gate_err.getvalue())
 
+    def test_defrag_zero_indented_yaml_block_lists_deduplicated_without_leftovers(self) -> None:
+        for monorepo in (False, True):
+            with self.subTest(monorepo=monorepo), tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                _write_valid_spec_fixture(root, with_ledger=False)
+                pending_rel = "spec/pending_mono" if monorepo else "spec/pending"
+                if monorepo:
+                    (root / ".agents").mkdir()
+                    (root / ".agents" / "rule0.json").write_text(
+                        json.dumps(
+                            {
+                                "schema_version": "1.0",
+                                "rule0": {"scan_dirs": ["backend"], "strict_src_dirs": ["backend"]},
+                                "spec": {"spec_dir": "spec", "pending_dir": pending_rel},
+                            }
+                        ),
+                        encoding="utf-8",
+                    )
+
+                # Rewrite DEC-001.md and CAP-001.md with valid 0-indented YAML block lists
+                dec1 = root / "spec" / "decisions" / "DEC-001.md"
+                dec1.write_text(
+                    "---\n"
+                    "id: DEC-001\n"
+                    "title: Fixed 500ms Watchdog Timeout\n"
+                    "status: accepted\n"
+                    "evidence_refs:\n"
+                    "- pr:5\n"
+                    "- doc:spec/contracts/CONTRACT-001.md\n"
+                    "# Preserved section comment\n"
+                    "reopen_triggers:\n"
+                    '- "Link jitter P99 exceeds 420 ms in field logs"\n'
+                    "anti_specs:\n"
+                    '- "Do not auto-extend timeout dynamically under packet loss"\n'
+                    "capabilities:\n"
+                    "- CAP-001\n"
+                    "source_issues:\n"
+                    "- 12\n"
+                    "source_prs:\n"
+                    "- 5\n"
+                    "---\n\n"
+                    "## Context & Evidence\n\nBaseline.\n\n## Decision\n\nHold 500 ms.\n\n## Anti-Specs (Do Not Rebuild)\n\n- None.\n",
+                    encoding="utf-8",
+                )
+                cap1 = root / "spec" / "capabilities" / "CAP-001.md"
+                cap1.write_text(
+                    "---\n"
+                    "id: CAP-001\n"
+                    'title: "Fail-Closed Watchdog Supervisor"\n'
+                    "status: active\n"
+                    "owner_node: core_kernel\n"
+                    "tier: core\n"
+                    "schemas: [spec/schemas/telemetry.schema.json]\n"
+                    "decisions: [DEC-001, DEC-002]\n"
+                    "contracts: [spec/contracts/CONTRACT-001.md]\n"
+                    "source_issues:\n"
+                    "- 12\n"
+                    "source_prs:\n"
+                    "- 5\n"
+                    "---\n\n"
+                    "## Purpose & Behavior\n\nSupervisor.\n\n## Fail-Closed Invariants\n\nHold.\n\n## Abstract Operator Affordances\n\nCLI.\n",
+                    encoding="utf-8",
+                )
+                self.assertTrue(validate_spec(root)["ok"])
+
+                pdir = root / pending_rel
+                pdir.mkdir(parents=True)
+                (pdir / "pr-103.md").write_text(
+                    "---\n"
+                    "kind: delta\n"
+                    "targets: [DEC-001, CAP-001]\n"
+                    "source_pr: 103\n"
+                    "evidence_refs:\n"
+                    "- pr:5\n"
+                    "- pr:103\n"
+                    "reopen_triggers:\n"
+                    '- "Link jitter P99 exceeds 420 ms in field logs"\n'
+                    '- "New trigger fires"\n'
+                    "anti_specs:\n"
+                    '- "Do not auto-extend timeout dynamically under packet loss"\n'
+                    '- "Never duplicate 0-indented block items"\n'
+                    "source_issues: ['#12', 103]\n"
+                    "source_prs: [5, 103]\n"
+                    "---\n",
+                    encoding="utf-8",
+                )
+
+                res = defrag_pending_fragments(root)
+                self.assertTrue(res["ok"], res["errors"])
+                dec_text = dec1.read_text(encoding="utf-8")
+                self.assertIn("# Preserved section comment", dec_text)
+                dec_fm = parse_yaml_subset_frontmatter(dec_text, source="DEC-001.md").frontmatter
+                self.assertEqual(dec_fm["evidence_refs"], ["pr:5", "doc:spec/contracts/CONTRACT-001.md", "pr:103"])
+                self.assertEqual(
+                    dec_fm["reopen_triggers"],
+                    ["Link jitter P99 exceeds 420 ms in field logs", "New trigger fires"],
+                )
+                self.assertEqual(
+                    dec_fm["anti_specs"],
+                    [
+                        "Do not auto-extend timeout dynamically under packet loss",
+                        "Never duplicate 0-indented block items",
+                    ],
+                )
+                self.assertEqual(dec_fm["source_issues"], [12, 103])
+                self.assertEqual(dec_fm["source_prs"], [5, 103])
+
+                cap_fm = parse_yaml_subset_frontmatter(cap1.read_text(encoding="utf-8"), source="CAP-001.md").frontmatter
+                self.assertEqual(cap_fm["source_issues"], [12, 103])
+                self.assertEqual(cap_fm["source_prs"], [5, 103])
+                self.assertTrue(validate_spec(root)["ok"])
+                self.assertTrue(compile_index(root)["ok"])
+                self.assertTrue(check_index_fresh(root)["ok"])
+
+    def test_pending_fragments_eagerly_validate_evidence_refs_prefixes_and_path_confinement(self) -> None:
+        for monorepo in (False, True):
+            with self.subTest(monorepo=monorepo), tempfile.TemporaryDirectory() as td:
+                outer = Path(td)
+                outside_secret = outer / "outside_secret.md"
+                outside_secret.write_text("secret\n", encoding="utf-8")
+                root = outer / ("mono_repo" if monorepo else "single_repo")
+                root.mkdir()
+                _write_valid_spec_fixture(root, with_ledger=False)
+                if monorepo:
+                    (root / ".agents").mkdir()
+                    (root / ".agents" / "rule0.json").write_text(
+                        json.dumps(
+                            {
+                                "schema_version": "1.0",
+                                "rule0": {"scan_dirs": ["backend"], "strict_src_dirs": ["backend"]},
+                                "spec": {"spec_dir": "spec", "pending_dir": "spec/pending_b"},
+                            }
+                        ),
+                        encoding="utf-8",
+                    )
+                    pdir = root / "spec" / "pending_b"
+                else:
+                    pdir = root / "spec" / "pending"
+                pdir.mkdir(parents=True)
+                (root / "tests").mkdir(exist_ok=True)
+                (root / "tests" / "test_smoke.py").write_text("X = 1\n", encoding="utf-8")
+                (root / "docs").mkdir(exist_ok=True)
+                (root / "docs" / "audit.md").write_text("# Audit\n", encoding="utf-8")
+
+                # Positive: all 7 typed evidence_ref prefixes pass --check-pending-fragments
+                good_frag = pdir / "good.md"
+                good_frag.write_text(
+                    "---\n"
+                    "kind: delta\n"
+                    "targets: [DEC-001]\n"
+                    "source_pr: 103\n"
+                    "evidence_refs:\n"
+                    "  - run:exp-baseline-01\n"
+                    "  - pr:103\n"
+                    "  - pr:rwalsh849/rule0#103\n"
+                    "  - issue:88\n"
+                    "  - issue:ENG-142\n"
+                    "  - issue:bd-a1b2.1\n"
+                    "  - commit:702cda4bf51e\n"
+                    "  - doc:spec/contracts/CONTRACT-001.md\n"
+                    "  - test:tests/test_smoke.py\n"
+                    "  - audit:docs/audit.md\n"
+                    "---\n",
+                    encoding="utf-8",
+                )
+                rc_ok, out_ok = _run_cli(["--repo-root", str(root), "--check-pending-fragments", "--json"])
+                self.assertEqual(rc_ok, 0, out_ok)
+                self.assertTrue(json.loads(out_ok)["check_pending_fragments"]["ok"])
+                good_frag.unlink()
+
+                # Negative: untyped, unknown-prefixed, malformed payloads, and path-escaping/missing doc/test/audit refs fail eagerly
+                escape_symlink = root / "docs" / "escape_link.md"
+                escape_symlink.symlink_to(outside_secret)
+                bad_evidence_cases = [
+                    ("unprefixed-run-id", "must start with one of"),
+                    ("docs:docs/audit.md", "must start with one of"),
+                    ("https://example.com/pr/1", "must start with one of"),
+                    ('"run:   "', "empty run_id"),
+                    ("pr:0", "invalid pr evidence_ref"),
+                    ("pr:ENG-142", "invalid pr evidence_ref"),
+                    ("pr:notanumber", "invalid pr evidence_ref"),
+                    ("issue:0", "invalid issue evidence_ref"),
+                    ("issue:notanumber", "invalid issue evidence_ref"),
+                    ("commit:xyz1234", "invalid commit evidence_ref"),
+                    ("commit:abc12", "invalid commit evidence_ref"),
+                    ("doc:../outside_secret.md", "escapes repo_root"),
+                    (f"test:{outside_secret.as_posix()}", "must be repo-relative"),
+                    ("doc:docs/escape_link.md", "escapes repo_root"),
+                    ("audit:docs/missing_report.md", "does not exist on disk"),
+                    ("doc:spec/contracts", "does not exist on disk"),
+                ]
+                for bad_ref, expected_err in bad_evidence_cases:
+                    bad_frag = pdir / "bad.md"
+                    bad_frag.write_text(
+                        f"---\nkind: delta\ntargets: [DEC-001]\nevidence_refs:\n  - {bad_ref}\n---\n",
+                        encoding="utf-8",
+                    )
+                    res_bad = validate_pending_fragments(root)
+                    self.assertFalse(res_bad["ok"], f"Expected failure for {bad_ref}")
+                    self.assertTrue(
+                        any(expected_err in err for err in res_bad["errors"]),
+                        f"{bad_ref}: expected {expected_err!r} in {res_bad['errors']}",
+                    )
+                    bad_frag.unlink()
+
+    def test_api_drift_shared_schema_and_shared_adr_do_not_blanket_waive_unrelated_nodes(self) -> None:
+        # Dogfood check on rule0's own CAP-002.md prose sync (#103.2)
+        real_cap2 = (Path(__file__).resolve().parent.parent / "spec" / "capabilities" / "CAP-002.md").read_text(
+            encoding="utf-8"
+        )
+        for required_tok in (
+            "enforce_cross_repo_leak_guard",
+            "private_repo_tokens",
+            "json.loads",
+            "ValueError",
+            ".dockerignore",
+            "negation",
+        ):
+            self.assertIn(required_tok, real_cap2)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _init_git_spec_repo(root, monorepo=True)
+            # Wire edge_adapter to CAP-002 sharing telemetry.schema.json and DEC-001 with core_kernel (CAP-001),
+            # plus node-specific DEC-003 owned solely by edge_adapter.
+            (root / "spec" / "architecture" / "system_graph.json").write_text(
+                json.dumps(
+                    {
+                        "nodes": [
+                            {
+                                "id": "core_kernel",
+                                "name": "Core Kernel",
+                                "tier": "core",
+                                "purpose": "Core",
+                                "depends_on": [],
+                                "forbidden_deps": ["edge_adapter"],
+                                "capabilities": ["CAP-001"],
+                                "module_globs": ["backend/core/*.py"],
+                            },
+                            {
+                                "id": "edge_adapter",
+                                "name": "Edge Adapter",
+                                "tier": "adapter",
+                                "purpose": "Edge",
+                                "depends_on": ["core_kernel"],
+                                "forbidden_deps": [],
+                                "capabilities": ["CAP-002"],
+                                "module_globs": ["backend/edge/*.py"],
+                            },
+                        ]
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            (root / "spec" / "capabilities" / "CAP-002.md").write_text(
+                "---\n"
+                "id: CAP-002\n"
+                'title: "Edge Transport Adapter"\n'
+                "status: active\n"
+                "owner_node: edge_adapter\n"
+                "tier: adapter\n"
+                "schemas: [spec/schemas/telemetry.schema.json]\n"
+                "decisions: [DEC-001, DEC-003]\n"
+                "contracts: []\n"
+                "source_issues: [12]\n"
+                "source_prs: [21]\n"
+                "---\n\n"
+                "## Purpose & Behavior\n\nEdge.\n\n## Fail-Closed Invariants\n\nStrict.\n\n## Abstract Operator Affordances\n\nCLI.\n",
+                encoding="utf-8",
+            )
+            dec1 = root / "spec" / "decisions" / "DEC-001.md"
+            dec1.write_text(
+                dec1.read_text(encoding="utf-8")
+                .replace("capabilities: [CAP-001]", "capabilities: [CAP-001, CAP-002]")
+                .replace("Measured across `run-watchdog-01`.", "Measured across `run-watchdog-01` and `test_client.py`."),
+                encoding="utf-8",
+            )
+            (root / "spec" / "decisions" / "DEC-003.md").write_text(
+                "---\n"
+                "id: DEC-003\n"
+                "title: Edge-Specific Retry Policy\n"
+                "status: accepted\n"
+                "evidence_refs: [pr:21]\n"
+                'reopen_triggers: ["Edge transport changes"]\n'
+                'anti_specs: ["Never drop transport errors"]\n'
+                "capabilities: [CAP-002]\n"
+                "source_issues: [12]\n"
+                "source_prs: [21]\n"
+                "---\n\n"
+                "## Context & Evidence\n\nEdge.\n\n## Decision\n\nStrict.\n\n## Anti-Specs (Do Not Rebuild)\n\n- None.\n",
+                encoding="utf-8",
+            )
+            _git_run(root, "add", "-A")
+            _git_run(root, "commit", "-m", "chore: baseline shared schema and shared DEC-001")
+
+            _git_run(root, "checkout", "-b", "feat/shared-schema-drift")
+            (root / "backend" / "core" / "engine.py").write_text(
+                "DEFAULT_TIMEOUT_MS = 500\n\ndef existing_fn() -> int:\n    return DEFAULT_TIMEOUT_MS\n\n"
+                "def new_core_api() -> int:\n    return 1\n",
+                encoding="utf-8",
+            )
+            (root / "backend" / "edge" / "client.py").write_text(
+                "CLIENT_VERSION = 1\n\ndef new_edge_api() -> int:\n    return CLIENT_VERSION\n",
+                encoding="utf-8",
+            )
+            # 1. Touching ONLY shared telemetry.schema.json (even mentioning node names) + shared DEC-001 (unrelated line)
+            #    + CAP-001.md waives core_kernel, but MUST NOT waive edge_adapter!
+            (root / "spec" / "schemas" / "telemetry.schema.json").write_text(
+                json.dumps(
+                    {
+                        "title": "TelemetryPayload (shared by core_kernel and edge_adapter)",
+                        "type": "object",
+                        "properties": {
+                            "timestamp_ms": {"type": "integer"},
+                            "healthy": {"type": "boolean"},
+                            "seq": {"type": "integer"},
+                        },
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            dec1.write_text(dec1.read_text(encoding="utf-8") + "\nAdded core telemetry seq note.\n", encoding="utf-8")
+            cap1 = root / "spec" / "capabilities" / "CAP-001.md"
+            cap1.write_text(cap1.read_text(encoding="utf-8") + "\nDocumented new_core_api().\n", encoding="utf-8")
+            _git_run(root, "add", "-A")
+            _git_run(root, "commit", "-m", "feat: drift both nodes while touching shared schema + CAP-001 only")
+
+            viols_partial = audit_spec_api_drift(root, base_ref="main")
+            self.assertEqual(len(viols_partial), 1, viols_partial)
+            self.assertIn("new_edge_api", viols_partial[0])
+            self.assertIn("node 'edge_adapter'", viols_partial[0])
+            self.assertNotIn("new_core_api", viols_partial[0])
+
+            # 2. Scoped spec/.sdid_ack.json for edge_adapter satisfies drift without waiving other unacked nodes
+            diff_sha = compute_spec_diff_sha256(root, "main")
+            ack_path = root / "spec" / ".sdid_ack.json"
+            ack_path.write_text(
+                json.dumps({"diff_sha256": diff_sha, "no_spec_change": "Edge internal helper", "nodes": ["core_kernel"]}),
+                encoding="utf-8",
+            )
+            self.assertEqual(len(audit_spec_api_drift(root, base_ref="main")), 1)
+            ack_path.write_text(
+                json.dumps({"diff_sha256": diff_sha, "no_spec_change": "Edge internal helper", "nodes": ["edge_adapter"]}),
+                encoding="utf-8",
+            )
+            self.assertEqual(audit_spec_api_drift(root, base_ref="main"), [])
+            ack_path.unlink()
+
+            # 3. Updating edge_adapter's node-specific DEC-003.md satisfies edge_adapter drift cleanly
+            dec3 = root / "spec" / "decisions" / "DEC-003.md"
+            dec3.write_text(dec3.read_text(encoding="utf-8") + "\nUpdated retry policy.\n", encoding="utf-8")
+            _git_run(root, "add", "-A")
+            _git_run(root, "commit", "-m", "docs(sdid): update node-specific DEC-003 for edge_adapter")
+            self.assertEqual(audit_spec_api_drift(root, base_ref="main"), [])
+
+    def test_polyglot_roots_detects_repo_root_manifests_and_depth2_workspaces(self) -> None:
+        # Profile A: repo-root manifests (Cargo.toml + package.json + go.mod) with src/, rust/, and root .go files
+        with tempfile.TemporaryDirectory() as td:
+            root_a = Path(td)
+            _write_valid_spec_fixture(root_a, with_ledger=False)
+            (root_a / "Cargo.toml").write_text('[package]\nname = "hybrid"\n', encoding="utf-8")
+            (root_a / "package.json").write_text('{"name": "hybrid-ui"}\n', encoding="utf-8")
+            (root_a / "go.mod").write_text("module example.com/hybrid\n", encoding="utf-8")
+            (root_a / "src").mkdir()
+            (root_a / "rust").mkdir()
+            (root_a / "src" / "lib.rs").write_text("pub fn f() {}\n", encoding="utf-8")
+            (root_a / "rust" / "ffi.rs").write_text("pub fn g() {}\n", encoding="utf-8")
+            (root_a / "src" / "widget.tsx").write_text("export const W = 1;\n", encoding="utf-8")
+            (root_a / "main.go").write_text("package main\nfunc main() {}\n", encoding="utf-8")
+            # Non-code skipped top dirs must NOT trigger even under repo-root manifests
+            (root_a / "docs").mkdir()
+            (root_a / "docs" / "sample.ts").write_text("export const s = 1;\n", encoding="utf-8")
+            (root_a / "tests").mkdir()
+            (root_a / "tests" / "fixture.rs").write_text("pub fn t() {}\n", encoding="utf-8")
+
+            viols_a = audit_unmapped_source_roots(root_a)
+            self.assertEqual(len(viols_a), 1, viols_a)
+            self.assertIn("Repository root './'", viols_a[0])
+            self.assertIn("Cargo.toml, go.mod, package.json", viols_a[0])
+            for ext in ("'.go'", "'.rs'", "'.tsx'"):
+                self.assertIn(ext, viols_a[0])
+
+            # Mapping src/** + rust/** in system_graph.json and ignoring main.go resolves repo-root violation
+            (root_a / "spec" / "architecture" / "system_graph.json").write_text(
+                json.dumps(
+                    {
+                        "nodes": [
+                            {
+                                "id": "core_kernel",
+                                "name": "Core",
+                                "tier": "core",
+                                "purpose": "Core",
+                                "depends_on": [],
+                                "forbidden_deps": ["edge_adapter"],
+                                "capabilities": ["CAP-001"],
+                                "module_globs": ["src/**", "rust/**"],
+                            },
+                            {
+                                "id": "edge_adapter",
+                                "name": "Edge",
+                                "tier": "adapter",
+                                "purpose": "Edge",
+                                "depends_on": ["core_kernel"],
+                                "forbidden_deps": [],
+                                "capabilities": [],
+                            },
+                        ]
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            (root_a / ".agents").mkdir()
+            (root_a / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "spec": {"spec_dir": "spec", "module_coverage_ignore_globs": ["main.go"]},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            self.assertEqual(audit_unmapped_source_roots(root_a), [])
+
+        # Profile B: monorepo depth-2 workspace dirs (crates/*, packages/*) + workspace root Cargo.toml (no duplicate hits)
+        with tempfile.TemporaryDirectory() as td:
+            root_b = Path(td)
+            _write_valid_spec_fixture(root_b, with_ledger=False)
+            (root_b / "Cargo.toml").write_text('[workspace]\nmembers = ["crates/*"]\n', encoding="utf-8")
+            (root_b / "crates" / "engine" / "src").mkdir(parents=True)
+            (root_b / "crates" / "engine" / "Cargo.toml").write_text('[package]\nname = "engine"\n', encoding="utf-8")
+            (root_b / "crates" / "engine" / "src" / "lib.rs").write_text("pub fn run() {}\n", encoding="utf-8")
+            (root_b / "packages" / "web" / "src").mkdir(parents=True)
+            (root_b / "packages" / "web" / "package.json").write_text('{"name": "@app/web"}\n', encoding="utf-8")
+            (root_b / "packages" / "web" / "src" / "app.ts").write_text("export const app = 1;\n", encoding="utf-8")
+
+            viols_b = audit_unmapped_source_roots(root_b)
+            self.assertEqual(len(viols_b), 2, viols_b)
+            joined_b = "\n".join(viols_b)
+            self.assertIn("Workspace directory 'crates/engine/'", joined_b)
+            self.assertIn("Workspace directory 'packages/web/'", joined_b)
+            self.assertNotIn("Repository root './'", joined_b)
+
+            (root_b / "spec" / "architecture" / "system_graph.json").write_text(
+                json.dumps(
+                    {
+                        "nodes": [
+                            {
+                                "id": "core_kernel",
+                                "name": "Core",
+                                "tier": "core",
+                                "purpose": "Core",
+                                "depends_on": [],
+                                "forbidden_deps": ["edge_adapter"],
+                                "capabilities": ["CAP-001"],
+                                "module_globs": ["crates/engine/**"],
+                            },
+                            {
+                                "id": "edge_adapter",
+                                "name": "Edge",
+                                "tier": "adapter",
+                                "purpose": "Edge",
+                                "depends_on": ["core_kernel"],
+                                "forbidden_deps": [],
+                                "capabilities": [],
+                                "module_globs": ["packages/web/**"],
+                            },
+                        ]
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            self.assertEqual(audit_unmapped_source_roots(root_b), [])
+
 
 if __name__ == "__main__":
     unittest.main()

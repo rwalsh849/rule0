@@ -36,88 +36,35 @@ _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 SDID_ACK_FILENAME = ".sdid_ack.json"
 
 POLYGLOT_PROJECT_MANIFESTS: Tuple[str, ...] = (
-    "Cargo.toml",
-    "go.mod",
-    "package.json",
-    "pom.xml",
-    "build.gradle",
-    "build.gradle.kts",
-    "pyproject.toml",
-    "CMakeLists.txt",
+    "Cargo.toml", "go.mod", "package.json", "pom.xml",
+    "build.gradle", "build.gradle.kts", "pyproject.toml", "CMakeLists.txt",
 )
 
 POLYGLOT_SOURCE_EXTENSIONS: Tuple[str, ...] = (
-    ".rs",
-    ".ts",
-    ".tsx",
-    ".js",
-    ".jsx",
-    ".go",
-    ".java",
-    ".cpp",
-    ".cc",
-    ".cxx",
-    ".c",
-    ".h",
-    ".hpp",
-    ".kt",
-    ".swift",
-    ".cs",
+    ".rs", ".ts", ".tsx", ".js", ".jsx", ".go", ".java",
+    ".cpp", ".cc", ".cxx", ".c", ".h", ".hpp", ".kt", ".swift", ".cs",
 )
 
 _DEFAULT_NON_CODE_TOP_DIRS: frozenset[str] = frozenset(
     {
-        "tests",
-        "test",
-        "docs",
-        "doc",
-        "spec",
-        "examples",
-        "scripts",
-        "enforcement",
-        "adapters",
-        "skills",
-        "standards",
-        "benchmarks",
-        "fixtures",
-        "assets",
-        "static",
-        "public",
-        "migrations",
-        "vendor",
-        "third_party",
+        "tests", "test", "docs", "doc", "spec", "examples", "scripts",
+        "enforcement", "adapters", "skills", "standards", "benchmarks",
+        "fixtures", "assets", "static", "public", "migrations", "vendor", "third_party",
     }
 )
 
 _POLYGLOT_BUILD_SKIP_DIRS: frozenset[str] = frozenset(
     {
-        ".git",
-        "__pycache__",
-        "node_modules",
-        "target",
-        "dist",
-        "build",
-        "out",
-        "vendor",
-        ".next",
-        ".nuxt",
-        ".gradle",
-        ".cargo",
-        ".venv",
+        ".git", "__pycache__", "node_modules", "target", "dist", "build",
+        "out", "vendor", ".next", ".nuxt", ".gradle", ".cargo", ".venv",
     }
 )
 
-HAZARD_SEVERITY_ORDER: Dict[str, int] = {
-    "critical": 0,
-    "high": 1,
-    "medium": 2,
-    "low": 3,
-}
+HAZARD_SEVERITY_ORDER: Dict[str, int] = {"critical": 0, "high": 1, "medium": 2, "low": 3}
 
 
 def md_cell(val: str) -> str:
     return val.replace("|", "\\|").replace("\n", " ").strip()
-
 
 
 def group_hazards_by_node(hazards_map: Mapping[str, Mapping[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
@@ -693,12 +640,7 @@ def build_spec_context_from_validated(
             )
 
     if errors:
-        return {
-            "ok": False,
-            "errors": errors,
-            "spec_dir": validated["spec_dir"],
-            "targets": resolved_targets,
-        }
+        return {"ok": False, "errors": errors, "spec_dir": validated["spec_dir"], "targets": resolved_targets}
 
     # Expand decisions, schemas, and contracts strictly from the matched capabilities
     matched_schema_paths: Set[str] = set()
@@ -772,32 +714,25 @@ def build_spec_context_from_validated(
             anti_specs.append({"decision_id": d_item["id"], "status": d_item["status"], "anti_spec": anti})
     anti_specs.sort(key=lambda item: (item["decision_id"], item["anti_spec"]))
 
-    pending_slice = [
-        dict(item)
-        for item in (validated.get("pending_decisions") or ())
-        if item["decision_id"] in matched_dec_ids
+    pending_slice = [dict(item) for item in (validated.get("pending_decisions") or ()) if item["decision_id"] in matched_dec_ids]
+
+    def _attach_body(copy_obj: Dict[str, Any], field_name: str) -> Dict[str, Any]:
+        if include_bodies:
+            p = resolve_inside_root(copy_obj["path"], root, field=field_name, source="ContextQuery")
+            copy_obj["body"] = parse_yaml_subset_frontmatter(p.read_text(encoding="utf-8"), source=copy_obj["path"]).body.strip()
+        return copy_obj
+
+    haz_list = [
+        _attach_body(dict(hazards[hid]), "hazard_path")
+        for hid in sorted(
+            matched_haz_ids,
+            key=lambda h: (HAZARD_SEVERITY_ORDER.get(hazards[h]["severity"], 99), h) if h in hazards else (99, h),
+        )
+        if hid in hazards
     ]
 
-    haz_list: List[Dict[str, Any]] = []
-    for hid in sorted(
-        matched_haz_ids,
-        key=lambda h: (HAZARD_SEVERITY_ORDER.get(hazards[h]["severity"], 99), h) if h in hazards else (99, h),
-    ):
-        if hid not in hazards:
-            continue
-        h_copy = dict(hazards[hid])
-        if include_bodies:
-            h_path = resolve_inside_root(h_copy["path"], root, field="hazard_path", source="ContextQuery")
-            h_copy["body"] = parse_yaml_subset_frontmatter(
-                h_path.read_text(encoding="utf-8"), source=h_copy["path"]
-            ).body.strip()
-        haz_list.append(h_copy)
-
     return {
-        "ok": True,
-        "errors": [],
-        "spec_dir": validated["spec_dir"],
-        "targets": resolved_targets,
+        "ok": True, "errors": [], "spec_dir": validated["spec_dir"], "targets": resolved_targets,
         "nodes": [dict(nodes[nid]) for nid in sorted(matched_node_ids)],
         "neighbors": {
             "depends_on": [_compact_node_summary(nodes[nid]) for nid in sorted(depends_on_ids)],
@@ -805,15 +740,10 @@ def build_spec_context_from_validated(
             "forbidden_deps": [_compact_node_summary(nodes[nid]) for nid in sorted(forbidden_ids)],
             "forbidden_by": [_compact_node_summary(nodes[nid]) for nid in sorted(forbidden_by_ids)],
         },
-        "capabilities": cap_list,
-        "decisions": dec_list,
-        "hazards": haz_list,
+        "capabilities": cap_list, "decisions": dec_list, "hazards": haz_list,
         "schemas": [dict(schemas[sp]) for sp in sorted(matched_schema_paths) if sp in schemas],
-        "contracts": sorted(matched_contract_paths),
-        "anti_specs": anti_specs,
-        "pending_decisions": pending_slice,
+        "contracts": sorted(matched_contract_paths), "anti_specs": anti_specs, "pending_decisions": pending_slice,
     }
-
 
 
 def render_context_markdown(ctx: Mapping[str, Any]) -> str:
@@ -1181,8 +1111,22 @@ def _load_sdid_ack_manifest(
     }
 
 
+def _git_diff_added_text(root: Path, merge_base: str, rel_posix: str) -> str:
+    cmd = ["git", "-C", str(root), "-c", "core.quotepath=false", "diff", "--no-ext-diff", "--unified=0", merge_base, "HEAD", "--", rel_posix]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False, timeout=15.0)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    if proc.returncode != 0:
+        return ""
+    return "\n".join(ln[1:] for ln in proc.stdout.splitlines() if ln.startswith("+") and not ln.startswith("+++"))
+
+
 def _spec_doc_mentions_drift(text: str, node_id: str, rel_posix: str, symbol: str) -> bool:
-    if rel_posix in text or Path(rel_posix).name in text:
+    if rel_posix in text:
+        return True
+    base_name = Path(rel_posix).name
+    if re.search(rf"(?<![A-Za-z0-9_]){re.escape(base_name)}(?![A-Za-z0-9_])", text):
         return True
     if re.search(rf"(?<![A-Za-z0-9_]){re.escape(node_id)}(?![A-Za-z0-9_])", text):
         return True
@@ -1295,14 +1239,36 @@ def audit_spec_api_drift_impl(
             changed_spec_files.append(new_p)
     changed_spec_set = set(changed_spec_files)
 
-    # Precompute linked spec docs & reopen-trigger metadata per node
+    # Precompute node-scoped spec docs (excluding shared schemas & shared ADRs from blanket waivers)
+    node_caps: Dict[str, Set[str]] = {
+        nid: set(node.get("capabilities") or ()) | {cid for cid, cap in caps_by_id.items() if cap.get("owner_node") == nid}
+        for nid, node in nodes_by_id.items()
+    }
+    schema_nodes: Dict[str, Set[str]] = {}
+    dec_nodes: Dict[str, Set[str]] = {}
+    node_decs: Dict[str, Set[str]] = {}
+    for nid, cap_ids in node_caps.items():
+        dids: Set[str] = set()
+        for cid in cap_ids:
+            cap = caps_by_id.get(cid)
+            if cap:
+                for sp in cap.get("schemas") or ():
+                    schema_nodes.setdefault(sp, set()).add(nid)
+                dids.update(cap.get("decisions") or ())
+        for did, dec in decs_by_id.items():
+            if set(dec.get("capabilities") or ()) & cap_ids:
+                dids.add(did)
+        node_decs[nid] = dids
+        for did in dids:
+            dec_nodes.setdefault(did, set()).add(nid)
+
+    shared_schema_paths: Set[str] = {sp for sp, nids in schema_nodes.items() if len(nids) > 1}
     linked_spec_paths: Dict[str, Set[str]] = {}
     linked_spec_hints: Dict[str, str] = {}
-    for nid, node in nodes_by_id.items():
+    for nid in nodes_by_id:
         paths: Set[str] = set()
         hint_ids: List[str] = []
-        cap_ids = set(node.get("capabilities") or ())
-        dec_ids: Set[str] = set()
+        cap_ids = node_caps[nid]
         for cid in sorted(cap_ids):
             cap = caps_by_id.get(cid)
             if not cap:
@@ -1310,14 +1276,12 @@ def audit_spec_api_drift_impl(
             hint_ids.append(cid)
             paths.add(cap["path"])
             paths.update(cap.get("contracts") or ())
-            paths.update(cap.get("schemas") or ())
-            dec_ids.update(cap.get("decisions") or ())
-        for did, dec in decs_by_id.items():
-            if set(dec.get("capabilities") or ()) & cap_ids:
-                dec_ids.add(did)
-        for did in sorted(dec_ids):
+            for sp in cap.get("schemas") or ():
+                if sp not in shared_schema_paths and len(schema_nodes.get(sp, ())) == 1:
+                    paths.add(sp)
+        for did in sorted(node_decs[nid]):
             dec = decs_by_id.get(did)
-            if dec:
+            if dec and len(dec_nodes.get(did, ())) == 1:
                 paths.add(dec["path"])
                 hint_ids.append(did)
         for hid, haz in hazards_by_id.items():
@@ -1328,12 +1292,12 @@ def audit_spec_api_drift_impl(
         linked_spec_paths[nid] = paths
         linked_spec_hints[nid] = ", ".join(hint_ids) if hint_ids else f"{spec_rel}/"
 
-    changed_spec_texts: Dict[str, str] = {}
+    changed_spec_added_texts: Dict[str, str] = {}
 
-    def _get_spec_text(sp: str) -> str:
-        if sp not in changed_spec_texts:
-            changed_spec_texts[sp] = _git_show_text(root, "HEAD", sp) or ""
-        return changed_spec_texts[sp]
+    def _get_spec_added_text(sp: str) -> str:
+        if sp not in changed_spec_added_texts:
+            changed_spec_added_texts[sp] = _git_diff_added_text(root, merge_base, sp)
+        return changed_spec_added_texts[sp]
 
     violations: List[str] = []
     drift_items: List[Tuple[str, int, str, str, str]] = []
@@ -1384,11 +1348,14 @@ def audit_spec_api_drift_impl(
     if not drift_items:
         return violations
 
+    mention_candidate_files = [
+        sp for sp in changed_spec_files if sp not in shared_schema_paths and not sp.endswith(".schema.json")
+    ]
     unresolved: List[Tuple[str, int, str, str, str]] = []
     for rel_p, lineno, kind, sym, nid in drift_items:
         if linked_spec_paths.get(nid, set()) & changed_spec_set:
             continue
-        if any(_spec_doc_mentions_drift(_get_spec_text(sp), nid, rel_p, sym) for sp in changed_spec_files):
+        if any(_spec_doc_mentions_drift(_get_spec_added_text(sp), nid, rel_p, sym) for sp in mention_candidate_files):
             continue
         if ack_obj is not None and (ack_obj["nodes"] is None or nid in ack_obj["nodes"]):
             continue
@@ -1460,52 +1427,82 @@ def audit_unmapped_source_roots_impl(
         if haz_top:
             skip_top_dirs.add(haz_top)
 
-    violations: List[str] = []
-    for entry in sorted(root.iterdir(), key=lambda p: p.name):
-        if not entry.is_dir() or entry.is_symlink():
-            continue
-        dir_name = entry.name
-        if dir_name.startswith(".") or dir_name in skip_top_dirs:
-            continue
-        manifests = [m for m in POLYGLOT_PROJECT_MANIFESTS if (entry / m).is_file()]
-        if not manifests:
-            continue
-
+    def _scan_unmapped_in_dir(scan_dir: Path, *, prune_dirs: frozenset[Path] | Set[Path] = frozenset()) -> Tuple[List[str], List[str]]:
         unmapped_files: List[str] = []
         unmapped_exts: Set[str] = set()
-        for dirpath, dirnames, filenames in os.walk(entry, followlinks=False):
+        for dirpath, dirnames, filenames in os.walk(scan_dir, followlinks=False):
             cur = Path(dirpath)
             dirnames[:] = sorted(
                 d
                 for d in dirnames
-                if not d.startswith(".") and d not in walk_skip_dirs and not (cur / d).is_symlink()
+                if not d.startswith(".")
+                and d not in walk_skip_dirs
+                and not (cur == root and d in skip_top_dirs)
+                and (cur / d) not in prune_dirs
+                and not (cur / d).is_symlink()
             )
             for fn in sorted(filenames):
                 ext = Path(fn).suffix.lower()
-                if ext not in polyglot_ext_set:
+                if ext not in polyglot_ext_set or ext in configured_exts:
                     continue
                 cand = cur / fn
                 if cand.is_symlink():
                     continue
                 rel = cand.relative_to(root).as_posix()
-                if ext in configured_exts:
-                    continue
                 if any(match_module_glob(rel, pat) for pat in ignore_globs):
                     continue
                 if any(match_module_glob(rel, g) for g in all_node_globs):
                     continue
                 unmapped_files.append(rel)
                 unmapped_exts.add(ext)
+        return unmapped_files, sorted(unmapped_exts)
 
-        if unmapped_files:
-            sorted_exts = sorted(unmapped_exts)
-            violations.append(
-                f"[SpecUnmappedSourceRoot] Top-level directory '{dir_name}/' "
-                f"(manifest(s): {', '.join(manifests)}) contains {len(unmapped_files)} unmapped source file(s) "
-                f"with extension(s) {sorted_exts} (e.g. {unmapped_files[0]}) not covered by "
-                f"spec.source_extensions, {spec_rel}/architecture/system_graph.json module_globs, "
-                "or spec.module_coverage_ignore_globs"
-            )
+    def _format_root_violation(scope_label: str, manifests: Sequence[str], unmapped: Sequence[str], exts: Sequence[str]) -> str:
+        return (
+            f"[SpecUnmappedSourceRoot] {scope_label} "
+            f"(manifest(s): {', '.join(manifests)}) contains {len(unmapped)} unmapped source file(s) "
+            f"with extension(s) {list(exts)} (e.g. {unmapped[0]}) not covered by "
+            f"spec.source_extensions, {spec_rel}/architecture/system_graph.json module_globs, "
+            "or spec.module_coverage_ignore_globs"
+        )
+
+    violations: List[str] = []
+    claimed_subroots: Set[Path] = set()
+    for entry in sorted(root.iterdir(), key=lambda p: p.name):
+        if not entry.is_dir() or entry.is_symlink():
+            continue
+        dir_name = entry.name
+        if dir_name.startswith(".") or dir_name in skip_top_dirs or dir_name in walk_skip_dirs:
+            continue
+        manifests = [m for m in POLYGLOT_PROJECT_MANIFESTS if (entry / m).is_file()]
+        if manifests:
+            claimed_subroots.add(entry)
+            unmapped_files, sorted_exts = _scan_unmapped_in_dir(entry)
+            if unmapped_files:
+                violations.append(_format_root_violation(f"Top-level directory '{dir_name}/'", manifests, unmapped_files, sorted_exts))
+            continue
+
+        for sub_entry in sorted(entry.iterdir(), key=lambda p: p.name):
+            if not sub_entry.is_dir() or sub_entry.is_symlink():
+                continue
+            sub_name = sub_entry.name
+            if sub_name.startswith(".") or sub_name in walk_skip_dirs:
+                continue
+            sub_manifests = [m for m in POLYGLOT_PROJECT_MANIFESTS if (sub_entry / m).is_file()]
+            if not sub_manifests:
+                continue
+            claimed_subroots.add(sub_entry)
+            unmapped_files, sorted_exts = _scan_unmapped_in_dir(sub_entry)
+            if unmapped_files:
+                violations.append(
+                    _format_root_violation(f"Workspace directory '{dir_name}/{sub_name}/'", sub_manifests, unmapped_files, sorted_exts)
+                )
+
+    root_manifests = [m for m in POLYGLOT_PROJECT_MANIFESTS if (root / m).is_file()]
+    if root_manifests:
+        unmapped_root_files, root_exts = _scan_unmapped_in_dir(root, prune_dirs=claimed_subroots)
+        if unmapped_root_files:
+            violations.append(_format_root_violation("Repository root './'", root_manifests, unmapped_root_files, root_exts))
 
     return violations
 
@@ -1526,6 +1523,50 @@ _TARGET_KIND_SUPPORTED_FIELDS: Dict[str, frozenset[str]] = {
 }
 _YAML_PLAIN_TOKEN_RE = re.compile(r"^[A-Za-z0-9_./:+@#=-]+$")
 _YAML_RESERVED_WORDS = frozenset({"true", "false", "null", "~", "nan", ".nan", "inf", "+inf", "-inf", ".inf", "+.inf", "-.inf"})
+_PENDING_TYPED_EVIDENCE_PREFIXES: Tuple[str, ...] = ("run:", "pr:", "issue:", "commit:", "doc:", "test:", "audit:")
+_PENDING_ISSUE_OR_PR_RE = re.compile(r"^(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#?([1-9][0-9]*)$")
+_PENDING_TICKET_KEY_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*-[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*$")
+_PENDING_COMMIT_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
+
+
+def _validate_pending_evidence_refs(refs: Sequence[str], *, root: Path, source: str) -> List[str]:
+    errs: List[str] = []
+    for ref in refs:
+        if not ref.startswith(_PENDING_TYPED_EVIDENCE_PREFIXES):
+            errs.append(
+                f"[SpecPendingFragment] {source}: evidence_ref {ref!r} must start with one of {_PENDING_TYPED_EVIDENCE_PREFIXES}"
+            )
+            continue
+        if ref.startswith("run:"):
+            if not ref[4:].strip():
+                errs.append(f"[SpecPendingFragment] {source}: empty run_id in evidence_ref {ref!r}")
+        elif ref.startswith("pr:"):
+            if not _PENDING_ISSUE_OR_PR_RE.match(ref[3:].strip()):
+                errs.append(f"[SpecPendingFragment] {source}: invalid pr evidence_ref {ref!r} (expected positive integer or owner/repo#N)")
+        elif ref.startswith("issue:"):
+            val = ref[6:].strip()
+            if not (_PENDING_ISSUE_OR_PR_RE.match(val) or _PENDING_TICKET_KEY_RE.match(val)):
+                errs.append(
+                    f"[SpecPendingFragment] {source}: invalid issue evidence_ref {ref!r} "
+                    "(expected positive integer, owner/repo#N, or ticket key)"
+                )
+        elif ref.startswith("commit:"):
+            if not _PENDING_COMMIT_SHA_RE.match(ref[7:].strip()):
+                errs.append(f"[SpecPendingFragment] {source}: invalid commit evidence_ref {ref!r} (expected 7-40 hex chars)")
+        else:
+            prefix, rel_target = ref.split(":", 1)
+            rel_target = rel_target.strip()
+            if not rel_target:
+                errs.append(f"[SpecPendingFragment] {source}: empty path in {prefix} evidence_ref {ref!r}")
+                continue
+            try:
+                resolved = resolve_inside_root(rel_target, root, field=f"evidence_refs[{prefix}]", source=source)
+            except SpecGuardError as exc:
+                errs.append(f"[SpecPendingFragment] {exc}")
+                continue
+            if not resolved.is_file():
+                errs.append(f"[SpecPendingFragment] {source}: {prefix} evidence_ref {ref!r} does not exist on disk")
+    return errs
 
 
 def _resolve_pending_dir(
@@ -1711,6 +1752,8 @@ def validate_pending_fragments_impl(
                 frag_errors.append(f"[SpecPendingFragment] {exc}")
                 continue
             if vals:
+                if field_name == "evidence_refs":
+                    frag_errors.extend(_validate_pending_evidence_refs(vals, root=root, source=rel))
                 structured[field_name] = vals
 
         if kind == "no_spec_change" and structured:
@@ -1842,9 +1885,9 @@ def _append_yaml_frontmatter_lists(
             if is_ref_list and isinstance(existing_raw, list)
             else [str(x).strip() for x in (existing_raw if isinstance(existing_raw, list) else [])]
         )
-        merged = list(existing)
-        seen = set(existing)
-        for item in additions:
+        merged: List[str] = []
+        seen: Set[str] = set()
+        for item in (*existing, *additions):
             norm_item = item[1:] if (is_ref_list and item.startswith("#") and item[1:].isdigit()) else item
             if norm_item not in seen:
                 seen.add(norm_item)
@@ -1858,16 +1901,20 @@ def _append_yaml_frontmatter_lists(
         if start_idx is not None:
             rhs = key_re.match(fm_lines[start_idx]).group(1).strip()  # type: ignore[union-attr]
             use_inline = is_ref_list and rhs.startswith("[")
+            is_block_header = not rhs or rhs.startswith("#")
             end_idx = start_idx + 1
             last_item_end = start_idx + 1
-            while end_idx < len(fm_lines):
+            while is_block_header and end_idx < len(fm_lines):
                 sub = fm_lines[end_idx]
                 sub_s = sub.strip()
-                if sub_s and not sub.startswith(" ") and not sub_s.startswith("#"):
-                    break
-                if sub_s.startswith("- ") or (sub.startswith(" ") and sub_s and not sub_s.startswith("#")):
+                if not sub_s or sub_s.startswith("#"):
+                    end_idx += 1
+                    continue
+                if sub_s.startswith("- ") or sub.startswith(" "):
                     last_item_end = end_idx + 1
-                end_idx += 1
+                    end_idx += 1
+                    continue
+                break
             fmt = _format_yaml_ref_token if is_ref_list else _format_yaml_string
             rendered = [f"{key}: [{', '.join(fmt(v) for v in merged)}]"] if use_inline else [f"{key}:", *[f"  - {fmt(v)}" for v in merged]]
             fm_lines[start_idx:last_item_end] = rendered

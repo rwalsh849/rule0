@@ -719,6 +719,10 @@ def verify_locked_checkpoints(
     require_vault_files: bool = False,
 ) -> Dict[str, Any]:
     """Verify SHA-256 integrity checksums, ledger run linkage, and vaulted read-only copies."""
+    if ledger_filename is not None:
+        explicit_ledger = _resolve_ledger_path(Path(bench_dir), ledger_filename)
+        if not explicit_ledger.is_file():
+            raise FileNotFoundError(f"Ledger file does not exist: {explicit_ledger}")
     lock_path = Path(bench_dir) / LOCKED_CHECKPOINTS_FILENAME
     if not lock_path.is_file():
         return {"ok": True, "lock_count": 0, "issues": []}
@@ -963,7 +967,10 @@ def detect_suspicious_metric_jumps(
     jump_threshold_pp: float = 20.0,
 ) -> List[str]:
     """Emit advisory warnings when a run jumps > `jump_threshold_pp` over a clean-split matched baseline."""
-    rows = load_ledger_entries(ledger_path)
+    path = Path(ledger_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"Ledger file does not exist: {path}")
+    rows = load_ledger_entries(path)
     baselines: Dict[str, Dict[str, Any]] = {}
     for rec in rows:
         if str(rec.get("status") or "").strip() != "baseline":
@@ -1115,7 +1122,10 @@ def write_ledger_markdown(
     title: str = "Experiment Ledger",
 ) -> Path:
     """Atomically render and write a deterministic Markdown summary of ``ledger_path``."""
-    rows = load_ledger_entries(Path(ledger_path))
+    path = Path(ledger_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"Ledger file does not exist: {path}")
+    rows = load_ledger_entries(path)
     content = render_ledger_markdown(rows, title=title)
     out = Path(markdown_path)
     _atomic_write_text(out, content)
@@ -1270,33 +1280,56 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _execute_ledger_cli(ledger_path: Path, args: argparse.Namespace) -> int:
+    if not ledger_path.is_file():
+        raise FileNotFoundError(f"Ledger file does not exist: {ledger_path}")
+
+    has_action = any(
+        (
+            bool(args.verify),
+            bool(args.list),
+            bool(args.verify_locks),
+            bool(args.check_split_audit),
+            bool(args.check_jumps),
+            bool(args.render_markdown),
+        )
+    )
+    if not has_action:
+        raise ValueError(
+            "At least one action flag is required "
+            "(--verify, --list, --verify-locks, --check-split-audit, --check-jumps, or --render-markdown)"
+        )
+    if args.verify_locks and not args.vault_root:
+        raise ValueError("--verify-locks requires --vault-root")
+
     exit_code = 0
+    action_results: Dict[str, Dict[str, Any]] = {}
     if args.verify:
         res = verify_ledger_file(ledger_path, check_prf1=not args.no_check_prf1)
-        print(json.dumps(res, indent=2))
+        action_results["verify"] = res
         if not res["ok"]:
             exit_code = 1
+        if not args.json:
+            print(json.dumps(res, indent=2, allow_nan=False))
     if args.list:
         rows = load_ledger_entries(ledger_path)
-        if args.json:
-            print(json.dumps({"ok": True, "row_count": len(rows), "rows": rows}, indent=2))
-        else:
+        action_results["list"] = {"ok": True, "row_count": len(rows), "rows": rows}
+        if not args.json:
             for row in rows:
                 print(
                     f"{row['run_id']}\t{row.get('status', '-')}\t{row.get('timestamp_utc', '-')}\t{row.get('title', '')}"
                 )
     if args.verify_locks:
-        if not args.vault_root:
-            raise ValueError("--verify-locks requires --vault-root")
         res = verify_locked_checkpoints(
             ledger_path.parent,
             vault_root=Path(args.vault_root),
             ledger_filename=ledger_path.name,
             require_vault_files=args.require_vault,
         )
-        print(json.dumps(res, indent=2))
+        action_results["verify_locks"] = res
         if not res["ok"]:
             exit_code = 1
+        if not args.json:
+            print(json.dumps(res, indent=2, allow_nan=False))
     if args.check_split_audit:
         viols = audit_ledger_split_provenance(
             ledger_path,
@@ -1306,18 +1339,34 @@ def _execute_ledger_cli(ledger_path: Path, args: argparse.Namespace) -> int:
             required_run_kinds=args.required_run_kind,
             exempt_run_kinds=args.exempt_run_kind,
         )
-        print(json.dumps({"ok": not viols, "violations": viols}, indent=2))
+        sa_res = {"ok": not viols, "violations": viols}
+        action_results["check_split_audit"] = sa_res
         if viols:
             exit_code = 1
+        if not args.json:
+            print(json.dumps(sa_res, indent=2, allow_nan=False))
     if args.check_jumps:
         advisories = detect_suspicious_metric_jumps(ledger_path, jump_threshold_pp=args.jump_threshold_pp)
-        print(json.dumps({"advisory_count": len(advisories), "advisories": advisories}, indent=2))
+        jump_res = {"advisory_count": len(advisories), "advisories": advisories}
+        action_results["check_jumps"] = {"ok": True, **jump_res}
+        if not args.json:
+            print(json.dumps(jump_res, indent=2, allow_nan=False))
     if args.render_markdown:
         written = write_ledger_markdown(ledger_path, Path(args.render_markdown))
-        if args.json:
-            print(json.dumps({"ok": True, "ledger": str(ledger_path), "markdown_path": str(written)}, indent=2))
-        else:
+        action_results["render_markdown"] = {"ok": True, "ledger": str(ledger_path), "markdown_path": str(written)}
+        if not args.json:
             print(f"Rendered ledger Markdown summary: {written}")
+
+    if args.json:
+        if len(action_results) == 1:
+            print(json.dumps(next(iter(action_results.values())), indent=2, allow_nan=False))
+        else:
+            combined: Dict[str, Any] = {
+                "ok": exit_code == 0,
+                "ledger": str(ledger_path),
+                **action_results,
+            }
+            print(json.dumps(combined, indent=2, allow_nan=False))
     return exit_code
 
 
