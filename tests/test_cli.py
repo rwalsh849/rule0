@@ -279,6 +279,127 @@ class TestInitSyncAndAssetMaterialization(unittest.TestCase):
             self.assertEqual(list(cfg.rule0.strict_src_dirs), ["backend/app"])
             self.assertEqual(cfg.train.base_branch, "integrate/train")
 
+    def test_init_flat_layout_discovers_packages_alongside_scripts_and_captures_ratchets(self) -> None:
+        # 1. Flat package + scripts/ + root setup.py: discovers both dirs, keeps myapp strict, captures ratchets.
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            (root / "myapp").mkdir()
+            (root / "scripts").mkdir()
+            (root / "tests").mkdir()
+            (root / "setup.py").write_text("from setuptools import setup\nsetup()\n", encoding="utf-8")
+            (root / "myapp" / "core.py").write_text(
+                "def risky() -> int:\n    try:\n        return 1\n    except Exception:\n        return 0\n",
+                encoding="utf-8",
+            )
+            (root / "scripts" / "tool.py").write_text("def main() -> int:\n    return 0\n", encoding="utf-8")
+            (root / "tests" / "test_core.py").write_text("x = 1\n", encoding="utf-8")
+
+            rc, _out, err = _run_cli(["init", "--repo-root", str(root), "--level", "1", "--skip-hooks"])
+            self.assertEqual(rc, 0, err)
+            cfg = load_config(root, require_config=True)
+            self.assertEqual(list(cfg.rule0.scan_dirs), ["myapp", "scripts"])
+            self.assertEqual(list(cfg.rule0.strict_src_dirs), ["myapp"])
+            self.assertEqual(cfg.rule0.ratchet_caps, {"broad_except": 1})
+
+            rc_chk, _out_chk, err_chk = _run_cli(["check", "--repo-root", str(root)])
+            self.assertEqual(rc_chk, 0, err_chk)
+
+        # 2. Package sorting after "scripts" (zpkg/) still selects zpkg as strict_src_dirs.
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            (root / "zpkg").mkdir()
+            (root / "scripts").mkdir()
+            (root / "zpkg" / "core.py").write_text("def ok() -> int:\n    return 1\n", encoding="utf-8")
+            (root / "scripts" / "tool.py").write_text("def run() -> int:\n    return 0\n", encoding="utf-8")
+
+            rc, _out, err = _run_cli(["init", "--repo-root", str(root), "--level", "1", "--skip-hooks"])
+            self.assertEqual(rc, 0, err)
+            cfg = load_config(root, require_config=True)
+            self.assertEqual(list(cfg.rule0.scan_dirs), ["scripts", "zpkg"])
+            self.assertEqual(list(cfg.rule0.strict_src_dirs), ["zpkg"])
+
+        # 3. Multi-package flat repo includes all top-level packages in strict_src_dirs.
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            (root / "alpha").mkdir()
+            (root / "beta").mkdir()
+            (root / "scripts").mkdir()
+            (root / "alpha" / "a.py").write_text("def a() -> int:\n    return 1\n", encoding="utf-8")
+            (root / "beta" / "b.py").write_text("def b() -> int:\n    return 2\n", encoding="utf-8")
+            (root / "scripts" / "tool.py").write_text("def run() -> int:\n    return 0\n", encoding="utf-8")
+
+            rc, _out, err = _run_cli(["init", "--repo-root", str(root), "--level", "1", "--skip-hooks"])
+            self.assertEqual(rc, 0, err)
+            cfg = load_config(root, require_config=True)
+            self.assertEqual(list(cfg.rule0.scan_dirs), ["alpha", "beta", "scripts"])
+            self.assertEqual(list(cfg.rule0.strict_src_dirs), ["alpha", "beta"])
+
+    def test_managed_hooks_resolve_venv_and_user_local_bin_under_minimal_path(self) -> None:
+        rendered = cli._render_managed_hook("pre-commit")
+        for expected_probe in (
+            "command -v rule0",
+            "$REPO_ROOT/.venv/bin/rule0",
+            "$REPO_ROOT/.local_env/venv/bin/rule0",
+            "$REPO_ROOT/backend/.venv/bin/rule0",
+            "${HOME:+$HOME/.local/bin/rule0}",
+            "/opt/homebrew/bin/rule0",
+            "/usr/local/bin/rule0",
+            "$REPO_ROOT/.venv/bin/python",
+        ):
+            self.assertIn(expected_probe, rendered)
+
+        if os.name == "nt":
+            return
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            _git(root, "init", "-b", "main")
+            written = cli._write_managed_hooks(root / ".git" / "hooks", only_existing_managed=False)
+            self.assertEqual(written, ["pre-commit", "pre-push"])
+
+            pre_commit = root / ".git" / "hooks" / "pre-commit"
+            pre_push = root / ".git" / "hooks" / "pre-push"
+
+            # 1. Mock executable at .venv/bin/rule0 works under minimal PATH with HOME unset.
+            venv_rule0 = root / ".venv" / "bin" / "rule0"
+            venv_rule0.parent.mkdir(parents=True)
+            venv_rule0.write_text("#!/bin/sh\necho \"venv-mock:$*\"\n", encoding="utf-8")
+            venv_rule0.chmod(0o755)
+
+            proc_venv = subprocess.run(
+                [str(pre_commit)],
+                cwd=root,
+                env={"PATH": "/usr/bin:/bin"},
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10.0,
+            )
+            self.assertEqual(proc_venv.returncode, 0, proc_venv.stderr)
+            self.assertIn("venv-mock:guard --repo-root", proc_venv.stdout)
+            self.assertIn("--staged", proc_venv.stdout)
+
+            # 2. Removing .venv/bin/rule0 falls through to $HOME/.local/bin/rule0 under minimal PATH.
+            venv_rule0.unlink()
+            fake_home = root / "fake_home"
+            home_rule0 = fake_home / ".local" / "bin" / "rule0"
+            home_rule0.parent.mkdir(parents=True)
+            home_rule0.write_text("#!/bin/sh\necho \"local-bin-mock:$*\"\n", encoding="utf-8")
+            home_rule0.chmod(0o755)
+
+            proc_home = subprocess.run(
+                [str(pre_push)],
+                cwd=root,
+                env={"PATH": "/usr/bin:/bin", "HOME": str(fake_home)},
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10.0,
+            )
+            self.assertEqual(proc_home.returncode, 0, proc_home.stderr)
+            self.assertIn("local-bin-mock:guard --repo-root", proc_home.stdout)
+            self.assertIn("--no-cache", proc_home.stdout)
+
     def test_init_refuses_to_clobber_custom_hooks_and_preserves_submodule_hooks(self) -> None:
         # 1. Existing non-rule0 .git/hooks/pre-commit fails closed without writing partial config.
         with tempfile.TemporaryDirectory() as td:
