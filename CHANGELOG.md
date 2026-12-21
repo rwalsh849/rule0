@@ -2,6 +2,22 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
+## 0.16.8 — Cold Baseline Scan Warnings, Clean `test_audit` CLI Errors & `PrivateImport` Scoping
+
+- **Zero-File Cold-Scan Warning & Directory Discovery (`rule0/guard.py` — PR #77, closes #74):**
+  - Added `_dir_contains_python_file()` and `_discover_unscanned_python_dirs()` so `build_brownfield_baseline_report()` detects top-level Python source roots (including `.` for root-script layouts) when configured `rule0.scan_dirs` matches `0` files.
+  - Exposes `configured_scan_dirs`, `suggested_scan_dirs`, and `warnings` in `--baseline-report` (JSON & text) and surfaces a Level-1 `configure_scan_dirs` recommendation in `build_adoption_advice()` (`--advise`).
+- **Clean `test_audit` CLI Error Boundary (`rule0/test_audit.py`, `tests/test_test_audit.py` — PR #77, closes #75):**
+  - Extracted `_execute_cli_audit()` and wrapped `main()` with a single `(FileNotFoundError, ValueError)` boundary emitting `{"ok": false, "repo_root": ..., "error": ...}` under `--json` or `ERROR: <msg>` on `stderr` with exit code `1` and no traceback, while keeping Python library functions (`audit_test_files_static()`, `run_unittest_timed()`, `parse_junit_xml()`, `load_timing_baseline()`, `load_config()`) raising directly.
+- **`[PrivateImport]` `TYPE_CHECKING` Guard & Intra-Package Toggle (`rule0/_guard_ast.py`, `rule0/config.py`, `spec/schemas/rule0_config.schema.json`, `rule0/guard.py` — PR #77, closes #76):**
+  - Always skips `ast.ImportFrom` descendants inside `if [mod.]TYPE_CHECKING:` bodies (excluding `else:`).
+  - Added typed boolean `rule0.allow_intra_package_private_imports` (default `false`); when `true`, allows relative imports (`level > 0`) and absolute imports within the file's outermost Python package (including PEP 517 `src/<pkg>/`) while still flagging cross-package private imports.
+  - Bumped `_AST_CACHE_VERSION` to `5`.
+
+### Upgrade Notes
+- **Drop-in backwards compatible** with `v0.16.7` for library callers and default `[PrivateImport]` enforcement (`rule0.allow_intra_package_private_imports` defaults to `false`).
+- **CLI & cache changes:** `rule0-test-audit` now catches `(FileNotFoundError, ValueError)` at the CLI boundary to exit `1` with structured JSON (`--json`) or `ERROR:` on `stderr` instead of a traceback (library functions keep raising); `guard.py --baseline-report` adds `configured_scan_dirs`, `suggested_scan_dirs`, and `warnings` on `0`-file scans; `[PrivateImport]` ignores `if [mod.]TYPE_CHECKING:` bodies; and `_AST_CACHE_VERSION` bumps to `5`.
+
 ## 0.16.7 — Fix `[SpecForbiddenImport]` False Positives From Package `source_roots` & Stdlib Shadowing
 
 - **Guarded `source_roots` Import Probing (`rule0/_spec_analysis.py`, `spec/capabilities/CAP-003.md`, `tests/test_spec.py` — PR #66):**

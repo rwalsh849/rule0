@@ -472,6 +472,28 @@ class TestConfig(unittest.TestCase):
                 with self.assertRaises(ConfigError, msg=f"Expected ConfigError for {bad!r}"):
                     load_config(root, require_config=True)
 
+    def test_allow_intra_package_private_imports_parsing_and_validation(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cfg_path = root / ".agents" / "rule0.json"
+            cfg_path.parent.mkdir(parents=True)
+
+            # Default is False
+            self.assertFalse(load_config(root).rule0.allow_intra_package_private_imports)
+
+            cfg_path.write_text(
+                json.dumps({"schema_version": "1.0", "rule0": {"allow_intra_package_private_imports": True}}),
+                encoding="utf-8",
+            )
+            self.assertTrue(load_config(root, require_config=True).rule0.allow_intra_package_private_imports)
+
+            cfg_path.write_text(
+                json.dumps({"schema_version": "1.0", "rule0": {"allow_intra_package_private_imports": "yes"}}),
+                encoding="utf-8",
+            )
+            with self.assertRaises(ConfigError):
+                load_config(root, require_config=True)
+
 
 if __name__ == "__main__":
     unittest.main()

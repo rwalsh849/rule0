@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
 from pathlib import Path
@@ -261,7 +261,17 @@ class TestTestAudit(unittest.TestCase):
                 encoding="utf-8",
             )
             with self.assertRaises(FileNotFoundError):
-                test_audit_main(["--repo-root", str(root), "--junit-xml", str(ok_xml), "--fail-on-budget"])
+                load_timing_baseline(root / "missing_base.json")
+            miss_out = io.StringIO()
+            miss_err = io.StringIO()
+            with redirect_stdout(miss_out), redirect_stderr(miss_err):
+                rc_miss = test_audit_main(
+                    ["--repo-root", str(root), "--junit-xml", str(ok_xml), "--fail-on-budget"]
+                )
+            self.assertEqual(rc_miss, 1)
+            self.assertIn("ERROR:", miss_err.getvalue())
+            self.assertIn("missing_base.json", miss_err.getvalue())
+            self.assertNotIn("Traceback", miss_err.getvalue())
 
     def test_static_scan_catches_aliased_subprocess_imports_and_fixtures(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -289,6 +299,33 @@ class TestTestAudit(unittest.TestCase):
             self.assertTrue(any("[TestSleepCall]" in v and "sleepy_fixture" in v for v in viols), viols)
             loop_hits = [v for v in viols if "[TestSubprocessLoop]" in v]
             self.assertEqual(len(loop_hits), 2, viols)
+
+    def test_cli_missing_test_dir_returns_clean_error_without_traceback(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            # Direct library call still fails closed with FileNotFoundError
+            with self.assertRaises(FileNotFoundError):
+                audit_test_files_static(root, test_dirs=("tests",))
+
+            # CLI --json emits structured JSON error and exits 1
+            out_buf = io.StringIO()
+            err_buf = io.StringIO()
+            with redirect_stdout(out_buf), redirect_stderr(err_buf):
+                rc_json = test_audit_main(["--repo-root", str(root), "--check-static", "--json"])
+            self.assertEqual(rc_json, 1)
+            payload = json.loads(out_buf.getvalue())
+            self.assertFalse(payload["ok"])
+            self.assertIn("Test directory does not exist", payload["error"])
+            self.assertEqual(err_buf.getvalue(), "")
+
+            # CLI text mode emits clean ERROR: on stderr without Traceback
+            out_buf2 = io.StringIO()
+            err_buf2 = io.StringIO()
+            with redirect_stdout(out_buf2), redirect_stderr(err_buf2):
+                rc_txt = test_audit_main(["--repo-root", str(root), "--check-static"])
+            self.assertEqual(rc_txt, 1)
+            self.assertIn("ERROR: Test directory does not exist", err_buf2.getvalue())
+            self.assertNotIn("Traceback", err_buf2.getvalue())
 
 
 if __name__ == "__main__":

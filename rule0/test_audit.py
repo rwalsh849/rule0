@@ -611,6 +611,21 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parser.parse_args(argv)
 
     root = Path(args.repo_root).resolve() if args.repo_root else Path.cwd().resolve()
+    try:
+        return _execute_cli_audit(root, args, parser)
+    except (FileNotFoundError, ValueError) as exc:
+        if args.json:
+            print(json.dumps({"ok": False, "repo_root": str(root), "error": str(exc)}, indent=2))
+        else:
+            print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+
+
+def _execute_cli_audit(
+    root: Path,
+    args: argparse.Namespace,
+    parser: argparse.ArgumentParser,
+) -> int:
     cfg: ProjectConfig = load_config(root, config_path=Path(args.config) if args.config else None)
     tcfg = cfg.test_audit
 

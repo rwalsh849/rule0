@@ -146,6 +146,7 @@ class Rule0Config:
     check_data_swallowers: bool = True
     check_auto_defaults: bool = True
     check_private_imports: bool = True
+    allow_intra_package_private_imports: bool = False
     check_hardcoded_paths_in_src: bool = True
     check_runtime_airgap: bool = True
     check_dockerignore_airgap: bool = False
@@ -317,6 +318,7 @@ _KNOWN_RULE0_KEYS = frozenset(
         "check_data_swallowers",
         "check_auto_defaults",
         "check_private_imports",
+        "allow_intra_package_private_imports",
         "check_hardcoded_paths_in_src",
         "check_runtime_airgap",
         "check_dockerignore_airgap",
@@ -574,6 +576,11 @@ def _parse_rule0_section(raw: Mapping[str, Any]) -> Rule0Config:
         check_private_imports=_require_bool(raw["check_private_imports"], "rule0.check_private_imports")
         if "check_private_imports" in raw
         else defaults.check_private_imports,
+        allow_intra_package_private_imports=_require_bool(
+            raw["allow_intra_package_private_imports"], "rule0.allow_intra_package_private_imports"
+        )
+        if "allow_intra_package_private_imports" in raw
+        else defaults.allow_intra_package_private_imports,
         check_hardcoded_paths_in_src=_require_bool(
             raw["check_hardcoded_paths_in_src"], "rule0.check_hardcoded_paths_in_src"
         )
