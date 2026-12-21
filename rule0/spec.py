@@ -34,9 +34,12 @@ if __package__ in (None, ""):
 
 from rule0._spec_analysis import (
     HAZARD_SEVERITY_ORDER as _HAZARD_SEVERITY_ORDER,
+    audit_spec_api_drift_impl,
     audit_spec_graph_imports_impl,
     audit_spec_module_coverage_impl,
+    audit_unmapped_source_roots_impl,
     build_spec_context_from_validated,
+    compute_spec_diff_sha256,
     group_hazards_by_node as _group_hazards_by_node,
     match_module_glob,
     md_cell as _md_cell,
@@ -1680,17 +1683,29 @@ def check_index_fresh(
 
 
 def audit_spec_graph_imports(
-    repo_root: Path,
-    *,
-    spec_dir: Optional[str] = None,
-    config: Optional[ProjectConfig] = None,
+    repo_root: Path, *, spec_dir: Optional[str] = None, config: Optional[ProjectConfig] = None, strict_undeclared_deps: bool = False,
 ) -> List[str]:
-    """Enforce `spec/architecture/system_graph.json` `forbidden_deps` against real Python AST imports."""
+    """Enforce `system_graph.json` `forbidden_deps` (and optional strict `depends_on`) against Python AST imports."""
     return audit_spec_graph_imports_impl(
-        repo_root,
-        validate_system_graph_fn=_validate_system_graph,
-        spec_dir=spec_dir,
-        config=config,
+        repo_root, validate_system_graph_fn=_validate_system_graph, spec_dir=spec_dir, config=config, strict_undeclared_deps=strict_undeclared_deps,
+    )
+
+
+def audit_spec_api_drift(
+    repo_root: Path, *, base_ref: str, spec_dir: Optional[str] = None, no_spec_change_manifest: Optional[Path | str] = None, config: Optional[ProjectConfig] = None,
+) -> List[str]:
+    """Fail closed when `<merge-base>..HEAD` adds public API symbols or modifies `UPPER_SNAKE_CASE` constants without spec sync."""
+    return audit_spec_api_drift_impl(
+        repo_root, base_ref=base_ref, validate_spec_fn=validate_spec, spec_dir=spec_dir, no_spec_change_manifest=no_spec_change_manifest, config=config,
+    )
+
+
+def audit_unmapped_source_roots(
+    repo_root: Path, *, spec_dir: Optional[str] = None, config: Optional[ProjectConfig] = None,
+) -> List[str]:
+    """Fail closed when top-level polyglot source roots carry unmapped non-Python source files."""
+    return audit_unmapped_source_roots_impl(
+        repo_root, validate_system_graph_fn=_validate_system_graph, spec_dir=spec_dir, config=config,
     )
 
 
@@ -1788,11 +1803,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Auto-discover ledger path(s) from .agents/rule0.json (spec.ledger_paths or ledger.default_ledger_relpath)",
     )
-    parser.add_argument(
-        "--check-graph-imports",
-        action="store_true",
-        help="Enforce system_graph.json forbidden_deps against Python AST imports using node module_globs",
-    )
+    parser.add_argument("--check-graph-imports", action="store_true", help="Enforce system_graph.json forbidden_deps against Python AST imports using node module_globs")
+    parser.add_argument("--strict-undeclared-deps", action="store_true", help="With --check-graph-imports, also fail closed on cross-node imports not declared in depends_on")
+    parser.add_argument("--check-api-drift", action="store_true", help="Fail closed when owned modules add public functions/classes or change UPPER_SNAKE_CASE constants without spec sync")
+    parser.add_argument("--base-ref", type=str, default=None, help="Base git ref for --check-api-drift (resolved via git merge-base <ref> HEAD)")
+    parser.add_argument("--no-spec-change-manifest", type=str, default=None, help="Optional diff-SHA-256-bound JSON manifest acknowledging no_spec_change (default: <spec_dir>/.sdid_ack.json)")
+    parser.add_argument("--check-polyglot-roots", action="store_true", help="Fail closed when top-level polyglot source roots contain unmapped non-Python source files")
     parser.add_argument(
         "--check-module-coverage",
         action="store_true",
@@ -1837,7 +1853,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     if args.disallow_ambiguous_ownership and not args.check_module_coverage:
         parser.error("--disallow-ambiguous-ownership requires --check-module-coverage")
-
+    if args.strict_undeclared_deps and not args.check_graph_imports:
+        parser.error("--strict-undeclared-deps requires --check-graph-imports")
+    if args.check_api_drift and not args.base_ref:
+        parser.error("--check-api-drift requires --base-ref")
+    if (args.base_ref or args.no_spec_change_manifest) and not args.check_api_drift:
+        parser.error("--base-ref and --no-spec-change-manifest require --check-api-drift")
     if args.include_bodies and not args.context_for:
         parser.error("--include-bodies requires --context-for")
 
@@ -1850,6 +1871,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             args.coverage_report,
             args.check_graph_imports,
             args.check_module_coverage,
+            args.check_api_drift,
+            args.check_polyglot_roots,
             args.pending_decisions,
             args.fail_on_blocking_decisions is not None,
             bool(args.context_for),
@@ -1857,8 +1880,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ):
         parser.error(
             "Specify at least one action: --check, --hazards, --compile-index, --check-index-fresh, "
-            "--coverage-report, --check-graph-imports, --check-module-coverage, "
-            "--pending-decisions, --fail-on-blocking-decisions, or --context-for"
+            "--coverage-report, --check-graph-imports, --check-module-coverage, --check-api-drift, "
+            "--check-polyglot-roots, --pending-decisions, --fail-on-blocking-decisions, or --context-for"
         )
 
     root = Path(args.repo_root).resolve()
@@ -2034,36 +2057,42 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 for err in fresh["errors"]:
                     print(f"INDEX STALE: {err}")
 
-    if args.check_graph_imports:
-        gi_violations = audit_spec_graph_imports(root, spec_dir=eff_spec_dir, config=cfg)
-        if gi_violations:
+    def _record_audit(key: str, violations: List[str], ok_msg: str) -> None:
+        nonlocal exit_code
+        if violations:
             exit_code = 1
         if args.json:
-            json_payload["check_graph_imports"] = {"ok": not gi_violations, "violations": gi_violations}
+            json_payload[key] = {"ok": not violations, "violations": violations}
+        elif not violations:
+            print(ok_msg)
         else:
-            if not gi_violations:
-                print(f"OK: 0 spec forbidden_deps import violations in {root}")
-            else:
-                for v in gi_violations:
-                    print(f"SPEC VIOLATION: {v}")
+            for v in violations:
+                print(f"SPEC VIOLATION: {v}")
 
-    if args.check_module_coverage:
-        mc_violations = audit_spec_module_coverage(
-            root,
-            spec_dir=eff_spec_dir,
-            config=cfg,
-            check_ambiguous=True if args.disallow_ambiguous_ownership else None,
+    if args.check_graph_imports:
+        _record_audit(
+            "check_graph_imports",
+            audit_spec_graph_imports(root, spec_dir=eff_spec_dir, config=cfg, strict_undeclared_deps=args.strict_undeclared_deps),
+            f"OK: 0 spec forbidden_deps import violations in {root}",
         )
-        if mc_violations:
-            exit_code = 1
-        if args.json:
-            json_payload["check_module_coverage"] = {"ok": not mc_violations, "violations": mc_violations}
-        else:
-            if not mc_violations:
-                print(f"OK: 0 spec module coverage violations in {root}")
-            else:
-                for v in mc_violations:
-                    print(f"SPEC VIOLATION: {v}")
+    if args.check_api_drift:
+        _record_audit(
+            "check_api_drift",
+            audit_spec_api_drift(root, base_ref=args.base_ref, spec_dir=eff_spec_dir, no_spec_change_manifest=args.no_spec_change_manifest, config=cfg),
+            f"OK: 0 spec API/constant drift violations against {args.base_ref}",
+        )
+    if args.check_polyglot_roots:
+        _record_audit(
+            "check_polyglot_roots",
+            audit_unmapped_source_roots(root, spec_dir=eff_spec_dir, config=cfg),
+            f"OK: 0 unmapped polyglot source root violations in {root}",
+        )
+    if args.check_module_coverage:
+        _record_audit(
+            "check_module_coverage",
+            audit_spec_module_coverage(root, spec_dir=eff_spec_dir, config=cfg, check_ambiguous=True if args.disallow_ambiguous_ownership else None),
+            f"OK: 0 spec module coverage violations in {root}",
+        )
 
     if args.context_for:
         ctx = query_spec_context(

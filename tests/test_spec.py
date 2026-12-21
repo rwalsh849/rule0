@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 
@@ -13,10 +14,13 @@ from rule0.guard import audit_repo_rule0_invariants
 from rule0.ledger import upsert_experiment_run
 from rule0.spec import (
     SpecGuardError,
+    audit_spec_api_drift,
     audit_spec_graph_imports,
     audit_spec_module_coverage,
+    audit_unmapped_source_roots,
     check_index_fresh,
     compile_index,
+    compute_spec_diff_sha256,
     main as spec_guard_main,
     match_module_glob,
     parse_yaml_subset_frontmatter,
@@ -2330,6 +2334,488 @@ class TestSpecGuard(unittest.TestCase):
                 encoding="utf-8",
             )
             rc_ok, out_ok = _run_cli(["--repo-root", str(root_b), "--check", "--verify-ledger", "--json"])
+            self.assertEqual(rc_ok, 0, out_ok)
+            self.assertTrue(json.loads(out_ok)["ok"])
+
+
+def _git_run(root: Path, *args: str) -> str:
+    proc = subprocess.run(
+        ["git", "-C", str(root), *args],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=15.0,
+    )
+    return proc.stdout.strip()
+
+
+def _init_git_spec_repo(root: Path, *, monorepo: bool = False) -> None:
+    _write_valid_spec_fixture(root, with_ledger=False)
+    src_glob = "backend/core/*.py" if monorepo else "src/core/*.py"
+    edge_glob = "backend/edge/*.py" if monorepo else "src/edge/*.py"
+    (root / "spec" / "architecture" / "system_graph.json").write_text(
+        json.dumps(
+            {
+                "nodes": [
+                    {
+                        "id": "core_kernel",
+                        "name": "Core Kernel",
+                        "tier": "core",
+                        "purpose": "Deterministic core state machine",
+                        "depends_on": [],
+                        "forbidden_deps": ["edge_adapter"],
+                        "capabilities": ["CAP-001"],
+                        "module_globs": [src_glob],
+                    },
+                    {
+                        "id": "edge_adapter",
+                        "name": "Edge Adapter",
+                        "tier": "adapter",
+                        "purpose": "External transport adapter",
+                        "depends_on": ["core_kernel"],
+                        "forbidden_deps": [],
+                        "capabilities": [],
+                        "module_globs": [edge_glob],
+                    },
+                ]
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    if monorepo:
+        (root / ".agents").mkdir(exist_ok=True)
+        (root / ".agents" / "rule0.json").write_text(
+            json.dumps(
+                {
+                    "schema_version": "1.0",
+                    "rule0": {"scan_dirs": ["backend"], "strict_src_dirs": ["backend"]},
+                    "spec": {"spec_dir": "spec"},
+                }
+            ),
+            encoding="utf-8",
+        )
+        (root / "backend" / "core").mkdir(parents=True)
+        (root / "backend" / "edge").mkdir(parents=True)
+        (root / "backend" / "core" / "engine.py").write_text(
+            "DEFAULT_TIMEOUT_MS = 500\n\ndef existing_fn() -> int:\n    return DEFAULT_TIMEOUT_MS\n",
+            encoding="utf-8",
+        )
+        (root / "backend" / "edge" / "client.py").write_text("CLIENT_VERSION = 1\n", encoding="utf-8")
+    else:
+        (root / "src" / "core").mkdir(parents=True)
+        (root / "src" / "edge").mkdir(parents=True)
+        (root / "src" / "core" / "engine.py").write_text(
+            "DEFAULT_TIMEOUT_MS = 500\nMAX_RETRIES: int = 3\n\ndef existing_fn() -> int:\n    return DEFAULT_TIMEOUT_MS\n",
+            encoding="utf-8",
+        )
+        (root / "src" / "edge" / "client.py").write_text("CLIENT_VERSION = 1\n", encoding="utf-8")
+
+    _git_run(root, "init", "-b", "main")
+    _git_run(root, "config", "user.email", "test@example.com")
+    _git_run(root, "config", "user.name", "Test Author")
+    _git_run(root, "add", ".")
+    _git_run(root, "commit", "-m", "chore: initial baseline")
+
+
+class TestSpecStrictDepsApiDriftAndPolyglotRoots(unittest.TestCase):
+    def test_strict_undeclared_deps_enforces_depends_on_across_profiles(self) -> None:
+        # Profile A: single-package (src/ + scripts/)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write_valid_spec_fixture(root, with_ledger=False)
+            (root / "spec" / "architecture" / "system_graph.json").write_text(
+                json.dumps(
+                    {
+                        "nodes": [
+                            {
+                                "id": "core_kernel",
+                                "name": "Core Kernel",
+                                "tier": "core",
+                                "purpose": "Core",
+                                "depends_on": [],
+                                "forbidden_deps": ["edge_adapter"],
+                                "capabilities": ["CAP-001"],
+                                "module_globs": ["src/core/*.py"],
+                            },
+                            {
+                                "id": "helper_lib",
+                                "name": "Helper Lib",
+                                "tier": "domain",
+                                "purpose": "Helper",
+                                "depends_on": [],
+                                "forbidden_deps": [],
+                                "capabilities": [],
+                                "module_globs": ["src/helper/*.py"],
+                            },
+                            {
+                                "id": "edge_adapter",
+                                "name": "Edge Adapter",
+                                "tier": "adapter",
+                                "purpose": "Adapter",
+                                "depends_on": ["core_kernel"],
+                                "forbidden_deps": [],
+                                "capabilities": [],
+                                "module_globs": ["src/edge/*.py"],
+                            },
+                        ]
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            for pkg in ("src", "src/core", "src/helper", "src/edge"):
+                (root / pkg).mkdir(parents=True, exist_ok=True)
+                (root / pkg / "__init__.py").write_text("", encoding="utf-8")
+            (root / "src" / "core" / "a.py").write_text("VAL = 1\n", encoding="utf-8")
+            (root / "src" / "core" / "b.py").write_text(
+                "from src.core import a\n"
+                "from src.helper import util\n"
+                "from src.edge import api\n",
+                encoding="utf-8",
+            )
+            (root / "src" / "helper" / "util.py").write_text("U = 1\n", encoding="utf-8")
+            (root / "src" / "edge" / "api.py").write_text(
+                "from src.core import a\n"
+                "from src.helper import util  # rule0-ok: intentional bridge\n",
+                encoding="utf-8",
+            )
+
+            # Default mode checks only forbidden_deps
+            default_viols = audit_spec_graph_imports(root)
+            self.assertEqual(len(default_viols), 1, default_viols)
+            self.assertIn("[SpecForbiddenImport]", default_viols[0])
+            self.assertIn("node 'edge_adapter'", default_viols[0])
+
+            # Strict mode adds [SpecUndeclaredImport] for helper_lib without double-reporting forbidden edge_adapter
+            strict_viols = audit_spec_graph_imports(root, strict_undeclared_deps=True)
+            self.assertEqual(len(strict_viols), 2, strict_viols)
+            self.assertTrue(any("[SpecUndeclaredImport]" in v and "node 'helper_lib'" in v for v in strict_viols))
+            self.assertTrue(any("[SpecForbiddenImport]" in v and "node 'edge_adapter'" in v for v in strict_viols))
+            self.assertFalse(any("[SpecUndeclaredImport]" in v and "node 'edge_adapter'" in v for v in strict_viols))
+            # Intra-node (core->core), declared depends_on (edge->core), and # rule0-ok line are clean
+            self.assertFalse(any("src/edge/api.py" in v for v in strict_viols))
+
+            # CLI wiring & parser guard
+            rc, out = _run_cli(["--repo-root", str(root), "--check-graph-imports", "--strict-undeclared-deps", "--json"])
+            self.assertEqual(rc, 1, out)
+            payload = json.loads(out)
+            self.assertFalse(payload["ok"])
+            self.assertEqual(len(payload["check_graph_imports"]["violations"]), 2)
+
+            with contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as cm:
+                    spec_guard_main(["--repo-root", str(root), "--strict-undeclared-deps"])
+            self.assertEqual(cm.exception.code, 2)
+
+        # Profile B: monorepo (backend/ + frontend/) with undeclared import on node having empty forbidden_deps
+        with tempfile.TemporaryDirectory() as td:
+            root_b = Path(td)
+            _write_valid_spec_fixture(root_b, with_ledger=False)
+            (root_b / ".agents").mkdir()
+            (root_b / ".agents" / "rule0.json").write_text(
+                json.dumps({"schema_version": "1.0", "rule0": {"scan_dirs": ["backend"], "strict_src_dirs": ["backend"]}}),
+                encoding="utf-8",
+            )
+            (root_b / "spec" / "architecture" / "system_graph.json").write_text(
+                json.dumps(
+                    {
+                        "nodes": [
+                            {
+                                "id": "core_kernel",
+                                "name": "Core",
+                                "tier": "core",
+                                "purpose": "Core",
+                                "depends_on": [],
+                                "forbidden_deps": [],
+                                "capabilities": ["CAP-001"],
+                                "module_globs": ["backend/core/*.py"],
+                            },
+                            {
+                                "id": "edge_adapter",
+                                "name": "Edge",
+                                "tier": "adapter",
+                                "purpose": "Edge",
+                                "depends_on": [],
+                                "forbidden_deps": [],
+                                "capabilities": [],
+                                "module_globs": ["backend/edge/*.py"],
+                            },
+                        ]
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            for pkg in ("backend", "backend/core", "backend/edge"):
+                (root_b / pkg).mkdir(parents=True, exist_ok=True)
+                (root_b / pkg / "__init__.py").write_text("", encoding="utf-8")
+            (root_b / "backend" / "core" / "svc.py").write_text("X = 1\n", encoding="utf-8")
+            (root_b / "backend" / "edge" / "handler.py").write_text("from backend.core import svc\n", encoding="utf-8")
+
+            self.assertEqual(audit_spec_graph_imports(root_b), [])
+            viols_b = audit_spec_graph_imports(root_b, strict_undeclared_deps=True)
+            self.assertEqual(len(viols_b), 1, viols_b)
+            self.assertIn("[SpecUndeclaredImport]", viols_b[0])
+            self.assertIn("node 'edge_adapter'", viols_b[0])
+            self.assertIn("node 'core_kernel'", viols_b[0])
+
+    def test_api_drift_detects_public_symbols_constants_and_ignores_private_helpers(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _init_git_spec_repo(root)
+
+            # Fail closed on unresolvable base ref or option-injection ref
+            bad_ref_viols = audit_spec_api_drift(root, base_ref="nonexistent-ref-xyz")
+            self.assertEqual(len(bad_ref_viols), 1)
+            self.assertIn("[SpecApiDrift]", bad_ref_viols[0])
+            dash_ref_viols = audit_spec_api_drift(root, base_ref="--all")
+            self.assertEqual(len(dash_ref_viols), 1)
+            self.assertIn("[SpecApiDrift]", dash_ref_viols[0])
+
+            # Branch off main; private helpers & unchanged constant formatting must pass cleanly
+            _git_run(root, "checkout", "-b", "feat/drift-test")
+            (root / "src" / "core" / "engine.py").write_text(
+                "DEFAULT_TIMEOUT_MS = 500  # formatting/comment only\n"
+                "MAX_RETRIES: int = 3\n"
+                "_PRIVATE_CONST = 99\n"
+                "local_var = 'ignored'\n\n"
+                "def _private_helper() -> int:\n    return _PRIVATE_CONST\n\n"
+                "class _PrivateBox:\n    pass\n\n"
+                "def existing_fn() -> int:\n    return DEFAULT_TIMEOUT_MS\n",
+                encoding="utf-8",
+            )
+            _git_run(root, "commit", "-am", "refactor: private helpers only")
+            self.assertEqual(audit_spec_api_drift(root, base_ref="main"), [])
+
+            # Advance main independently (merge-base check per Probe 6: unrelated commit on main must not trigger drift)
+            _git_run(root, "checkout", "main")
+            (root / "src" / "edge" / "client.py").write_text(
+                "CLIENT_VERSION = 2\n\ndef main_only_fn() -> None:\n    pass\n",
+                encoding="utf-8",
+            )
+            _git_run(root, "commit", "-am", "feat: advance main independently")
+            _git_run(root, "checkout", "feat/drift-test")
+            self.assertEqual(audit_spec_api_drift(root, base_ref="main"), [])
+
+            # Now add public func, async func, public class, and modify/add UPPER_SNAKE_CASE constants
+            (root / "src" / "core" / "engine.py").write_text(
+                "DEFAULT_TIMEOUT_MS = 750\n"
+                "MAX_RETRIES: int = 5\n"
+                "NEW_LIMIT = 42\n\n"
+                "def existing_fn() -> int:\n    return DEFAULT_TIMEOUT_MS\n\n"
+                "def new_public_api() -> int:\n    return NEW_LIMIT\n\n"
+                "async def new_async_api() -> int:\n    return MAX_RETRIES\n\n"
+                "class PublicSupervisor:\n    pass\n",
+                encoding="utf-8",
+            )
+            _git_run(root, "commit", "-am", "feat: add public api and bump defaults")
+
+            viols = audit_spec_api_drift(root, base_ref="main")
+            self.assertEqual(len(viols), 6, viols)
+            joined = "\n".join(viols)
+            for expected_fragment in (
+                "(const `DEFAULT_TIMEOUT_MS`, node 'core_kernel')",
+                "(const `MAX_RETRIES`, node 'core_kernel')",
+                "(const `NEW_LIMIT`, node 'core_kernel')",
+                "(func `new_public_api`, node 'core_kernel')",
+                "(func `new_async_api`, node 'core_kernel')",
+                "(class `PublicSupervisor`, node 'core_kernel')",
+            ):
+                self.assertIn(expected_fragment, joined)
+            # Ensure main-only symbol did NOT leak into feature branch drift
+            self.assertNotIn("main_only_fn", joined)
+
+    def test_api_drift_satisfied_by_spec_update_or_diff_sha_bound_ack(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _init_git_spec_repo(root, monorepo=True)
+            _git_run(root, "checkout", "-b", "feat/ack-and-sync")
+
+            (root / "backend" / "core" / "engine.py").write_text(
+                "DEFAULT_TIMEOUT_MS = 900\n\ndef existing_fn() -> int:\n    return DEFAULT_TIMEOUT_MS\n\n"
+                "def launch_watchdog() -> bool:\n    return True\n",
+                encoding="utf-8",
+            )
+            _git_run(root, "commit", "-am", "feat: change timeout and add launch_watchdog")
+
+            # 1. Corrupt JSON or stale/mismatched SHA in spec/.sdid_ack.json MUST fail closed
+            ack_path = root / "spec" / ".sdid_ack.json"
+            ack_path.write_text("{corrupt json", encoding="utf-8")
+            corrupt_viols = audit_spec_api_drift(root, base_ref="main")
+            self.assertTrue(any("Failed reading no_spec_change manifest" in v for v in corrupt_viols), corrupt_viols)
+
+            ack_path.write_text(
+                json.dumps({"diff_sha256": "0" * 64, "no_spec_change": "stale sha"}),
+                encoding="utf-8",
+            )
+            stale_viols = audit_spec_api_drift(root, base_ref="main")
+            self.assertTrue(any("Stale or mismatched diff_sha256" in v for v in stale_viols), stale_viols)
+            self.assertTrue(any("launch_watchdog" in v for v in stale_viols), stale_viols)
+
+            # 2. Matching SHA with empty rationale MUST fail closed
+            diff_sha = compute_spec_diff_sha256(root, "main")
+            ack_path.write_text(
+                json.dumps({"diff_sha256": diff_sha, "no_spec_change": "   "}),
+                encoding="utf-8",
+            )
+            empty_rat_viols = audit_spec_api_drift(root, base_ref="main")
+            self.assertTrue(any("non-empty string 'no_spec_change'" in v for v in empty_rat_viols), empty_rat_viols)
+
+            # 3. Matching SHA with valid rationale committed in spec/.sdid_ack.json satisfies drift cleanly
+            ack_path.write_text(
+                json.dumps({"diff_sha256": diff_sha, "no_spec_change": "Deferred to promotion-gate SDID distill"}),
+                encoding="utf-8",
+            )
+            _git_run(root, "add", "spec/.sdid_ack.json")
+            _git_run(root, "commit", "-m", "chore: stamp diff-SHA-bound sdid ack")
+            rc_ack, out_ack = _run_cli(["--repo-root", str(root), "--check-api-drift", "--base-ref", "main", "--json"])
+            self.assertEqual(rc_ack, 0, out_ack)
+            self.assertTrue(json.loads(out_ack)["ok"])
+
+            # 4. External --no-spec-change-manifest with no_spec_change=true + rationale also works, and missing path fails closed
+            ext_manifest = root.parent / "ext_sdid_ack.json"
+            ext_manifest.write_text(
+                json.dumps({"diff_sha256": diff_sha, "no_spec_change": True, "rationale": "Internal rollout"}),
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                audit_spec_api_drift(root, base_ref="main", no_spec_change_manifest=ext_manifest),
+                [],
+            )
+            missing_viols = audit_spec_api_drift(root, base_ref="main", no_spec_change_manifest=root.parent / "missing.json")
+            self.assertTrue(any("does not exist" in v for v in missing_viols), missing_viols)
+
+            # 5. Any subsequent code edit invalidates the committed diff SHA (fail closed!)
+            (root / "backend" / "core" / "engine.py").write_text(
+                "DEFAULT_TIMEOUT_MS = 950\n\ndef existing_fn() -> int:\n    return DEFAULT_TIMEOUT_MS\n\n"
+                "def launch_watchdog() -> bool:\n    return True\n",
+                encoding="utf-8",
+            )
+            _git_run(root, "commit", "-am", "feat: bump timeout again without refreshing ack")
+            stale_after_edit = audit_spec_api_drift(root, base_ref="main")
+            self.assertTrue(any("Stale or mismatched diff_sha256" in v for v in stale_after_edit), stale_after_edit)
+
+            # 5b. Editing ONLY compiled SPEC_INDEX.md or an unrelated spec doc MUST NOT satisfy drift
+            ack_path.unlink()
+            (root / "spec" / "SPEC_INDEX.md").write_text("# dummy index edit\n", encoding="utf-8")
+            (root / "spec" / "contracts" / "CONTRACT-999-unrelated.md").write_text(
+                "# Unrelated Contract\n\nNo mention of touched subsystem.\n",
+                encoding="utf-8",
+            )
+            _git_run(root, "add", "-A")
+            _git_run(root, "commit", "-m", "docs: unrelated spec touch")
+            unrelated_viols = audit_spec_api_drift(root, base_ref="main")
+            self.assertTrue(any("launch_watchdog" in v for v in unrelated_viols), unrelated_viols)
+
+            # 6. Updating owning CAP-001.md satisfies drift cleanly
+            cap1 = root / "spec" / "capabilities" / "CAP-001.md"
+            cap1.write_text(
+                cap1.read_text(encoding="utf-8") + "\nUpdated timeout to 950 ms and added launch_watchdog().\n",
+                encoding="utf-8",
+            )
+            _git_run(root, "add", "-A")
+            _git_run(root, "commit", "-m", "docs(sdid): sync CAP-001 with timeout and launch_watchdog")
+            self.assertEqual(audit_spec_api_drift(root, base_ref="main"), [])
+
+            # CLI parser guards for --check-api-drift / --base-ref / --no-spec-change-manifest
+            with contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as cm1:
+                    spec_guard_main(["--repo-root", str(root), "--check-api-drift"])
+                with self.assertRaises(SystemExit) as cm2:
+                    spec_guard_main(["--repo-root", str(root), "--base-ref", "main"])
+            self.assertEqual(cm1.exception.code, 2)
+            self.assertEqual(cm2.exception.code, 2)
+
+    def test_polyglot_roots_detects_unmapped_rust_ts_go_and_allows_mapped_or_configured(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write_valid_spec_fixture(root, with_ledger=False)
+
+            # Unmapped Rust, TypeScript, and Go top-level roots
+            (root / "rust_core" / "src").mkdir(parents=True)
+            (root / "rust_core" / "Cargo.toml").write_text('[package]\nname = "rust_core"\n', encoding="utf-8")
+            (root / "rust_core" / "src" / "lib.rs").write_text("pub fn ok() -> bool { true }\n", encoding="utf-8")
+
+            (root / "frontend" / "src").mkdir(parents=True)
+            (root / "frontend" / "package.json").write_text('{"name": "frontend"}\n', encoding="utf-8")
+            (root / "frontend" / "src" / "index.ts").write_text("export const x = 1;\n", encoding="utf-8")
+
+            (root / "go_worker").mkdir(parents=True)
+            (root / "go_worker" / "go.mod").write_text("module example.com/worker\n", encoding="utf-8")
+            (root / "go_worker" / "main.go").write_text("package main\nfunc main() {}\n", encoding="utf-8")
+
+            # Ignored / tooling-only dirs MUST NOT false-positive
+            (root / "docs" / "demo").mkdir(parents=True)
+            (root / "docs" / "package.json").write_text('{"name": "docs"}\n', encoding="utf-8")
+            (root / "docs" / "demo" / "sample.ts").write_text("export const d = 1;\n", encoding="utf-8")
+            (root / "tooling_cfg").mkdir(parents=True)
+            (root / "tooling_cfg" / "package.json").write_text('{"name": "cfg-only"}\n', encoding="utf-8")
+
+            rc_fail, out_fail = _run_cli(["--repo-root", str(root), "--check-polyglot-roots", "--json"])
+            self.assertEqual(rc_fail, 1, out_fail)
+            viols = json.loads(out_fail)["check_polyglot_roots"]["violations"]
+            self.assertEqual(len(viols), 3, viols)
+            joined = "\n".join(viols)
+            self.assertIn("[SpecUnmappedSourceRoot] Top-level directory 'rust_core/'", joined)
+            self.assertIn("Cargo.toml", joined)
+            self.assertIn(".rs", joined)
+            self.assertIn("Top-level directory 'frontend/'", joined)
+            self.assertIn("package.json", joined)
+            self.assertIn(".ts", joined)
+            self.assertIn("Top-level directory 'go_worker/'", joined)
+            self.assertIn("go.mod", joined)
+            self.assertIn(".go", joined)
+            self.assertNotIn("docs/", joined)
+            self.assertNotIn("tooling_cfg/", joined)
+
+            # Now map rust_core/** in system_graph.json, add .ts to spec.source_extensions, and ignore go_worker/**
+            (root / "spec" / "architecture" / "system_graph.json").write_text(
+                json.dumps(
+                    {
+                        "nodes": [
+                            {
+                                "id": "core_kernel",
+                                "name": "Core Kernel",
+                                "tier": "core",
+                                "purpose": "Core + Rust crate",
+                                "depends_on": [],
+                                "forbidden_deps": ["edge_adapter"],
+                                "capabilities": ["CAP-001"],
+                                "module_globs": ["rust_core/**"],
+                            },
+                            {
+                                "id": "edge_adapter",
+                                "name": "Edge Adapter",
+                                "tier": "adapter",
+                                "purpose": "Adapter",
+                                "depends_on": ["core_kernel"],
+                                "forbidden_deps": [],
+                                "capabilities": [],
+                            },
+                        ]
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            (root / ".agents").mkdir(exist_ok=True)
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "spec": {
+                            "spec_dir": "spec",
+                            "source_extensions": [".py", ".ts"],
+                            "module_coverage_ignore_globs": ["**/__init__.py", "go_worker/**"],
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            self.assertEqual(audit_unmapped_source_roots(root), [])
+            rc_ok, out_ok = _run_cli(["--repo-root", str(root), "--check-polyglot-roots", "--json"])
             self.assertEqual(rc_ok, 0, out_ok)
             self.assertTrue(json.loads(out_ok)["ok"])
 
