@@ -56,7 +56,7 @@ spec/
 
 ### Layer 3 — `spec/capabilities/CAP-*.md`
 - **Required frontmatter:** `id` (must match filename stem), `title`, `status`, `owner_node` (must exist in `system_graph.json`), `tier` (in tier allowlist), `schemas` (list of repo-relative schema paths), `decisions` (list of `DEC-*` IDs), `contracts` (list of repo-relative contract paths), `source_issues` (list of issue numbers/IDs), `source_prs` (list of PR numbers/IDs).
-- **Optional frontmatter:** `verification_tests` (list of repo-relative existing test paths, validated for path confinement and on-disk existence whenever present; required non-empty when transitioning `status: provisional -> accepted` across `--base-ref`).
+- **Optional frontmatter:** `verification_tests` (list of repo-relative existing test paths or Python AST node IDs `path/to/test_file.py::TestClass::test_method` / `path/to/test_file.py::test_fn`, validated for path confinement and on-disk/AST existence with `[SpecMissingVerificationTest]`; required non-empty when transitioning `status: provisional -> accepted` across `--base-ref`), and `negative_verification_tests` (optional list of node IDs verified via Python AST to contain at least one negative/rejection assertion).
 - **Required body headings:**
   - `## Purpose & Behavior`
   - `## Fail-Closed Invariants`
@@ -77,7 +77,7 @@ spec/
   - `anti_specs` (list of explicitly rejected approaches/parameters that must NOT be rebuilt)
   - `capabilities` (list of `CAP-*` IDs, symmetric with `CAP.decisions`)
   - `source_issues`, `source_prs` (lists of issue/PR numbers/IDs)
-  - Optional `verification_tests` (list of repo-relative existing test paths, validated for path confinement and on-disk existence whenever present; required non-empty when transitioning `status: provisional -> accepted` across `--base-ref`)
+  - Optional `verification_tests` (list of repo-relative existing test paths or Python AST node IDs `file.py::...::test_fn`, validated for path confinement and on-disk/AST existence with `[SpecMissingVerificationTest]`; required non-empty when transitioning `status: provisional -> accepted` across `--base-ref`) and `negative_verification_tests` (node IDs verified via Python AST to contain negative/rejection assertions; required non-empty on `provisional -> accepted` transitions for `DEC-*` with non-empty `anti_specs`, while preserving backwards compatibility with already-`accepted` legacy ADRs).
 - **Pending decisions & open questions (fail-closed anti-bloat fields):**
   - Use `status: pending_decision` for an entire unresolved ADR, or add optional `open_questions` (list of flat mapping entries) on any `DEC-*.md` (e.g., an `accepted` ADR carrying 1–2 unresolved `ASK_USER` choices).
   - Every `pending_decision` ADR and every `open_questions` entry MUST declare:
@@ -100,8 +100,8 @@ spec/
 
 ### Optional Layer 6 — `spec/hazards/HAZ-*.md` (Hazard / FMEA Registry)
 - Opt-in via `spec.hazards_dir` in `.agents/rule0.json` (or `--hazards-dir`) — or auto-discovered whenever `spec/hazards/` exists. Absent default `spec/hazards/` leaves 5-layer compiled indexes completely unchanged.
-- **Required frontmatter:** `id` (`HAZ-<DOMAIN>-<NN>`, matching filename stem, unique), `title`, `severity` (`critical` | `high` | `medium` | `low`), `status` (`mitigated` | `accepted_risk` | `open`), `affected_nodes` (non-empty list of node IDs in `system_graph.json`), `capabilities` (list of `CAP-*` IDs), `mitigated_by_decisions` (list of `DEC-*` IDs), `mitigating_contracts` (list of repo-relative existing contract paths), `verification_tests` (list of repo-relative existing test paths), `reopen_triggers` (non-empty list of conditions). Optional `tracking_issues` (issue IDs, ticket keys, or URLs).
-- **Fail-closed validation (`--check`):** rejects broken node/CAP/DEC/contract/test references (including path-traversal escapes), empty bodies, `status: mitigated` with empty `mitigated_by_decisions` or `verification_tests`, and `status: open` with `severity` in `critical`/`high` and empty `tracking_issues`.
+- **Required frontmatter:** `id` (`HAZ-<DOMAIN>-<NN>`, matching filename stem, unique), `title`, `severity` (`critical` | `high` | `medium` | `low`), `status` (`mitigated` | `accepted_risk` | `open`), `affected_nodes` (non-empty list of node IDs in `system_graph.json`), `capabilities` (list of `CAP-*` IDs), `mitigated_by_decisions` (list of `DEC-*` IDs), `mitigating_contracts` (list of repo-relative existing contract paths), `verification_tests` (list of repo-relative existing test paths or AST node IDs), `reopen_triggers` (non-empty list of conditions). Optional `tracking_issues` (issue IDs, ticket keys, or URLs) and `negative_verification_tests` (node IDs with AST-verified negative/rejection assertions; required non-empty whenever `status: mitigated`).
+- **Fail-closed validation (`--check`):** rejects broken node/CAP/DEC/contract/test references (including path-traversal escapes and missing AST class/method nodes with `[SpecMissingVerificationTest]`), empty bodies, `status: mitigated` missing `mitigated_by_decisions`, `verification_tests`, or `negative_verification_tests` (`[SpecNegativeVerificationTest]`), and `status: open` with `severity` in `critical`/`high` and empty `tracking_issues`.
 - **Safety-case readout (`--hazards`):** emits a subsystem-grouped Markdown table (or `--json`) ordered by severity then ID, and compiles into `SPEC_INDEX.md` / `spec_graph.json` whenever hazards are present.
 - **Automatic pre-edit injection (`--context-for`):** automatically includes all `HAZ-*` entries bound to matched nodes or capabilities under `## Hazards (FMEA — Do Not Reintroduce)`, and accepts direct `HAZ-*` IDs or `HAZ-*.md` paths.
 
@@ -113,13 +113,17 @@ When distilling an existing codebase retroactively into `spec/`, every `CAP-*.md
 
 ---
 
-## 5. Cold Clean-Room Rebuild Audit Protocol
+## 5. Cold Clean-Room Rebuild & 3-Way Parity Audit Protocol
 
 Before treating a `spec/` layer as locked:
 1. Run `python3 <rule0>/rule0/spec.py --repo-root . --check --check-index-fresh --verify-ledger` (auto-discovering `spec_dir` and `ledger_paths` from `.agents/rule0.json`; add `--check-graph-imports` and `--check-module-coverage` when nodes declare `module_globs`).
 2. Dispatch a **cold subagent** with read access **strictly limited to `spec/`** (never `src/`, `frontend/`, `scripts/`, or prior conversation context).
 3. Ask the cold subagent to design a clean-room implementation and test plan from `spec/` alone, listing every ambiguity, missing invariant, implicit threshold, or UI framework assumption.
-4. Resolve every gap inside `spec/` (never in chat-only prose) and re-compile the index.
+4. Execute the **3-Way Parity & Mutation Sanity Audit** (`skills/spec-distill-and-audit/SKILL.md` §Step 4, `DEC-009`):
+   - **(a) Design ↔ Code:** import boundaries, module coverage, API/constant drift, and absence of `anti_specs`.
+   - **(b) Design ↔ Tests:** AST-verified node-level `verification_tests` and mandatory `negative_verification_tests` for `Fail-Closed Invariants`, `anti_specs`, and `status: mitigated` `HAZ-*` entries.
+   - **(c) Mutation Sanity Check:** confirm that inverting or deleting each invariant in code would cause a referenced test to fail.
+5. Resolve every gap inside `spec/` (never in chat-only prose) and re-compile the index.
 
 ---
 
