@@ -50,6 +50,7 @@ from rule0._guard_assets import (
     transcript_is_read_only,
 )
 from rule0._guard_ast import RULE0_OK_RE, scan_python_file
+from rule0._guard_context import evaluate_preinvocation_context_advisory
 from rule0._guard_friction import main as _stats_main, record_hook_block, run_friction_report_cli
 from rule0._guard_hooks import (
     check_cross_repo_gh_leak_guard,
@@ -1783,8 +1784,11 @@ def handle_hook_payload(
         raise ValueError(f"Hook payload must be a JSON object, got {type(payload).__name__}")
     if is_claude_hook_payload(payload):
         norm = normalize_claude_hook_payload(payload)
+        event_norm = str(norm.get("hookEventName") or "")
+        if event_norm.strip() == "PreInvocation":
+            norm = {**norm, "transcriptPath": ""}
         return format_claude_hook_response(
-            str(norm.get("hookEventName") or ""),
+            event_norm,
             handle_hook_payload(norm, repo_root=repo_root, config=config),
         )
     root = Path(repo_root).resolve() if repo_root else _resolve_repo_root_from_payload(payload)
@@ -1802,6 +1806,7 @@ def handle_hook_payload(
                 save_turn_baseline(root, artifact_dir, conv_id, base_sha)
             except RuntimeError:
                 pass
+            return evaluate_preinvocation_context_advisory(payload, repo_root=root, config=cfg)
         return {}
 
     if event_name == "PreToolUse":

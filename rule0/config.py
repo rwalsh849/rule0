@@ -193,6 +193,8 @@ class Rule0Config:
     friction_telemetry: bool = False
     friction_thrash_threshold: int = 5
     friction_thrash_window_minutes: int = 15
+    context_compact_hint_tokens: int = 200000
+    context_cold_reload_hint_min_count: int = 3
 
 
 @dataclass(frozen=True)
@@ -383,6 +385,8 @@ _KNOWN_RULE0_KEYS = frozenset(
         "friction_telemetry",
         "friction_thrash_threshold",
         "friction_thrash_window_minutes",
+        "context_compact_hint_tokens",
+        "context_cold_reload_hint_min_count",
     }
 )
 _KNOWN_QUEUE_KEYS = frozenset(
@@ -733,6 +737,16 @@ def _parse_rule0_section(raw: Mapping[str, Any]) -> Rule0Config:
         )
         if "friction_thrash_window_minutes" in raw
         else defaults.friction_thrash_window_minutes,
+        context_compact_hint_tokens=_require_int(
+            raw["context_compact_hint_tokens"], "rule0.context_compact_hint_tokens", minimum=0
+        )
+        if "context_compact_hint_tokens" in raw
+        else defaults.context_compact_hint_tokens,
+        context_cold_reload_hint_min_count=_require_int(
+            raw["context_cold_reload_hint_min_count"], "rule0.context_cold_reload_hint_min_count", minimum=0
+        )
+        if "context_cold_reload_hint_min_count" in raw
+        else defaults.context_cold_reload_hint_min_count,
     )
 
 
