@@ -72,7 +72,7 @@
       "id": "review_pack_engine",
       "name": "Commit-Bound 3-Pillar PR Review Pack & Risk Router",
       "tier": "service",
-      "purpose": "Assemble and cryptographically verify commit-bound 3-pillar PR review receipts (SDID design proof, AST test/hotspot proof, and ledger evaluation proof) with deterministic Tier 0/1/2 risk-tiered review routing (`rule0/review_pack.py`).",
+      "purpose": "Assemble and verify commit-bound 3-pillar PR review receipts (SDID design proof, AST test/hotspot proof, and ledger evaluation proof) with deterministic Tier 0/1/2 risk-tiered review routing and `--verify-receipt` digest validation (`rule0/review_pack.py`, `rule0 review-pack` / `rule0 pr-receipt`).",
       "depends_on": [
         "config_core",
         "guard_engine",

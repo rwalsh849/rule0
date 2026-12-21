@@ -1,0 +1,943 @@
+"""Commit-bound 3-Pillar PR Review Receipt & deterministic Risk-Tiered Review Router (`rule0-review-pack`, `DEC-012`).
+
+Synthesizes mechanical evidence across `<merge_base_sha>..<git_head_sha>` from:
+  - Pillar 1 — Proof of Design (SDID): `spec_first` lineage, architectural import boundaries,
+    module ownership coverage, polyglot roots, public API & schema drift, accepted-spec /
+    `anti_specs` / `reopen_triggers` / `HAZ-*` tamper alerts, and index/fragment hygiene.
+  - Pillar 2 — Proof of Testing: AST-verified positive and negative test nodes (`DEC-009`),
+    diff-wide `# rule0-ok:` exemptions, deleted/skipped/weakened tests (`DEC-013`), mock targets,
+    and optional diff conditional-guard micro-mutation (`DEC-014`).
+  - Pillar 3 — Proof of Evaluation: `rule0 ledger --compare --strict-env-match` 4-layer
+    provenance parity (`DEC-011`), `split_audit` cleanliness, and dirty-tree rejection.
+
+Deterministically classifies diffs into Tier 0 (Fast-Track / Internal), Tier 1 (Contract / Spec Delta),
+or Tier 2 (Deep Human Audit Required) and seals outputs with canonical `receipt_sha256` verified fail-closed
+by `--verify-receipt <path>`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import fnmatch
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+
+sys.dont_write_bytecode = True
+
+if __package__ in (None, ""):
+    _THIS_DIR = str(Path(__file__).resolve().parent)
+    _THIS_ROOT = str(Path(__file__).resolve().parent.parent)
+    # Remove script directory so modules like `rule0/queue.py` cannot shadow stdlib `queue`.
+    sys.path[:] = [p for p in sys.path if p and str(Path(p).resolve()) != _THIS_DIR]
+    if _THIS_ROOT not in sys.path:
+        sys.path.insert(0, _THIS_ROOT)
+
+from rule0._guard_test_mutation import DEFAULT_MAX_MUTANTS
+from rule0._review_pillars import (
+    SHA40_RE,
+    collect_diff_name_status,
+    compute_commit_range_diff_sha256,
+    compute_pillar_design_and_spec_links,
+    compute_pillar_testing,
+    dedup_and_sort_hotspots,
+    first_changed_line_in_diff,
+    inspect_working_tree_dirty_entries,
+    is_under_any_dir_prefix,
+    resolve_effective_base_ref,
+    resolve_head_sha,
+    resolve_repo_confined_relpath,
+)
+from rule0._review_render import (
+    compute_receipt_sha256,
+    extract_receipt_payload_from_text,
+    render_review_receipt_markdown,
+    validate_review_receipt_schema,
+)
+from rule0._spec_pending import resolve_merge_base
+from rule0.config import (
+    ConfigError,
+    ProjectConfig,
+    infer_friction_source,
+    load_config,
+    record_friction_event,
+)
+from rule0.ledger import compare_ledger_runs, load_ledger_entries, verify_split_audit_block
+from rule0.spec import match_module_glob
+
+__all__ = [
+    "build_parser",
+    "build_review_receipt",
+    "compute_commit_range_diff_sha256",
+    "compute_pillar_evaluation",
+    "compute_receipt_sha256",
+    "compute_risk_tier",
+    "extract_receipt_payload_from_text",
+    "main",
+    "render_review_receipt_markdown",
+    "validate_review_receipt_schema",
+    "verify_review_receipt",
+]
+
+
+def _atomic_write_text(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+        os.replace(tmp_path, path)
+    except BaseException:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+        raise
+
+
+_SECURITY_HOOK_EXACT_PATHS: frozenset[str] = frozenset(
+    {
+        ".agents/rule0.json",
+        ".rule0.json",
+        ".claude/settings.json",
+        ".pre-commit-config.yaml",
+        ".pre-commit-hooks.yaml",
+    }
+)
+_SECURITY_HOOK_PREFIXES: Tuple[str, ...] = (
+    "enforcement/git-hooks/",
+    ".githooks/",
+    ".husky/",
+)
+_CI_RELEASE_EXACT_PATHS: frozenset[str] = frozenset(
+    {
+        "action.yml",
+        "action.yaml",
+        ".gitlab-ci.yml",
+        "Jenkinsfile",
+        "azure-pipelines.yml",
+        "pyproject.toml",
+        "setup.py",
+        "setup.cfg",
+        "Cargo.toml",
+        "go.mod",
+        "Dockerfile",
+        "CHANGELOG.md",
+        "adapters/antigravity/plugin.json",
+        "scripts/rule0_self_checks.py",
+    }
+)
+_CI_RELEASE_PREFIXES: Tuple[str, ...] = (
+    ".github/workflows/",
+    ".github/actions/",
+    "enforcement/github-actions/",
+    ".circleci/",
+    ".buildkite/",
+)
+
+
+def classify_boundary_hotspots(
+    root: Path,
+    *,
+    merge_base_sha: str,
+    git_head_sha: str,
+    diff_entries: Sequence[Tuple[str, Optional[str], str]],
+    nodes_by_id: Mapping[str, Mapping[str, Any]],
+    test_dirs: Sequence[str],
+) -> List[Dict[str, Any]]:
+    """Detect `core`-tier, hook/security boundary, and CI/build/release workflow file touches."""
+    core_node_globs: Dict[str, Tuple[str, ...]] = {
+        nid: tuple(node.get("module_globs") or ())
+        for nid, node in sorted(nodes_by_id.items())
+        if node.get("tier") == "core" and node.get("module_globs")
+    }
+
+    hotspots: List[Dict[str, Any]] = []
+    for status, _old_p, new_p in diff_entries:
+        if is_under_any_dir_prefix(new_p, test_dirs):
+            continue
+
+        base_name = Path(new_p).name
+        parts_lower = [p.lower() for p in Path(new_p).parts]
+        ln = 1 if status == "D" else first_changed_line_in_diff(root, merge_base_sha, git_head_sha, new_p)
+
+        matched_core = sorted(
+            nid for nid, globs in core_node_globs.items() if any(match_module_glob(new_p, g) for g in globs)
+        )
+        is_sec_or_hook = (
+            bool(matched_core)
+            or new_p in _SECURITY_HOOK_EXACT_PATHS
+            or any(new_p.startswith(pfx) for pfx in _SECURITY_HOOK_PREFIXES)
+            or base_name in ("hooks.json", "hook_python.py", "pre-commit", "pre-push")
+            or fnmatch.fnmatch(base_name, "*_hooks.py")
+            or fnmatch.fnmatch(base_name, "hook_*.py")
+            or "security" in parts_lower[:-1]
+            or (new_p.startswith("spec/contracts/") and ("security" in base_name.lower() or "hook" in base_name.lower()))
+        )
+        if is_sec_or_hook:
+            sym = matched_core[0] if matched_core else None
+            reason_lbl = (
+                f"Modified `core`-tier node `{matched_core[0]}` module ({status})"
+                if matched_core
+                else f"Modified hook/security boundary artifact ({status})"
+            )
+            hotspots.append(
+                {
+                    "kind": "security_or_hook_boundary",
+                    "path": new_p,
+                    "line": ln,
+                    "symbol": sym,
+                    "detail": reason_lbl,
+                }
+            )
+            continue
+
+        is_ci_or_release = (
+            new_p in _CI_RELEASE_EXACT_PATHS
+            or any(new_p.startswith(pfx) for pfx in _CI_RELEASE_PREFIXES)
+            or fnmatch.fnmatch(base_name, "Dockerfile.*")
+            or fnmatch.fnmatch(base_name, "docker-compose*.yml")
+            or fnmatch.fnmatch(base_name, "docker-compose*.yaml")
+            or (new_p.startswith("scripts/") and "release" in base_name.lower())
+        )
+        if is_ci_or_release:
+            hotspots.append(
+                {
+                    "kind": "ci_or_release_workflow",
+                    "path": new_p,
+                    "line": ln,
+                    "symbol": None,
+                    "detail": f"Modified CI/build/release workflow or manifest ({status})",
+                }
+            )
+
+    return hotspots
+
+
+def _resolve_eval_ledger_path(root: Path, cfg: ProjectConfig, explicit_ledger: Optional[str]) -> Path:
+    if explicit_ledger is not None and str(explicit_ledger).strip():
+        raw = Path(str(explicit_ledger).strip())
+        return raw.resolve() if raw.is_absolute() else (root / raw).resolve()
+    if cfg.spec.ledger_paths:
+        first = Path(cfg.spec.ledger_paths[0])
+        return first.resolve() if first.is_absolute() else (root / first).resolve()
+    return (root / cfg.ledger.default_ledger_relpath).resolve()
+
+
+def compute_pillar_evaluation(
+    root: Path,
+    cfg: ProjectConfig,
+    *,
+    baseline_run_id: Optional[str],
+    candidate_run_id: Optional[str],
+    ledger_path_override: Optional[str],
+    require_eval: bool,
+) -> Dict[str, Any]:
+    """Compute Pillar 3 (`pillar_evaluation`) via `compare_ledger_runs(..., strict_env_match=True)`."""
+    has_runs = baseline_run_id is not None or candidate_run_id is not None
+    if not has_runs and not require_eval:
+        return {
+            "applicable": False,
+            "ok": True,
+            "status": "NOT_APPLICABLE",
+            "baseline_run_id": None,
+            "candidate_run_id": None,
+            "split_audit_status": "NOT_APPLICABLE",
+            "env_world_sha256_match": None,
+            "git_dirty": None,
+            "layer_diffs": None,
+            "violations": [],
+        }
+
+    if not baseline_run_id or not candidate_run_id:
+        raise ValueError(
+            "[EvalRequired] Evaluation comparison requires both baseline and candidate run IDs "
+            "(--compare-runs <baseline> <candidate> or --baseline-run <id> --candidate-run <id>)"
+        )
+
+    ledger_path = _resolve_eval_ledger_path(root, cfg, ledger_path_override)
+    if not ledger_path.is_file():
+        raise FileNotFoundError(f"[EvalLedgerMissing] Experiment ledger file does not exist: {ledger_path}")
+
+    cmp_res = compare_ledger_runs(
+        ledger_path,
+        baseline_run_id,
+        candidate_run_id,
+        strict_env_match=True,
+    )
+    rows_by_id = {str(r["run_id"]).strip(): r for r in load_ledger_entries(ledger_path)}
+    base_row = rows_by_id[baseline_run_id]
+    cand_row = rows_by_id[candidate_run_id]
+
+    violations: List[str] = list(cmp_res.get("issues") or ())
+
+    sa_base = base_row.get("split_audit")
+    sa_cand = cand_row.get("split_audit")
+    if sa_base is None or sa_cand is None:
+        split_status = "MISSING"
+        missing_rids = [
+            rid for rid, sa in ((baseline_run_id, sa_base), (candidate_run_id, sa_cand)) if sa is None
+        ]
+        violations.append(f"[EvalSplitAuditMissing] Missing split_audit provenance block on run(s): {missing_rids}")
+    else:
+        sa_errs = [
+            *verify_split_audit_block(sa_base, require_verified=True, context=f"run {baseline_run_id!r}"),
+            *verify_split_audit_block(sa_cand, require_verified=True, context=f"run {candidate_run_id!r}"),
+        ]
+        if sa_errs:
+            split_status = "FAILED"
+            violations.extend(sa_errs)
+        else:
+            split_status = "CLEAN"
+
+    rt_block = cmp_res.get("runtime_code") or {}
+    dirty_base = bool(base_row.get("git_tree_dirty")) or bool(rt_block.get("git_dirty_a"))
+    dirty_cand = bool(cand_row.get("git_tree_dirty")) or bool(rt_block.get("git_dirty_b"))
+    any_dirty = dirty_base or dirty_cand
+    if any_dirty:
+        dirty_rids = [
+            rid for rid, is_d in ((baseline_run_id, dirty_base), (candidate_run_id, dirty_cand)) if is_d
+        ]
+        violations.append(f"[EvalDirtyRun] Ledger run(s) recorded with git_dirty=true: {dirty_rids}")
+
+    status_str = str(cmp_res["status"])
+    world_match: Optional[bool] = (
+        bool((cmp_res.get("env_world") or {}).get("match"))
+        if status_str in ("MATCH", "ENV_DRIFT")
+        else None
+    )
+    layer_diffs = {
+        "env_world": cmp_res.get("env_world"),
+        "capabilities": cmp_res.get("capabilities"),
+        "artifacts": cmp_res.get("artifacts"),
+        "runtime_code": cmp_res.get("runtime_code"),
+    }
+    eval_ok = bool(cmp_res.get("ok")) and split_status == "CLEAN" and not any_dirty and len(violations) == 0
+
+    dedup_viols: List[str] = []
+    seen_v: set[str] = set()
+    for item in violations:
+        s = str(item).strip()
+        if s and s not in seen_v:
+            seen_v.add(s)
+            dedup_viols.append(s)
+
+    return {
+        "applicable": True,
+        "ok": eval_ok,
+        "status": status_str,
+        "baseline_run_id": baseline_run_id,
+        "candidate_run_id": candidate_run_id,
+        "split_audit_status": split_status,
+        "env_world_sha256_match": world_match,
+        "git_dirty": any_dirty,
+        "layer_diffs": layer_diffs,
+        "violations": dedup_viols,
+    }
+
+
+def compute_risk_tier(
+    *,
+    pillar_design: Mapping[str, Any],
+    pillar_testing: Mapping[str, Any],
+    pillar_evaluation: Mapping[str, Any],
+    attention_hotspots: Sequence[Mapping[str, Any]],
+    touched_any_spec: bool = False,
+) -> Tuple[int, List[str]]:
+    """Deterministically classify review routing tier (`0`, `1`, or `2`) from mechanical 3-pillar signals."""
+    tier2_reasons: List[str] = []
+
+    added_ok = int(pillar_testing.get("added_rule0_ok_count") or 0)
+    if added_ok > 0:
+        tier2_reasons.append(f"Tier 2: Added {added_ok} '# rule0-ok:' exemption(s) in diff")
+
+    tamper = pillar_design.get("tamper_alerts") or {}
+    amended_specs = list(tamper.get("amended_accepted_specs") or ())
+    if amended_specs:
+        tier2_reasons.append(f"Tier 2: Amended already-accepted spec(s) ({len(amended_specs)}): {amended_specs[0]}")
+
+    anti_edits = list(tamper.get("anti_spec_or_trigger_edits") or ())
+    if anti_edits:
+        tier2_reasons.append(
+            f"Tier 2: Modified existing anti_specs or reopen_triggers ({len(anti_edits)}): {anti_edits[0]}"
+        )
+
+    haz_touches = list(tamper.get("touched_hazards") or ())
+    if haz_touches:
+        tier2_reasons.append(f"Tier 2: Touched HAZ-* hazard specification(s) ({len(haz_touches)}): {haz_touches[0]}")
+
+    del_skip = list(pillar_testing.get("deleted_or_skipped_tests") or ())
+    weak_hs = [
+        h for h in attention_hotspots if h.get("kind") in ("test_deleted", "test_skipped", "test_assertion_weakened")
+    ]
+    if del_skip or weak_hs:
+        tier2_reasons.append(
+            f"Tier 2: Deleted, skipped, or weakened test assertions ({max(len(del_skip), len(weak_hs))} hotspot(s))"
+        )
+
+    sec_hook_hs = [h for h in attention_hotspots if h.get("kind") == "security_or_hook_boundary"]
+    if sec_hook_hs:
+        paths = ", ".join(sorted({str(h["path"]) for h in sec_hook_hs})[:4])
+        tier2_reasons.append(f"Tier 2: Modified core/hook/security boundary file(s): {paths}")
+
+    ci_rel_hs = [h for h in attention_hotspots if h.get("kind") == "ci_or_release_workflow"]
+    if ci_rel_hs:
+        paths = ", ".join(sorted({str(h["path"]) for h in ci_rel_hs})[:4])
+        tier2_reasons.append(f"Tier 2: Modified CI/build/release workflow or manifest file(s): {paths}")
+
+    if not pillar_design.get("ok", False):
+        tier2_reasons.append(
+            f"Tier 2: Pillar 1 (Proof of Design) failed with {len(pillar_design.get('violations') or ())} violation(s)"
+        )
+    if not pillar_testing.get("ok", False):
+        tier2_reasons.append(
+            f"Tier 2: Pillar 2 (Proof of Testing) failed with {len(pillar_testing.get('violations') or ())} violation(s)"
+        )
+    if pillar_evaluation.get("applicable") and not pillar_evaluation.get("ok", False):
+        tier2_reasons.append(
+            f"Tier 2: Pillar 3 (Proof of Evaluation) failed with status={pillar_evaluation.get('status')}"
+        )
+
+    if tier2_reasons:
+        return 2, tier2_reasons
+
+    tier1_reasons: List[str] = []
+    api_drift = pillar_design.get("api_drift") or {}
+    changed_schemas = list(api_drift.get("changed_schemas") or ())
+    changed_symbols = list(api_drift.get("changed_symbols") or ())
+    pending_frags = list((pillar_design.get("index_hygiene") or {}).get("pending_fragments") or ())
+
+    if touched_any_spec or pending_frags:
+        tier1_reasons.append("Tier 1: Diff adds or updates SDID specification artifacts under spec/")
+    if changed_schemas:
+        tier1_reasons.append(f"Tier 1: Modified JSON Schema contract(s): {', '.join(changed_schemas[:4])}")
+    if changed_symbols:
+        tier1_reasons.append(
+            f"Tier 1: Modified public API surface or constants ({len(changed_symbols)} symbol(s))"
+        )
+
+    if tier1_reasons:
+        return 1, tier1_reasons
+
+    return (
+        0,
+        [
+            "Tier 0 (Fast-Track / Internal): 0 added '# rule0-ok:' exemptions, 0 accepted-spec/hazard/boundary edits, "
+            "0 public API/schema drift, and all applicable pillars passing"
+        ],
+    )
+
+
+def build_review_receipt(
+    repo_root: Path,
+    *,
+    base_ref: Optional[str] = None,
+    config: Optional[ProjectConfig] = None,
+    output_path: Optional[Path] = None,
+    allow_dirty: bool = False,
+    spec_dir: Optional[str] = None,
+    hazards_dir: Optional[str] = None,
+    no_spec_change_manifest: Optional[Path | str] = None,
+    with_static_test_audit: bool = True,
+    include_mutation: bool = False,
+    max_mutants: int = DEFAULT_MAX_MUTANTS,
+    mutant_timeout_s: Optional[float] = None,
+    min_mutation_score: Optional[float] = None,
+    mutation_test_cmd: Optional[str] = None,
+    baseline_run_id: Optional[str] = None,
+    candidate_run_id: Optional[str] = None,
+    ledger_path: Optional[str] = None,
+    require_eval: bool = False,
+) -> Dict[str, Any]:
+    """Assemble and schema-validate a commit-bound 3-Pillar PR Review Receipt (`DEC-012`)."""
+    root = Path(repo_root).resolve()
+    if not root.is_dir():
+        raise FileNotFoundError(f"Target repository root does not exist: {root}")
+    cfg = config if config is not None else load_config(root)
+
+    rel_output = resolve_repo_confined_relpath(root, output_path)
+    dirty_entries = inspect_working_tree_dirty_entries(root, ignore_untracked_relpath=rel_output)
+    if dirty_entries and not allow_dirty:
+        preview = ", ".join(dirty_entries[:5])
+        raise ValueError(
+            f"[ReceiptDirtyTree] Refusing to generate commit-bound review receipt on dirty working tree "
+            f"({preview}); commit or stash changes first, or pass --allow-dirty for local preview"
+        )
+
+    git_head_sha = resolve_head_sha(root)
+    eff_base_ref = resolve_effective_base_ref(root, cfg, base_ref)
+    merge_base_sha, mb_err = resolve_merge_base(root, eff_base_ref)
+    if mb_err is not None or merge_base_sha is None or not SHA40_RE.match(merge_base_sha.lower()):
+        raise ValueError(f"[ReceiptBaseRef] {mb_err or f'Unable to resolve merge-base for {eff_base_ref!r}'}")
+    merge_base_sha = merge_base_sha.lower()
+
+    exclude_rels = (rel_output,) if rel_output is not None else ()
+    diff_sha256 = compute_commit_range_diff_sha256(
+        root,
+        merge_base_sha,
+        git_head_sha,
+        exclude_relpaths=exclude_rels,
+    )
+    diff_entries = collect_diff_name_status(
+        root,
+        merge_base_sha,
+        git_head_sha,
+        exclude_relpaths=exclude_rels,
+    )
+
+    (
+        pillar_design,
+        design_hotspots,
+        nodes_by_id,
+        linked_pos_tests,
+        linked_neg_tests,
+        spec_test_errs,
+        touched_any_spec,
+    ) = compute_pillar_design_and_spec_links(
+        root,
+        cfg,
+        eff_base_ref=eff_base_ref,
+        merge_base_sha=merge_base_sha,
+        git_head_sha=git_head_sha,
+        diff_entries=diff_entries,
+        spec_dir_override=spec_dir,
+        hazards_dir_override=hazards_dir,
+        no_spec_change_manifest=no_spec_change_manifest,
+    )
+
+    pillar_testing, testing_hotspots = compute_pillar_testing(
+        root,
+        cfg,
+        eff_base_ref=eff_base_ref,
+        merge_base_sha=merge_base_sha,
+        git_head_sha=git_head_sha,
+        diff_entries=diff_entries,
+        linked_pos_tests=linked_pos_tests,
+        linked_neg_tests=linked_neg_tests,
+        spec_test_errs=spec_test_errs,
+        with_static_test_audit=with_static_test_audit,
+        include_mutation=include_mutation,
+        max_mutants=max_mutants,
+        mutant_timeout_s=mutant_timeout_s,
+        min_mutation_score=min_mutation_score,
+        mutation_test_cmd=mutation_test_cmd,
+    )
+
+    boundary_hotspots = classify_boundary_hotspots(
+        root,
+        merge_base_sha=merge_base_sha,
+        git_head_sha=git_head_sha,
+        diff_entries=diff_entries,
+        nodes_by_id=nodes_by_id,
+        test_dirs=cfg.test_audit.test_dirs,
+    )
+
+    all_hotspots = dedup_and_sort_hotspots(
+        [
+            *testing_hotspots,
+            *design_hotspots,
+            *boundary_hotspots,
+        ]
+    )
+    pillar_testing["added_rule0_ok_count"] = sum(
+        1 for h in all_hotspots if h["kind"] == "rule0_ok_exemption"
+    )
+
+    pillar_evaluation = compute_pillar_evaluation(
+        root,
+        cfg,
+        baseline_run_id=baseline_run_id,
+        candidate_run_id=candidate_run_id,
+        ledger_path_override=ledger_path,
+        require_eval=require_eval,
+    )
+
+    risk_tier, risk_reasons = compute_risk_tier(
+        pillar_design=pillar_design,
+        pillar_testing=pillar_testing,
+        pillar_evaluation=pillar_evaluation,
+        attention_hotspots=all_hotspots,
+        touched_any_spec=touched_any_spec,
+    )
+
+    receipt: Dict[str, Any] = {
+        "schema_version": "1.0",
+        "git_head_sha": git_head_sha,
+        "base_ref": eff_base_ref,
+        "merge_base_sha": merge_base_sha,
+        "diff_sha256": diff_sha256,
+        "risk_tier": risk_tier,
+        "risk_reasons": risk_reasons,
+        "attention_hotspots": all_hotspots,
+        "pillar_design": pillar_design,
+        "pillar_testing": pillar_testing,
+        "pillar_evaluation": pillar_evaluation,
+    }
+    receipt["receipt_sha256"] = compute_receipt_sha256(receipt)
+
+    schema_errs = validate_review_receipt_schema(receipt)
+    if schema_errs:
+        raise ValueError(f"Generated receipt failed review_receipt.schema.json validation: {'; '.join(schema_errs)}")
+
+    return receipt
+
+
+def verify_review_receipt(
+    repo_root: Path,
+    receipt_path: Path,
+    *,
+    expected_base_ref: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Fail-closed verification of a JSON or Markdown PR review receipt against live committed Git state."""
+    root = Path(repo_root).resolve()
+    rpath = Path(receipt_path).resolve() if Path(receipt_path).is_absolute() else (root / receipt_path).resolve()
+    errors: List[str] = []
+
+    if not rpath.is_file():
+        return {
+            "ok": False,
+            "receipt_path": str(rpath),
+            "errors": [f"[ReceiptMissing] Receipt file does not exist: {rpath}"],
+        }
+
+    try:
+        raw_text = rpath.read_text(encoding="utf-8")
+        receipt = extract_receipt_payload_from_text(raw_text, source=str(rpath))
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        return {
+            "ok": False,
+            "receipt_path": str(rpath),
+            "errors": [str(exc)],
+        }
+
+    schema_errs = validate_review_receipt_schema(receipt)
+    if schema_errs:
+        return {
+            "ok": False,
+            "receipt_path": str(rpath),
+            "errors": schema_errs,
+        }
+
+    expected_receipt_sha = compute_receipt_sha256(receipt)
+    if receipt["receipt_sha256"] != expected_receipt_sha:
+        errors.append(
+            f"[ReceiptTampered] Canonical receipt_sha256 mismatch: "
+            f"recorded={receipt['receipt_sha256']} vs computed={expected_receipt_sha}"
+        )
+
+    rel_receipt = resolve_repo_confined_relpath(root, rpath)
+    try:
+        dirty_entries = inspect_working_tree_dirty_entries(root, ignore_untracked_relpath=rel_receipt)
+    except ValueError as exc:
+        errors.append(str(exc))
+        dirty_entries = []
+
+    if dirty_entries:
+        errors.append(
+            f"[ReceiptDirtyTree] Working tree is dirty ({', '.join(dirty_entries[:5])}); "
+            "--verify-receipt requires a clean committed working tree"
+        )
+
+    try:
+        live_head = resolve_head_sha(root)
+    except ValueError as exc:
+        errors.append(str(exc))
+        live_head = ""
+
+    if live_head and live_head != receipt["git_head_sha"]:
+        errors.append(
+            f"[ReceiptStaleHead] Live Git HEAD ({live_head}) does not match receipt git_head_sha ({receipt['git_head_sha']})"
+        )
+
+    recorded_base_ref = str(receipt["base_ref"])
+    if expected_base_ref is not None and str(expected_base_ref).strip() != recorded_base_ref:
+        errors.append(
+            f"[ReceiptBaseRefMismatch] Receipt base_ref ({recorded_base_ref!r}) does not match "
+            f"requested --base-ref ({str(expected_base_ref).strip()!r})"
+        )
+
+    live_mb, mb_err = resolve_merge_base(root, recorded_base_ref)
+    if mb_err is not None or live_mb is None:
+        errors.append(f"[ReceiptStaleMergeBase] {mb_err or f'Cannot resolve base_ref {recorded_base_ref!r}'}")
+    elif live_mb.lower() != receipt["merge_base_sha"]:
+        errors.append(
+            f"[ReceiptStaleMergeBase] Live merge-base ({live_mb.lower()}) against {recorded_base_ref!r} "
+            f"does not match receipt merge_base_sha ({receipt['merge_base_sha']})"
+        )
+
+    if live_head and live_mb:
+        exclude_rels = (rel_receipt,) if rel_receipt is not None else ()
+        try:
+            live_diff_sha = compute_commit_range_diff_sha256(
+                root,
+                live_mb.lower(),
+                live_head,
+                exclude_relpaths=exclude_rels,
+            )
+            if live_diff_sha != receipt["diff_sha256"]:
+                errors.append(
+                    f"[ReceiptDiffMismatch] Live diff_sha256 ({live_diff_sha}) does not match "
+                    f"receipt diff_sha256 ({receipt['diff_sha256']})"
+                )
+        except ValueError as exc:
+            errors.append(str(exc))
+
+    min_expected_tier, _min_reasons = compute_risk_tier(
+        pillar_design=receipt["pillar_design"],
+        pillar_testing=receipt["pillar_testing"],
+        pillar_evaluation=receipt["pillar_evaluation"],
+        attention_hotspots=receipt["attention_hotspots"],
+        touched_any_spec=False,
+    )
+    if int(receipt["risk_tier"]) < min_expected_tier:
+        errors.append(
+            f"[ReceiptTierTampered] Recorded risk_tier ({receipt['risk_tier']}) is lower than "
+            f"required minimum tier ({min_expected_tier}) for recorded hotspots/pillars"
+        )
+
+    if not receipt["pillar_design"]["ok"]:
+        errors.append("[ReceiptPillarFailed] Pillar 1 (Proof of Design) recorded ok=false")
+    if not receipt["pillar_testing"]["ok"]:
+        errors.append("[ReceiptPillarFailed] Pillar 2 (Proof of Testing) recorded ok=false")
+    if receipt["pillar_evaluation"]["applicable"] and not receipt["pillar_evaluation"]["ok"]:
+        errors.append(
+            f"[ReceiptPillarFailed] Pillar 3 (Proof of Evaluation) recorded ok=false "
+            f"(status={receipt['pillar_evaluation']['status']})"
+        )
+
+    return {
+        "ok": len(errors) == 0,
+        "receipt_path": str(rpath),
+        "git_head_sha": receipt["git_head_sha"],
+        "merge_base_sha": receipt["merge_base_sha"],
+        "diff_sha256": receipt["diff_sha256"],
+        "receipt_sha256": receipt["receipt_sha256"],
+        "risk_tier": receipt["risk_tier"],
+        "errors": errors,
+    }
+
+
+def _all_pillars_ok(receipt: Mapping[str, Any]) -> bool:
+    p1_ok = bool(receipt["pillar_design"]["ok"])
+    p2_ok = bool(receipt["pillar_testing"]["ok"])
+    p3 = receipt["pillar_evaluation"]
+    p3_ok = True if not p3["applicable"] else bool(p3["ok"])
+    return p1_ok and p2_ok and p3_ok
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Assemble or verify a commit-bound 3-Pillar PR Review Receipt with Tier 0/1/2 risk routing (DEC-012)."
+    )
+    parser.add_argument("--repo-root", type=str, default=".", help="Target repository root (default: .)")
+    parser.add_argument("--config", type=str, default=None, help="Explicit path to rule0.json")
+    parser.add_argument(
+        "--base-ref",
+        type=str,
+        default=None,
+        help="Base Git ref for <merge-base>..HEAD diff evaluation (default: integration/default branch)",
+    )
+    parser.add_argument("--output", type=str, default=None, help="Atomically write rendered receipt to PATH")
+    parser.add_argument(
+        "--format",
+        choices=("markdown", "json"),
+        default="markdown",
+        help="Output format when --json is not set (default: markdown)",
+    )
+    parser.add_argument("--json", action="store_true", help="Emit structured JSON conforming to review_receipt.schema.json")
+    parser.add_argument(
+        "--verify-receipt",
+        type=str,
+        default=None,
+        metavar="PATH",
+        help="Verify a JSON or Markdown review receipt fail-closed against live committed Git HEAD and diff",
+    )
+    parser.add_argument(
+        "--allow-dirty",
+        action="store_true",
+        help="Allow generating a local preview receipt when the working tree has uncommitted changes",
+    )
+    parser.add_argument("--spec-dir", type=str, default=None, help="Override spec directory relative to --repo-root")
+    parser.add_argument("--hazards-dir", type=str, default=None, help="Override optional Layer 6 hazards directory")
+    parser.add_argument(
+        "--no-spec-change-manifest",
+        type=str,
+        default=None,
+        help="Optional diff-SHA-256-bound JSON manifest acknowledging no_spec_change",
+    )
+    parser.add_argument(
+        "--with-static-test-audit",
+        dest="with_static_test_audit",
+        action="store_true",
+        default=True,
+        help="Include DEC-013 static anti-tautology & zero-assertion audit in Pillar 2 (default: enabled)",
+    )
+    parser.add_argument(
+        "--no-static-test-audit",
+        dest="with_static_test_audit",
+        action="store_false",
+        help="Skip full-suite static test audit while keeping diff test-weakening & hotspot checks active",
+    )
+    parser.add_argument(
+        "--include-mutation",
+        "--with-mutation",
+        dest="include_mutation",
+        action="store_true",
+        help="Run DEC-014 diff conditional-guard micro-mutation and embed K/N score in Pillar 2",
+    )
+    parser.add_argument(
+        "--max-mutants",
+        type=int,
+        default=DEFAULT_MAX_MUTANTS,
+        help=f"Maximum candidate diff mutants when --include-mutation is enabled (default: {DEFAULT_MAX_MUTANTS})",
+    )
+    parser.add_argument(
+        "--mutant-timeout-s",
+        type=float,
+        default=None,
+        help="Explicit per-mutant timeout in seconds when --include-mutation is enabled",
+    )
+    parser.add_argument(
+        "--min-mutation-score",
+        type=float,
+        default=None,
+        help="Optional minimum mutation score ratio (0.0..1.0) required when --include-mutation is enabled",
+    )
+    parser.add_argument(
+        "--mutation-test-cmd",
+        type=str,
+        default=None,
+        help="Optional explicit test command (shell=False argv tokens) for --include-mutation",
+    )
+    parser.add_argument(
+        "--compare-runs",
+        nargs=2,
+        default=None,
+        metavar=("BASELINE_RUN_ID", "CANDIDATE_RUN_ID"),
+        help="Compare baseline and candidate ledger runs under --strict-env-match for Pillar 3 (DEC-011)",
+    )
+    parser.add_argument("--baseline-run", type=str, default=None, help="Baseline ledger run_id for Pillar 3 comparison")
+    parser.add_argument("--candidate-run", type=str, default=None, help="Candidate ledger run_id for Pillar 3 comparison")
+    parser.add_argument("--ledger-path", type=str, default=None, help="Explicit JSONL experiment ledger path for Pillar 3")
+    parser.add_argument(
+        "--require-eval",
+        action="store_true",
+        help="Fail closed unless Pillar 3 evaluation comparison is supplied and passes cleanly",
+    )
+    return parser
+
+
+def _resolve_compare_run_pair(args: argparse.Namespace) -> Tuple[Optional[str], Optional[str]]:
+    pair_from_flag: Optional[Tuple[str, str]] = None
+    if args.compare_runs is not None:
+        b0 = str(args.compare_runs[0]).strip()
+        c0 = str(args.compare_runs[1]).strip()
+        if not b0 or not c0:
+            raise ValueError("--compare-runs requires two non-empty run IDs")
+        pair_from_flag = (b0, c0)
+
+    b_single = str(args.baseline_run).strip() if args.baseline_run is not None else None
+    c_single = str(args.candidate_run).strip() if args.candidate_run is not None else None
+    if (b_single is None) != (c_single is None):
+        raise ValueError("--baseline-run and --candidate-run must be provided together")
+    if b_single is not None and (not b_single or not c_single):
+        raise ValueError("--baseline-run and --candidate-run must be non-empty")
+
+    if pair_from_flag is not None and b_single is not None and pair_from_flag != (b_single, c_single):
+        raise ValueError("--compare-runs conflicts with --baseline-run / --candidate-run")
+
+    if pair_from_flag is not None:
+        return pair_from_flag
+    return b_single, c_single
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    emit_json = bool(args.json or args.format == "json")
+    root = Path(args.repo_root).resolve()
+
+    if args.verify_receipt is not None:
+        res = verify_review_receipt(
+            root,
+            Path(args.verify_receipt),
+            expected_base_ref=args.base_ref,
+        )
+        if emit_json:
+            print(json.dumps(res, indent=2, sort_keys=True, allow_nan=False))
+        elif res["ok"]:
+            print(
+                f"OK: Verified review receipt {res['receipt_path']} "
+                f"(HEAD={res['git_head_sha'][:12]}, tier={res['risk_tier']}, sha256={res['receipt_sha256'][:16]}...)"
+            )
+        else:
+            for err in res["errors"]:
+                print(f"RECEIPT VERIFICATION FAILED: {err}", file=sys.stderr)
+        return 0 if res["ok"] else 1
+
+    try:
+        cfg = load_config(root, config_path=Path(args.config) if args.config else None)
+        base_run, cand_run = _resolve_compare_run_pair(args)
+        out_path = (
+            (Path(args.output).resolve() if Path(args.output).is_absolute() else (root / args.output).resolve())
+            if args.output
+            else None
+        )
+        receipt = build_review_receipt(
+            root,
+            base_ref=args.base_ref,
+            config=cfg,
+            output_path=out_path,
+            allow_dirty=bool(args.allow_dirty),
+            spec_dir=args.spec_dir,
+            hazards_dir=args.hazards_dir,
+            no_spec_change_manifest=args.no_spec_change_manifest,
+            with_static_test_audit=bool(args.with_static_test_audit),
+            include_mutation=bool(args.include_mutation),
+            max_mutants=args.max_mutants,
+            mutant_timeout_s=args.mutant_timeout_s,
+            min_mutation_score=args.min_mutation_score,
+            mutation_test_cmd=args.mutation_test_cmd,
+            baseline_run_id=base_run,
+            candidate_run_id=cand_run,
+            ledger_path=args.ledger_path,
+            require_eval=bool(args.require_eval),
+        )
+    except (ConfigError, FileNotFoundError, ValueError, OSError) as exc:
+        if emit_json:
+            print(json.dumps({"ok": False, "repo_root": str(root), "error": str(exc)}, indent=2, allow_nan=False))
+        else:
+            print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+
+    rendered = (
+        json.dumps(receipt, indent=2, sort_keys=True, ensure_ascii=True, allow_nan=False) + "\n"
+        if emit_json
+        else render_review_receipt_markdown(receipt)
+    )
+    if out_path is not None:
+        _atomic_write_text(out_path, rendered)
+    print(rendered, end="" if rendered.endswith("\n") else "\n")
+
+    pillars_ok = _all_pillars_ok(receipt)
+    all_viols = [
+        *receipt["pillar_design"]["violations"],
+        *receipt["pillar_testing"]["violations"],
+        *receipt["pillar_evaluation"]["violations"],
+    ]
+    record_friction_event(
+        root,
+        source=infer_friction_source(),
+        tool="review_pack",
+        outcome="pass" if pillars_ok else "fail",
+        messages=all_viols,
+        default_code="ReviewPackFailure",
+        config=cfg,
+    )
+    return 0 if pillars_ok else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
