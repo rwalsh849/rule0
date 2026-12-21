@@ -67,7 +67,11 @@ or copy `.rule0/enforcement/github-actions/rule0-ci.yml` into your own `.github/
 | **Cold-context diff review** | `skills/rule0-diff-audit/SKILL.md` | Dispatch via whatever fresh-context mechanism the harness offers (read-only subagent, second review session, or PR review bot). |
 | **Optional `SessionStart` bootstrap** | `rule0/bootstrap.py` (`rule0-bootstrap`) | Wire as an optional `SessionStart` hook or CLI check to emit `.env.local` summaries (and opt-in `worktree.auto_sync_fresh_worktree` sync). Pass `--format plain` for vendor-neutral JSON without Antigravity's `injectSteps` wrapper. |
 | **Parallel multi-worker SDLC** | `standards/WORK_QUEUE_AND_TRAIN.md` + `skills/work-queue/SKILL.md` | Stateless remote cloud sessions (Devin, Antigravity Cloud, Codex Cloud) pull `greenlit:cloud` / `greenlit:cloud-draft` issues and open PRs targeting `integrate/train`. |
-| **Harness-native extras** | `adapters/<harness>/` | Optional. Currently ships [`adapters/antigravity/`](adapters/antigravity/) for Antigravity lifecycle hooks (`PreInvocation`/`PreToolUse`/`Stop` — `Stop` is a single-bounce nudge while Git hooks/CI are the airtight gates), plugin manifest, and `/swarm` Mode A orchestration. `worktree.harness_state_dir` is an opt-in Antigravity conversation-DB reader (default `None`). |
+| **Harness-native extras** | `adapters/<harness>/` | Optional. Currently ships [`adapters/antigravity/`](adapters/antigravity/) for Antigravity lifecycle hooks (`PreInvocation`/`PreToolUse`/`Stop` — `Stop` is a single-bounce nudge while Git hooks/CI are the airtight gates), plugin manifest, `/swarm` Mode A orchestration, and the human operator quota/cache playbook ([`adapters/antigravity/OPERATOR_BEST_PRACTICES.md`](adapters/antigravity/OPERATOR_BEST_PRACTICES.md)). `worktree.harness_state_dir` is an opt-in Antigravity conversation-DB reader (default `None`). |
+
+### Antigravity Operator Playbook (`adapters/antigravity/`)
+
+For Antigravity human-side UI controls that automated hooks cannot enforce (standalone single-model selection vs. Orchestrator on `> 2 min` idle-wakeup tabs, auditing `Settings -> Models -> Orchestrator Settings`, `ssc` fresh-tab rollover vs. `/compact` around `~200k` context, staggering `/swarm` trains, isolating `10–15 min` Ops watchers, and batching mid-run replies), see [`adapters/antigravity/OPERATOR_BEST_PRACTICES.md`](adapters/antigravity/OPERATOR_BEST_PRACTICES.md).
 
 ---
 
