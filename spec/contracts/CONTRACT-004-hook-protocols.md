@@ -120,3 +120,18 @@ Evaluated in strict sequence; first violation denies immediately:
   - Blocks unreadable, missing, empty, or stdin (`-`) body files (`-F`/`--body-file`/`--input`/`@file`).
   - Scans inline text and readable body files for: private repo URLs, source repo `owner/repo` slug, source repo name, configured `repo_name`, local paths under `strict_src_dirs` + `scan_dirs`, dotted local module references (excluding bare common file extensions like `.py`, `.md`, `.json`), concrete spec IDs matching `(?:DEC|CAP|CONTRACT|HAZ)-\d+(?:-[A-Za-z0-9]+)*`, and configured `rule0.private_repo_tokens`.
 - Every deny message appends the edit-history caveat warning that editing public GitHub issues/PRs leaves prior revisions visible.
+
+## Opt-In Local Friction Telemetry & Thrash Circuit-Breaker (`DEC-010`)
+
+- **Activation & Zero-Overhead Default:** Disabled unless `rule0.friction_telemetry` is `true` or `RULE0_FRICTION_TELEMETRY == "1"`. When disabled, emits zero subprocess calls and zero disk writes.
+- **Append-Only Log (`<common_gitdir>/rule0_friction.jsonl`):** Written with mode `0600` as compact ASCII JSONL outside the working tree (never tracked by Git). Each record is a closed JSON object with keys:
+  - `ts`: ISO-8601 UTC timestamp (`...Z`).
+  - `branch`: Git branch name (truncated to 128 chars; `"unknown"` fallback).
+  - `source`: `"pre_tool_use"` | `"stop"` | `"pre_commit"` | `"ci"` | `"manual"`.
+  - `tool`: `"guard"` | `"spec"` | `"test_audit"`.
+  - `outcome`: `"pass"` | `"block"` | `"fail"`.
+  - `codes`: mapping of sanitized `[RuleCode]` identifiers (`"unspecified"` fallback) to positive integer counts (never raw commands, paths, diffs, or secrets).
+  - `model` *(optional)*: trimmed `RULE0_MODEL` tag (up to 128 chars; omitted when unset/blank).
+- **Hook-Only `[Rule0ThrashAdvisory]` Suffix:** On `PreToolUse` (`deny`) and `Stop` (`continue` / Claude `block`) blocks only — **never** on `--check`, `--check-diff`, `pre-commit`, or CI (`DEC-003`) — after recording the `"block"` event, if same-branch `"block"` events within the sliding `rule0.friction_thrash_window_minutes` window (default `15`) reach `>= rule0.friction_thrash_threshold` (default `5`), appends:
+  `\n[Rule0ThrashAdvisory] <N> blocks recorded on branch '<branch>' in the last <W>m (top: <top_3_codes>). Consider decomposing the task into smaller steps or escalating model tier instead of adding directive language.`
+- **`rule0 stats --json` / `rule0 guard --friction-report --json` Top-Level Keys:** `log_path`, `log_exists`, `since_days`, `skipped_corrupt_lines`, `total_events`, `pass_events`, `block_events`, `fail_events`, `non_pass_events`, `total_branches`, `first_try_pass_rate`, `avg_retries_to_green`, `resolved_cycles`, `top_rules` (`[{code, count}]`), `thrash_repeat_threshold`, `thrash_window_minutes`, `thrash_loop_count`, `thrash_branches`, `thrash_loops` (`[{branch, kind, code, count, window_minutes}]`), `by_model` (`[{model, events, passes, blocks, fails, branches, blocks_per_branch, thrash_branches, thrash_rate}]`), and `note`.

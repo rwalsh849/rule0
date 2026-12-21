@@ -316,6 +316,7 @@
       "owner_node": "ledger_engine",
       "path": "spec/capabilities/CAP-004.md",
       "schemas": [
+        "spec/schemas/env_provenance.schema.json",
         "spec/schemas/ledger_row.schema.json",
         "spec/schemas/locked_checkpoints.schema.json",
         "spec/schemas/split_audit.schema.json"
@@ -940,13 +941,21 @@
       "evidence_refs": [
         "doc:spec/capabilities/CAP-003.md",
         "doc:spec/contracts/CONTRACT-002-release-and-upgrade.md",
+        "doc:spec/contracts/CONTRACT-005-sdid-frontmatter-and-defrag.md",
         "doc:standards/SDID.md",
         "issue:127",
+        "test:tests/test_conformance.py",
         "test:tests/test_ledger.py",
         "test:tests/test_spec.py",
         "test:tests/test_spec_snapshot.py"
       ],
       "id": "DEC-007",
+      "negative_verification_tests": [
+        "tests/test_spec_snapshot.py::TestSpecSnapshot::test_dirty_tree_refused_by_default_and_allow_dirty_marks_uncertified",
+        "tests/test_spec_snapshot.py::TestSpecSnapshot::test_invalid_semver_pending_fragment_stale_index_and_cli_guards",
+        "tests/test_spec_snapshot.py::TestSpecSnapshot::test_snapshot_ledger_dedup_append_and_corruption_fail_closed",
+        "tests/test_spec_snapshot.py::TestSpecSnapshot::test_spec_version_tag_verification_fail_closed"
+      ],
       "path": "spec/decisions/DEC-007.md",
       "reopen_triggers": [
         "An external regulatory standard requires a signed attestation envelope (e.g., Sigstore/SLSA/in-toto) beyond Git tags and SHA-256 manifests",
@@ -959,7 +968,12 @@
       "status": "accepted",
       "title": "Tamper-Evident SDID Compliance Snapshots & Tag-Verified Spec Versioning",
       "verification_tests": [
-        "tests/test_spec_snapshot.py"
+        "tests/test_spec_snapshot.py::TestSpecSnapshot::test_dirty_tree_refused_by_default_and_allow_dirty_marks_uncertified",
+        "tests/test_spec_snapshot.py::TestSpecSnapshot::test_invalid_semver_pending_fragment_stale_index_and_cli_guards",
+        "tests/test_spec_snapshot.py::TestSpecSnapshot::test_profile_a_certified_snapshot_archive_checksums_and_ledger",
+        "tests/test_spec_snapshot.py::TestSpecSnapshot::test_profile_b_historical_ref_byte_identical_reexport_and_dirty_immunity",
+        "tests/test_spec_snapshot.py::TestSpecSnapshot::test_snapshot_ledger_dedup_append_and_corruption_fail_closed",
+        "tests/test_spec_snapshot.py::TestSpecSnapshot::test_spec_version_tag_verification_fail_closed"
       ]
     },
     {
@@ -1054,11 +1068,21 @@
       "evidence_refs": [
         "doc:spec/capabilities/CAP-002.md",
         "doc:spec/capabilities/CAP-008.md",
+        "doc:spec/contracts/CONTRACT-004-hook-protocols.md",
         "doc:spec/decisions/DEC-003.md",
         "doc:standards/RULE0.md",
-        "issue:135"
+        "issue:135",
+        "test:tests/test_friction.py"
       ],
       "id": "DEC-010",
+      "negative_verification_tests": [
+        "tests/test_friction.py::TestFrictionConfigAndDefaults::test_defaults_and_validation",
+        "tests/test_friction.py::TestFrictionConfigAndDefaults::test_disabled_default_writes_nothing_and_skips_git_subprocess",
+        "tests/test_friction.py::TestFrictionConfigAndDefaults::test_non_git_directory_skips_gracefully",
+        "tests/test_friction.py::TestFrictionMetadataAndPrivacy::test_opt_in_config_and_env_var_and_no_secret_leak",
+        "tests/test_friction.py::TestFrictionReportingAndThrashAdvisory::test_spec_engine_never_imports_guard_engine",
+        "tests/test_friction.py::TestFrictionReportingAndThrashAdvisory::test_thrash_advisory_fires_only_in_hooks_never_on_check_or_check_diff"
+      ],
       "path": "spec/decisions/DEC-010.md",
       "reopen_triggers": [
         "Multi-worktree concurrent hook writes show JSONL line-interleaving contention requiring OS file locking or per-PID log sharding",
@@ -1071,7 +1095,15 @@
       "status": "accepted",
       "title": "Opt-In Local Friction Telemetry, Developer Stats & Thrash Circuit-Breaker Advisory",
       "verification_tests": [
-        "tests/test_friction.py"
+        "tests/test_friction.py::TestFrictionConfigAndDefaults::test_defaults_and_validation",
+        "tests/test_friction.py::TestFrictionConfigAndDefaults::test_disabled_default_writes_nothing_and_skips_git_subprocess",
+        "tests/test_friction.py::TestFrictionConfigAndDefaults::test_non_git_directory_skips_gracefully",
+        "tests/test_friction.py::TestFrictionMetadataAndPrivacy::test_opt_in_config_and_env_var_and_no_secret_leak",
+        "tests/test_friction.py::TestFrictionMetadataAndPrivacy::test_profile_a_single_package_end_to_end_guard_spec_test_audit",
+        "tests/test_friction.py::TestFrictionReportingAndThrashAdvisory::test_report_metrics_since_filter_and_model_roi",
+        "tests/test_friction.py::TestFrictionReportingAndThrashAdvisory::test_sliding_window_expires_old_blocks",
+        "tests/test_friction.py::TestFrictionReportingAndThrashAdvisory::test_spec_engine_never_imports_guard_engine",
+        "tests/test_friction.py::TestFrictionReportingAndThrashAdvisory::test_thrash_advisory_fires_only_in_hooks_never_on_check_or_check_diff"
       ]
     },
     {
@@ -1088,9 +1120,12 @@
       "evidence_refs": [
         "doc:spec/capabilities/CAP-001.md",
         "doc:spec/capabilities/CAP-004.md",
+        "doc:spec/schemas/env_provenance.schema.json",
         "doc:standards/EXPERIMENT_LEDGER.md",
         "issue:124",
-        "test:tests/test_ledger.py"
+        "test:tests/test_conformance.py",
+        "test:tests/test_ledger.py",
+        "test:tests/test_ledger_env_provenance.py"
       ],
       "id": "DEC-011",
       "negative_verification_tests": [
@@ -1314,6 +1349,22 @@
   "schema_version": "1.0",
   "schemas": [
     {
+      "path": "spec/schemas/env_provenance.schema.json",
+      "properties": [
+        "artifacts_sha256",
+        "capabilities_sha256",
+        "capabilities_snapshot",
+        "env_world_sha256",
+        "git_dirty",
+        "git_head_sha",
+        "provenance_sha256",
+        "runtime_code_sha256",
+        "schema_version"
+      ],
+      "title": "4-Layer Environment Provenance Block (env_provenance)",
+      "type": "object"
+    },
+    {
       "path": "spec/schemas/issue_record.schema.json",
       "properties": [
         "blocked_by",
@@ -1331,6 +1382,7 @@
       "path": "spec/schemas/ledger_row.schema.json",
       "properties": [
         "code_diff_sha256",
+        "env_provenance",
         "finding",
         "git_branch",
         "git_commit_sha",

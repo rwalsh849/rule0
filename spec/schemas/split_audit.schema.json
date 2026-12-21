@@ -53,12 +53,12 @@
     "train_split_manifest_sha256": {
       "type": "string",
       "pattern": "^[0-9a-f]{64}$",
-      "description": "Canonical sorted-key JSON SHA-256 over sorted (group, content_hash) pairs in the train split."
+      "description": "Compact canonical JSON SHA-256 (json.dumps(sorted_pairs, sort_keys=True, separators=(',', ':'), ensure_ascii=True, allow_nan=False).encode('utf-8')) over sorted [group, content_hash] 2-element pairs in the train split."
     },
     "eval_split_manifest_sha256": {
       "type": "string",
       "pattern": "^[0-9a-f]{64}$",
-      "description": "Canonical sorted-key JSON SHA-256 over sorted (group, content_hash) pairs in the eval split."
+      "description": "Compact canonical JSON SHA-256 (json.dumps(sorted_pairs, sort_keys=True, separators=(',', ':'), ensure_ascii=True, allow_nan=False).encode('utf-8')) over sorted [group, content_hash] 2-element pairs in the eval split."
     },
     "content_hash_overlaps": {
       "type": "integer",
@@ -107,7 +107,7 @@
     "audit_sha256": {
       "type": "string",
       "pattern": "^[0-9a-f]{64}$",
-      "description": "Unkeyed canonical JSON SHA-256 over all fields in this object except audit_sha256."
+      "description": "Unkeyed compact canonical JSON SHA-256 (json.dumps(payload, sort_keys=True, separators=(',', ':'), ensure_ascii=True, allow_nan=False).encode('utf-8')) over {k: v for k, v in split_audit.items() if k != 'audit_sha256'}."
     }
   }
 }
