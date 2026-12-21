@@ -20,6 +20,7 @@ from rule0.queue import (
     default_github_request,
     detect_active_conflicts,
     extract_issue_target_files,
+    flag_context,
     infer_area_labels_from_paths,
     list_queue,
     main as queue_main,
@@ -1221,6 +1222,242 @@ class TestReferenceTrackerTemplates(unittest.TestCase):
             tr = LocalJsonlTrackerBackend(root, "issues.jsonl")
             claimed = claim_issue("local", cfg, "", issue_number="LOCAL-1", branch="feat/demo", env="cloud", tracker=tr)
             self.assertEqual(claimed.get("bootstrap_commands"), {"backend": "pip install -e ."})
+
+    def test_python_api_flag_context_and_complete_issue_resolve_base_from_cfg_or_defaults(self) -> None:
+        pr_payloads: list[dict[str, object]] = []
+
+        def fake_req(method: str, url: str, payload, token: str):
+            if method == "GET" and url.endswith("/issues/1"):
+                return {
+                    "number": 1,
+                    "title": "Draft escalation slice",
+                    "labels": [{"name": "in-progress:cloud"}, {"name": "area:api"}],
+                    "body": "",
+                }
+            if method == "GET" and url.endswith("/issues/2"):
+                return {
+                    "number": 2,
+                    "title": "Ready feature slice",
+                    "labels": [{"name": "in-progress:cloud"}, {"name": "area:api"}],
+                    "body": "",
+                }
+            if method == "POST" and url.endswith("/pulls"):
+                pr_payloads.append(dict(payload or {}))
+                return {"number": 55, "html_url": "https://github.com/acme/monorepo/pull/55"}
+            return {}
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / ".agents").mkdir()
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "queue": {
+                            "integration_branch": "integrate/custom-train",
+                            "area_labels": {"area:api": ["backend/**"]},
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            custom_cfg = load_config(root, require_config=True)
+
+            # Python API with custom cfg and omitted base -> uses cfg.queue.integration_branch
+            fc_res = flag_context(
+                "acme/monorepo",
+                custom_cfg,
+                "tok",
+                issue_number=1,
+                needed="gpu",
+                reason="needs GPU benchmark",
+                branch="cloud/issue-1",
+                create_draft_pr=True,
+                requester=fake_req,
+            )
+            self.assertEqual(fc_res["base"], "integrate/custom-train")
+            self.assertEqual(pr_payloads[-1]["base"], "integrate/custom-train")
+            self.assertTrue(pr_payloads[-1].get("draft"))
+
+            comp_res = complete_issue(
+                "acme/monorepo",
+                custom_cfg,
+                "tok",
+                issue_number=2,
+                branch="cloud/issue-2",
+                summary="verified",
+                create_pr=True,
+                requester=fake_req,
+            )
+            self.assertEqual(comp_res["base"], "integrate/custom-train")
+            self.assertEqual(pr_payloads[-1]["base"], "integrate/custom-train")
+
+            # Explicit base override still wins over cfg.queue.integration_branch
+            fc_explicit = flag_context(
+                "acme/monorepo",
+                custom_cfg,
+                "tok",
+                issue_number=1,
+                needed="local_data",
+                reason="needs dataset",
+                branch="cloud/issue-1",
+                base="main",
+                create_draft_pr=True,
+                requester=fake_req,
+            )
+            self.assertEqual(fc_explicit["base"], "main")
+            self.assertEqual(pr_payloads[-1]["base"], "main")
+
+            comp_explicit = complete_issue(
+                "acme/monorepo",
+                custom_cfg,
+                "tok",
+                issue_number=2,
+                branch="cloud/issue-2",
+                summary="hotfix",
+                base="release/v1",
+                create_pr=True,
+                requester=fake_req,
+            )
+            self.assertEqual(comp_explicit["base"], "release/v1")
+            self.assertEqual(pr_payloads[-1]["base"], "release/v1")
+
+            # Omitted cfg (cfg=None / omitted positional) -> falls back to QueueConfig().integration_branch
+            fc_no_cfg = flag_context(
+                "acme/monorepo",
+                token="tok",
+                issue_number=1,
+                needed="decision",
+                reason="confirm contract",
+                branch="cloud/issue-1",
+                create_draft_pr=True,
+                requester=fake_req,
+            )
+            self.assertEqual(fc_no_cfg["base"], "integrate/train")
+            self.assertEqual(pr_payloads[-1]["base"], "integrate/train")
+
+            comp_no_cfg = complete_issue(
+                "acme/monorepo",
+                token="tok",
+                issue_number=2,
+                branch="cloud/issue-2",
+                summary="default train",
+                create_pr=True,
+                requester=fake_req,
+            )
+            self.assertEqual(comp_no_cfg["base"], "integrate/train")
+            self.assertEqual(pr_payloads[-1]["base"], "integrate/train")
+
+            # Profile A (examples/single-package/rule0.json) & Profile B (examples/monorepo/rule0.json)
+            single_cfg = load_config(
+                REPO_ROOT,
+                config_path=REPO_ROOT / "examples" / "single-package" / "rule0.json",
+            )
+            mono_cfg = load_config(
+                REPO_ROOT,
+                config_path=REPO_ROOT / "examples" / "monorepo" / "rule0.json",
+            )
+            for prof_cfg in (single_cfg, mono_cfg):
+                fc_prof = flag_context(
+                    "acme/repo",
+                    prof_cfg,
+                    "tok",
+                    issue_number=1,
+                    needed="gpu",
+                    reason="profile check",
+                    branch="cloud/issue-1",
+                    create_draft_pr=True,
+                    requester=fake_req,
+                )
+                self.assertEqual(fc_prof["base"], "integrate/train")
+                self.assertEqual(pr_payloads[-1]["base"], "integrate/train")
+
+                comp_prof = complete_issue(
+                    "acme/repo",
+                    prof_cfg,
+                    "tok",
+                    issue_number=2,
+                    branch="cloud/issue-2",
+                    summary="profile check",
+                    create_pr=True,
+                    requester=fake_req,
+                )
+                self.assertEqual(comp_prof["base"], "integrate/train")
+                self.assertEqual(pr_payloads[-1]["base"], "integrate/train")
+
+            # CLI flag-context without --base and with explicit --base override
+            local_root = root / "cli_local"
+            (local_root / ".agents").mkdir(parents=True)
+            (local_root / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "queue": {
+                            "tracker_backend": "local",
+                            "local_queue_relpath": ".agents/local_queue.jsonl",
+                            "integration_branch": "integrate/custom-train",
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            local_tr = LocalJsonlTrackerBackend(local_root, ".agents/local_queue.jsonl")
+            local_tr.create_issue(title="Local item", body="b", labels=["in-progress:cloud"])
+            rc_fc1, out_fc1 = _run_queue_cli(
+                [
+                    "--repo-dir",
+                    str(local_root),
+                    "flag-context",
+                    "LOCAL-1",
+                    "--needed",
+                    "local_data",
+                    "--reason",
+                    "missing fixture",
+                ]
+            )
+            self.assertEqual(rc_fc1, 0, out_fc1)
+            self.assertEqual(out_fc1["base"], "integrate/custom-train")
+
+            rc_fc2, out_fc2 = _run_queue_cli(
+                [
+                    "--repo-dir",
+                    str(local_root),
+                    "flag-context",
+                    "LOCAL-1",
+                    "--needed",
+                    "local_data",
+                    "--reason",
+                    "missing fixture",
+                    "--base",
+                    "main",
+                ]
+            )
+            self.assertEqual(rc_fc2, 0, out_fc2)
+            self.assertEqual(out_fc2["base"], "main")
+
+            # Empty/whitespace explicit base fails closed
+            with self.assertRaises(WorkQueueError):
+                flag_context(
+                    "acme/monorepo",
+                    custom_cfg,
+                    "tok",
+                    issue_number=1,
+                    needed="gpu",
+                    reason="bad base",
+                    base="   ",
+                    requester=fake_req,
+                )
+            with self.assertRaises(WorkQueueError):
+                complete_issue(
+                    "acme/monorepo",
+                    custom_cfg,
+                    "tok",
+                    issue_number=2,
+                    branch="cloud/issue-2",
+                    summary="bad base",
+                    base="",
+                    requester=fake_req,
+                )
 
 
 if __name__ == "__main__":

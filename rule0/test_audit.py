@@ -39,6 +39,7 @@ from rule0.config import DEFAULT_SKIP_DIRS, ProjectConfig, load_config
 
 _RULE0_OK_RE = re.compile(r"#\s*rule0-ok\s*:\s*\S+", re.IGNORECASE)
 _SUBPROCESS_FUNCS = frozenset({"run", "Popen", "check_call", "check_output", "call"})
+_SLEEP_MODULES = frozenset({"time", "asyncio"})
 
 
 @dataclass(frozen=True)
@@ -475,9 +476,48 @@ def _is_subprocess_call(
     return False
 
 
-def _is_sleep_call(call: ast.Call) -> bool:
+def _collect_sleep_aliases(tree: ast.AST) -> Tuple[set[str], set[str]]:
+    mod_aliases: set[str] = set()
+    fn_aliases: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name in _SLEEP_MODULES:
+                    mod_aliases.add(alias.asname or alias.name)
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module in _SLEEP_MODULES:
+            for alias in node.names:
+                if alias.name == "sleep":
+                    fn_aliases.add(alias.asname or alias.name)
+                elif alias.name == "*":
+                    fn_aliases.add("sleep")
+    return mod_aliases, fn_aliases
+
+
+def _sleep_call_duration(call: ast.Call) -> Optional[float]:
+    if call.args:
+        return _numeric_literal_value(call.args[0])
+    for kw in call.keywords:
+        if kw.arg == "delay":
+            return _numeric_literal_value(kw.value)
+    return None
+
+
+def _is_sleep_call(
+    call: ast.Call,
+    mod_aliases: Optional[set[str]] = None,
+    fn_aliases: Optional[set[str]] = None,
+) -> bool:
     dotted = _call_dotted_name(call)
-    return dotted in ("time.sleep", "asyncio.sleep", "sleep")
+    if "." in dotted:
+        mod_name, attr_name = dotted.split(".", 1)
+        allowed_mods = mod_aliases if mod_aliases is not None else set(_SLEEP_MODULES)
+        if mod_name in allowed_mods and attr_name == "sleep":
+            return True
+    else:
+        allowed_fns = fn_aliases if fn_aliases is not None else {"sleep"}
+        if dotted in allowed_fns:
+            return True
+    return False
 
 
 def audit_test_files_static(
@@ -514,6 +554,7 @@ def audit_test_files_static(
                     continue
                 lines = source.splitlines()
                 sp_mod_aliases, sp_fn_aliases = _collect_subprocess_aliases(tree)
+                sleep_mod_aliases, sleep_fn_aliases = _collect_sleep_aliases(tree)
 
                 for node in ast.walk(tree):
                     if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -532,7 +573,9 @@ def audit_test_files_static(
                     for sub in ast.walk(node):
                         if isinstance(sub, ast.While):
                             for inner in ast.walk(sub):
-                                if isinstance(inner, ast.Call) and _is_sleep_call(inner):
+                                if isinstance(inner, ast.Call) and _is_sleep_call(
+                                    inner, sleep_mod_aliases, sleep_fn_aliases
+                                ):
                                     if inner.lineno not in flagged_poll_lines and not _has_rule0_ok(lines, inner.lineno):
                                         flagged_poll_lines.add(inner.lineno)
                                         violations.append(
@@ -555,8 +598,8 @@ def audit_test_files_static(
                         if isinstance(sub, ast.Call):
                             if _is_subprocess_call(sub, sp_mod_aliases, sp_fn_aliases):
                                 subprocess_count += 1
-                            if check_sleep_calls and _is_sleep_call(sub) and sub.args:
-                                dur = _numeric_literal_value(sub.args[0])
+                            if check_sleep_calls and _is_sleep_call(sub, sleep_mod_aliases, sleep_fn_aliases):
+                                dur = _sleep_call_duration(sub)
                                 if (
                                     dur is not None
                                     and dur >= max_sleep_seconds

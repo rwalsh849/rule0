@@ -1234,23 +1234,42 @@ def resolve_issues(
     return {"resolved": resolved, "commit": commit or ""}
 
 
+def _resolve_effective_cfg(cfg: Optional[ProjectConfig]) -> ProjectConfig:
+    if cfg is None:
+        return ProjectConfig()
+    if not hasattr(cfg, "queue"):
+        raise WorkQueueError(f"Expected ProjectConfig or None for cfg, got {type(cfg).__name__}")
+    return cfg
+
+
+def _resolve_pr_base(base: Optional[str], cfg: ProjectConfig) -> str:
+    if base is not None:
+        clean = str(base).strip()
+        if not clean:
+            raise WorkQueueError("PR base branch (--base) must be a non-empty string.")
+        return clean
+    return cfg.queue.integration_branch.strip() or "main"
+
+
 def flag_context(
     repo: str,
-    cfg: ProjectConfig,
-    token: str,
+    cfg: Optional[ProjectConfig] = None,
+    token: str = "",
     *,
     issue_number: int | str,
     needed: str,
     reason: str,
     branch: str = "",
     validation_plan: str = "",
-    base: str = "main",
+    base: Optional[str] = None,
     create_draft_pr: bool = False,
     requester: GitHubRequester = default_github_request,
     tracker: Optional[IssueTrackerBackend] = None,
 ) -> Dict[str, Any]:
-    if needed not in cfg.queue.needed_context_choices:
-        raise WorkQueueError(f"Invalid --needed {needed!r}; choose from {cfg.queue.needed_context_choices}")
+    eff_cfg = _resolve_effective_cfg(cfg)
+    eff_base = _resolve_pr_base(base, eff_cfg)
+    if needed not in eff_cfg.queue.needed_context_choices:
+        raise WorkQueueError(f"Invalid --needed {needed!r}; choose from {eff_cfg.queue.needed_context_choices}")
     eff_tracker = _resolve_effective_tracker(repo, token, requester, tracker)
     if create_draft_pr:
         _ensure_pr_support(eff_tracker, "flag-context --create-draft-pr")
@@ -1272,23 +1291,23 @@ def flag_context(
         pr = eff_tracker.create_pr(
             title=f"[WIP] {issue.get('title', f'Issue #{issue_key}')}",
             head=branch,
-            base=base,
+            base=eff_base,
             draft=True,
             body=f"Refs #{issue_key}\n\n{comment}",
         )
         pr_url = str(pr.get("html_url") or pr.get("url") or "")
-    return {"number": issue_key, "needed": needed, "labels": new_labels, "draft_pr_url": pr_url}
+    return {"number": issue_key, "needed": needed, "labels": new_labels, "draft_pr_url": pr_url, "base": eff_base}
 
 
 def complete_issue(
     repo: str,
-    cfg: ProjectConfig,
-    token: str,
+    cfg: Optional[ProjectConfig] = None,
+    token: str = "",
     *,
     issue_number: int | str,
     branch: str,
     summary: str,
-    base: str = "main",
+    base: Optional[str] = None,
     env: str = "cloud",
     also_closes: Sequence[int | str] = (),
     create_pr: bool = False,
@@ -1296,6 +1315,8 @@ def complete_issue(
     requester: GitHubRequester = default_github_request,
     tracker: Optional[IssueTrackerBackend] = None,
 ) -> Dict[str, Any]:
+    eff_cfg = _resolve_effective_cfg(cfg)
+    eff_base = _resolve_pr_base(base, eff_cfg)
     eff_tracker = _resolve_effective_tracker(repo, token, requester, tracker)
     if create_pr:
         _ensure_pr_support(eff_tracker, "complete --create-pr")
@@ -1312,7 +1333,7 @@ def complete_issue(
         if str(other_key) != str(issue_key) and str(other_key) not in {str(x) for x in all_ids}:
             all_ids.append(other_key)
     pr_label = "pr-open:cloud" if env == "cloud" else "pr-open:local"
-    known_areas = set(cfg.queue.area_labels.keys())
+    known_areas = set(eff_cfg.queue.area_labels.keys())
     pr_areas: Set[str] = set()
     for num in all_ids:
         it = issue if str(num) == str(issue_key) else eff_tracker.get_issue(str(num))
@@ -1329,12 +1350,12 @@ def complete_issue(
         pr = eff_tracker.create_pr(
             title=str(issue.get("title") or f"Issue #{issue_key}"),
             head=branch,
-            base=base,
+            base=eff_base,
             body=f"{closes_lines}\n\n{summary}",
             labels=apply_labels,
         )
         pr_url = str(pr.get("html_url") or pr.get("url") or "")
-    return {"issues": all_ids, "pr_url": pr_url, "branch": branch, "base": base}
+    return {"issues": all_ids, "pr_url": pr_url, "branch": branch, "base": eff_base}
 
 
 def retarget_pr(
@@ -1570,7 +1591,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 tracker=tracker,
             )
         elif args.command == "flag-context":
-            eff_base = args.base if args.base is not None else (cfg.queue.integration_branch or "main")
             out = flag_context(
                 target,
                 cfg,
@@ -1580,12 +1600,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 reason=args.reason,
                 branch=args.branch,
                 validation_plan=args.validation_plan,
-                base=eff_base,
+                base=args.base,
                 create_draft_pr=args.create_draft_pr,
                 tracker=tracker,
             )
         elif args.command == "complete":
-            eff_base = args.base if args.base is not None else (cfg.queue.integration_branch or "main")
             out = complete_issue(
                 target,
                 cfg,
@@ -1593,7 +1612,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 issue_number=args.issue,
                 branch=args.branch,
                 summary=args.summary,
-                base=eff_base,
+                base=args.base,
                 env=args.env,
                 also_closes=args.also_closes,
                 create_pr=args.create_pr,
