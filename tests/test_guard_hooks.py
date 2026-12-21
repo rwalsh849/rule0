@@ -1,0 +1,454 @@
+"""Unit and integration tests for `rule0._guard_hooks.check_cross_repo_gh_leak_guard`."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from rule0._guard_hooks import check_cross_repo_gh_leak_guard
+from rule0.config import ProjectConfig, Rule0Config
+from rule0.guard import handle_hook_payload
+
+
+def _make_profile_a_config(
+    *,
+    github_repo: str = "acme/my-private-repo",
+    repo_name: str = "my-private-repo",
+    enforce: bool = True,
+    tokens: tuple[str, ...] = (),
+) -> ProjectConfig:
+    return ProjectConfig(
+        repo_name=repo_name,
+        github_repo=github_repo,
+        rule0=Rule0Config(
+            scan_dirs=("src", "scripts"),
+            strict_src_dirs=("src",),
+            enforce_cross_repo_leak_guard=enforce,
+            private_repo_tokens=tokens,
+        ),
+    )
+
+
+def _make_profile_b_config(
+    *,
+    github_repo: str = "acme/private-web-platform",
+    repo_name: str = "private-web-platform",
+    enforce: bool = True,
+    tokens: tuple[str, ...] = ("ProjectOrion", "internal.acme.corp"),
+) -> ProjectConfig:
+    return ProjectConfig(
+        repo_name=repo_name,
+        github_repo=github_repo,
+        rule0=Rule0Config(
+            scan_dirs=("backend", "frontend/src", "scripts"),
+            strict_src_dirs=("backend", "frontend/src"),
+            enforce_cross_repo_leak_guard=enforce,
+            private_repo_tokens=tokens,
+        ),
+    )
+
+
+def _vis_map(mapping: dict[str, str | None]):
+    lowered = {k.lower(): v for k, v in mapping.items()}
+
+    def _resolve(slug: str) -> str | None:
+        return lowered.get(slug.lower())
+
+    return _resolve
+
+
+class TestCrossRepoGhLeakGuard(unittest.TestCase):
+    def test_visibility_matrix_private_public_unknown_and_private_private(self) -> None:
+        cfg = _make_profile_a_config()
+        leaking_cmd = 'gh issue create --repo upstream/rule0 --title "Fix DEC-001" --body "Hit in src/engine.py"'
+        clean_cmd = 'gh issue create --repo upstream/rule0 --title "Support DEC-* placeholders" --body "General request"'
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+
+            # PRIVATE -> PUBLIC: blocks leak, passes clean
+            vis_priv_pub = _vis_map({"acme/my-private-repo": "PRIVATE", "upstream/rule0": "PUBLIC"})
+            deny = check_cross_repo_gh_leak_guard(
+                leaking_cmd, root, config=cfg, visibility_resolver=vis_priv_pub
+            )
+            self.assertIsNotNone(deny)
+            assert deny is not None
+            self.assertIn("[CrossRepoLeakGuard]", deny)
+            self.assertIn("DEC-001", deny)
+            self.assertIn("src/engine.py", deny)
+            self.assertIn("DEC-*", deny)
+            self.assertIn("CAP-*", deny)
+            self.assertIn("human sign-off", deny)
+            self.assertIn("Edit-history caveat", deny)
+            self.assertIn("deleted and recreated", deny)
+
+            self.assertIsNone(
+                check_cross_repo_gh_leak_guard(clean_cmd, root, config=cfg, visibility_resolver=vis_priv_pub)
+            )
+
+            # PRIVATE -> UNKNOWN (unverifiable target): fail-closed, blocks leak, passes clean
+            vis_priv_unk = _vis_map({"acme/my-private-repo": "PRIVATE", "upstream/rule0": None})
+            deny_unk = check_cross_repo_gh_leak_guard(
+                leaking_cmd, root, config=cfg, visibility_resolver=vis_priv_unk
+            )
+            self.assertIsNotNone(deny_unk)
+            assert deny_unk is not None
+            self.assertIn("UNKNOWN", deny_unk)
+            self.assertIsNone(
+                check_cross_repo_gh_leak_guard(clean_cmd, root, config=cfg, visibility_resolver=vis_priv_unk)
+            )
+
+            # PUBLIC -> PUBLIC: allowed cleanly without blocking (and does not need target query)
+            queried: list[str] = []
+
+            def _pub_resolver(slug: str) -> str:
+                queried.append(slug.lower())
+                return "PUBLIC"
+
+            self.assertIsNone(
+                check_cross_repo_gh_leak_guard(leaking_cmd, root, config=cfg, visibility_resolver=_pub_resolver)
+            )
+            self.assertEqual(queried, ["acme/my-private-repo"])
+
+            # PRIVATE -> PRIVATE: allowed cleanly
+            vis_priv_priv = _vis_map({"acme/my-private-repo": "PRIVATE", "acme/other-private": "PRIVATE"})
+            self.assertIsNone(
+                check_cross_repo_gh_leak_guard(
+                    'gh pr create -R acme/other-private -t "DEC-001" -b "from my-private-repo src/engine.py"',
+                    root,
+                    config=cfg,
+                    visibility_resolver=vis_priv_priv,
+                )
+            )
+
+            # INTERNAL -> PUBLIC and UNKNOWN -> PUBLIC: fail-closed
+            vis_int_pub = _vis_map({"acme/my-private-repo": "INTERNAL", "upstream/rule0": "PUBLIC"})
+            self.assertIsNotNone(
+                check_cross_repo_gh_leak_guard(leaking_cmd, root, config=cfg, visibility_resolver=vis_int_pub)
+            )
+            vis_unk_pub = _vis_map({"acme/my-private-repo": None, "upstream/rule0": "PUBLIC"})
+            self.assertIsNotNone(
+                check_cross_repo_gh_leak_guard(leaking_cmd, root, config=cfg, visibility_resolver=vis_unk_pub)
+            )
+
+    def test_same_repo_writes_and_opt_out_pass_cleanly(self) -> None:
+        cfg = _make_profile_a_config()
+        called: list[str] = []
+
+        def _should_not_be_called(slug: str) -> str:
+            called.append(slug)
+            return "PUBLIC"
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            for cmd in (
+                'gh issue create -t "DEC-001" -b "See my-private-repo src/foo.py"',
+                'gh issue edit 12 -R acme/my-private-repo -b "DEC-001 in src/foo.py"',
+                'gh pr comment 5 --repo=ACME/MY-PRIVATE-REPO --body "acme/my-private-repo"',
+                'gh issue view 96 --repo upstream/rule0',
+                'gh pr list -R upstream/rule0',
+            ):
+                self.assertIsNone(
+                    check_cross_repo_gh_leak_guard(
+                        cmd, root, config=cfg, visibility_resolver=_should_not_be_called
+                    ),
+                    msg=f"Unexpected deny for {cmd}",
+                )
+            self.assertEqual(called, [])
+
+            # Opt-out flag disables guard
+            cfg_off = _make_profile_a_config(enforce=False)
+            self.assertIsNone(
+                check_cross_repo_gh_leak_guard(
+                    'gh issue create -R upstream/rule0 -t "DEC-001" -b "my-private-repo"',
+                    root,
+                    config=cfg_off,
+                    visibility_resolver=_vis_map({"acme/my-private-repo": "PRIVATE", "upstream/rule0": "PUBLIC"}),
+                )
+            )
+
+    def test_flag_variants_subcommands_urls_and_shell_chains(self) -> None:
+        cfg = _make_profile_a_config()
+        vis = _vis_map({"acme/my-private-repo": "PRIVATE", "upstream/rule0": "PUBLIC"})
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cmds = [
+                'gh issue create --repo upstream/rule0 --title "my-private-repo bug" --body "ok"',
+                'gh issue edit 10 -R upstream/rule0 -b "https://github.com/acme/my-private-repo/pull/7"',
+                'gh issue comment 10 --repo=upstream/rule0 --body="acme/my-private-repo"',
+                'gh -R upstream/rule0 pr create -t "CAP-002" -b "clean"',
+                'gh --repo=upstream/rule0 pr edit 9 --title="clean" --body="CONTRACT-001"',
+                'gh pr comment 9 -R=upstream/rule0 --notes "HAZ-003"',
+                'gh issue comment https://github.com/upstream/rule0/issues/96 -b "in src/foo.py"',
+                'gh pr edit https://github.com/upstream/rule0/pull/42 -t "in scripts/deploy.py"',
+                'echo "prep" && gh issue create -R upstream/rule0 -t "ok" -b "src/secret.py"',
+                'cd . ; gh pr comment 1 -R upstream/rule0 -b "acme/my-private-repo"',
+            ]
+            for cmd in cmds:
+                res = check_cross_repo_gh_leak_guard(cmd, root, config=cfg, visibility_resolver=vis)
+                self.assertIsNotNone(res, msg=f"Expected deny for: {cmd}")
+                assert res is not None
+                self.assertIn("[CrossRepoLeakGuard]", res)
+
+    def test_body_file_readable_unreadable_and_stdin(self) -> None:
+        cfg = _make_profile_a_config()
+        vis = _vis_map({"acme/my-private-repo": "PRIVATE", "upstream/rule0": "PUBLIC"})
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            sub = root / "notes"
+            sub.mkdir()
+            bad_file = sub / "leak.md"
+            bad_file.write_text("Triggered on DEC-042 inside src/core/billing.py\n", encoding="utf-8")
+            good_file = sub / "clean.md"
+            good_file.write_text(
+                "Proposal: support DEC-* and CAP-* placeholders with src/<module>.py patterns.\n",
+                encoding="utf-8",
+            )
+
+            # Readable leaking --body-file / -F
+            deny_bf = check_cross_repo_gh_leak_guard(
+                "gh issue create -R upstream/rule0 -t 'Generic title' --body-file notes/leak.md",
+                root,
+                config=cfg,
+                visibility_resolver=vis,
+            )
+            self.assertIsNotNone(deny_bf)
+            assert deny_bf is not None
+            self.assertIn("DEC-042", deny_bf)
+            self.assertIn("src/core/billing.py", deny_bf)
+
+            # Readable clean -F with relative cd
+            self.assertIsNone(
+                check_cross_repo_gh_leak_guard(
+                    "cd notes && gh issue create -R upstream/rule0 -t 'Generic title' -F clean.md",
+                    root,
+                    config=cfg,
+                    visibility_resolver=vis,
+                )
+            )
+
+            # Missing --body-file fails closed
+            deny_missing = check_cross_repo_gh_leak_guard(
+                "gh issue create -R upstream/rule0 -t 'Generic' --body-file=notes/does_not_exist.md",
+                root,
+                config=cfg,
+                visibility_resolver=vis,
+            )
+            self.assertIsNotNone(deny_missing)
+            assert deny_missing is not None
+            self.assertIn("failing closed", deny_missing)
+            self.assertIn("Edit-history caveat", deny_missing)
+
+            # Stdin -F - fails closed
+            deny_stdin = check_cross_repo_gh_leak_guard(
+                "cat notes/clean.md | gh issue comment 5 -R upstream/rule0 -F -",
+                root,
+                config=cfg,
+                visibility_resolver=vis,
+            )
+            self.assertIsNotNone(deny_stdin)
+            assert deny_stdin is not None
+            self.assertIn("failing closed", deny_stdin)
+
+    def test_spec_ids_vs_placeholders_and_dual_profile_paths_and_tokens(self) -> None:
+        # Profile A: src/ + scripts/
+        cfg_a = _make_profile_a_config(tokens=("SecretCodename", "@internal-team"))
+        vis_a = _vis_map({"acme/my-private-repo": "PRIVATE", "upstream/rule0": "PUBLIC"})
+
+        # Profile B: backend/ + frontend/src/ + scripts/
+        cfg_b = _make_profile_b_config()
+        vis_b = _vis_map({"acme/private-web-platform": "PRIVATE", "upstream/rule0": "PUBLIC"})
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+
+            # Generic placeholders and benign prose pass cleanly in both profiles
+            clean_body = (
+                "Support DEC-*, CAP-*, CONTRACT-*, HAZ-*, DEC-NNN, and Dec-01 dates. "
+                "Works for src/ and scripts/ (e.g. src/<module>.py, src/*.py, src/scripts, scripts.json)."
+            )
+            self.assertIsNone(
+                check_cross_repo_gh_leak_guard(
+                    f'gh issue create -R upstream/rule0 -t "feat: generic" -b "{clean_body}"',
+                    root,
+                    config=cfg_a,
+                    visibility_resolver=vis_a,
+                )
+            )
+            self.assertIsNone(
+                check_cross_repo_gh_leak_guard(
+                    'gh issue create -R upstream/rule0 -t "feat: monorepo" '
+                    '-b "Works across backend/ and frontend/src/ using DEC-* and CAP-* placeholders."',
+                    root,
+                    config=cfg_b,
+                    visibility_resolver=vis_b,
+                )
+            )
+
+            # Concrete spec IDs blocked
+            for spec_id in ("DEC-001", "CAP-007", "CONTRACT-001", "CONTRACT-002-release", "HAZ-012"):
+                deny = check_cross_repo_gh_leak_guard(
+                    f'gh issue create -R upstream/rule0 -t "See {spec_id}" -b "details"',
+                    root,
+                    config=cfg_a,
+                    visibility_resolver=vis_a,
+                )
+                self.assertIsNotNone(deny, msg=f"Expected {spec_id} to be blocked")
+                assert deny is not None
+                self.assertIn(spec_id, deny)
+
+            # Profile A paths & dotted modules + case-insensitive custom tokens
+            for leak_text in (
+                "in src/foo.py",
+                "in scripts/sync_data.py",
+                "module src.core.auth",
+                "codename secretcodename rollout",
+                "cc @INTERNAL-TEAM please",
+            ):
+                deny = check_cross_repo_gh_leak_guard(
+                    f'gh issue create -R upstream/rule0 -t "issue" -b "{leak_text}"',
+                    root,
+                    config=cfg_a,
+                    visibility_resolver=vis_a,
+                )
+                self.assertIsNotNone(deny, msg=f"Expected Profile A leak '{leak_text}' to be blocked")
+
+            # Profile B monorepo paths & tokens
+            for leak_text in (
+                "in backend/app/bar.py",
+                "in frontend/src/pages/Billing.tsx",
+                "module backend.app.payments",
+                "private-web-platform release",
+                "hitting projectorion API",
+                "https://internal.acme.corp/health",
+            ):
+                deny = check_cross_repo_gh_leak_guard(
+                    f'gh issue create -R upstream/rule0 -t "issue" -b "{leak_text}"',
+                    root,
+                    config=cfg_b,
+                    visibility_resolver=vis_b,
+                )
+                self.assertIsNotNone(deny, msg=f"Expected Profile B leak '{leak_text}' to be blocked")
+
+    def test_origin_remote_fallback_when_github_repo_unset(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            subprocess.run(["git", "-C", str(root), "init", "-b", "main"], check=True, capture_output=True)
+            subprocess.run(
+                ["git", "-C", str(root), "remote", "add", "origin", "git@github.com:acme/hidden-core.git"],
+                check=True,
+                capture_output=True,
+            )
+            cfg = _make_profile_a_config(github_repo="", repo_name=root.name)
+            vis = _vis_map({"acme/hidden-core": "PRIVATE", "upstream/rule0": "PUBLIC"})
+
+            # Same-repo via origin fallback passes cleanly
+            self.assertIsNone(
+                check_cross_repo_gh_leak_guard(
+                    'gh issue create -R acme/hidden-core -t "DEC-001" -b "hidden-core"',
+                    root,
+                    config=cfg,
+                    visibility_resolver=vis,
+                )
+            )
+            # Cross-repo leak mentioning origin repo name fails closed
+            deny = check_cross_repo_gh_leak_guard(
+                'gh issue create -R upstream/rule0 -t "Bug" -b "Found inside hidden-core"',
+                root,
+                config=cfg,
+                visibility_resolver=vis,
+            )
+            self.assertIsNotNone(deny)
+            assert deny is not None
+            self.assertIn("hidden-core", deny)
+
+    def test_handle_hook_payload_pretooluse_integration(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / ".agents").mkdir()
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "repo_name": "my-private-repo",
+                        "github_repo": "acme/my-private-repo",
+                        "rule0": {
+                            "scan_dirs": ["src", "scripts"],
+                            "strict_src_dirs": ["src"],
+                            "enforce_cross_repo_leak_guard": True,
+                            "private_repo_tokens": ["SecretProject"],
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            vis = _vis_map({"acme/my-private-repo": "PRIVATE", "rwalsh849/rule0": "PUBLIC"})
+
+            with patch("rule0._guard_hooks.resolve_gh_repo_visibility", side_effect=vis):
+                deny_issue = handle_hook_payload(
+                    {
+                        "hookEventName": "PreToolUse",
+                        "cwd": str(root),
+                        "toolCall": {
+                            "name": "run_command",
+                            "args": {
+                                "CommandLine": (
+                                    'gh issue create --repo rwalsh849/rule0 '
+                                    '--title "Bug in SecretProject" --body "See src/worker.py"'
+                                ),
+                                "Cwd": str(root),
+                            },
+                        },
+                    },
+                    repo_root=root,
+                )
+                self.assertEqual(deny_issue.get("decision"), "deny")
+                self.assertIn("[CrossRepoLeakGuard]", deny_issue.get("reason", ""))
+                self.assertIn("SecretProject", deny_issue.get("reason", ""))
+                self.assertIn("src/worker.py", deny_issue.get("reason", ""))
+
+                deny_pr_comment = handle_hook_payload(
+                    {
+                        "hookEventName": "PreToolUse",
+                        "cwd": str(root),
+                        "toolCall": {
+                            "name": "run_command",
+                            "args": {
+                                "CommandLine": 'gh pr comment 12 -R rwalsh849/rule0 -b "Matches DEC-004"',
+                                "Cwd": str(root),
+                            },
+                        },
+                    },
+                    repo_root=root,
+                )
+                self.assertEqual(deny_pr_comment.get("decision"), "deny")
+                self.assertIn("DEC-004", deny_pr_comment.get("reason", ""))
+
+                allow_clean = handle_hook_payload(
+                    {
+                        "hookEventName": "PreToolUse",
+                        "cwd": str(root),
+                        "toolCall": {
+                            "name": "run_command",
+                            "args": {
+                                "CommandLine": (
+                                    'gh issue create --repo rwalsh849/rule0 '
+                                    '--title "Support DEC-* placeholders" --body "Generic feature request"'
+                                ),
+                                "Cwd": str(root),
+                            },
+                        },
+                    },
+                    repo_root=root,
+                )
+                self.assertEqual(allow_clean.get("decision"), "allow")
+
+
+if __name__ == "__main__":
+    unittest.main()

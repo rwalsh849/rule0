@@ -38,6 +38,7 @@ if __package__ in (None, ""):
 
 from rule0._guard_ast import RULE0_OK_RE, scan_python_file
 from rule0._guard_hooks import (
+    check_cross_repo_gh_leak_guard,
     check_pr_integration_command_guard,
     classify_diff_guard_mode,
     classify_release_cmd,
@@ -1792,6 +1793,14 @@ def handle_hook_payload(
         )
         if integration_violation:
             return {"decision": "deny", "reason": integration_violation}
+
+        leak_violation = check_cross_repo_gh_leak_guard(
+            cmd_line,
+            cmd_worktree,
+            config=cfg,
+        )
+        if leak_violation:
+            return {"decision": "deny", "reason": leak_violation}
 
         is_mutating_release, force_full_sweep, audit_root = classify_release_cmd(
             cmd_line, cmd_worktree, root, config=cfg

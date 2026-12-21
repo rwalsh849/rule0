@@ -156,6 +156,8 @@ class Rule0Config:
     inline_vocab_min_items: int = 12
     enforce_pr_integration_guard: bool = True
     enforce_dependabot_gate: bool = True
+    enforce_cross_repo_leak_guard: bool = True
+    private_repo_tokens: Tuple[str, ...] = ()
     use_ast_cache: bool = True
     extra_checks_module: Optional[str] = None
     extra_check_commands: Tuple[Tuple[str, ...], ...] = ()
@@ -332,6 +334,8 @@ _KNOWN_RULE0_KEYS = frozenset(
         "inline_vocab_min_items",
         "enforce_pr_integration_guard",
         "enforce_dependabot_gate",
+        "enforce_cross_repo_leak_guard",
+        "private_repo_tokens",
         "use_ast_cache",
         "extra_checks_module",
         "extra_check_commands",
@@ -624,6 +628,14 @@ def _parse_rule0_section(raw: Mapping[str, Any]) -> Rule0Config:
         enforce_dependabot_gate=_require_bool(raw["enforce_dependabot_gate"], "rule0.enforce_dependabot_gate")
         if "enforce_dependabot_gate" in raw
         else defaults.enforce_dependabot_gate,
+        enforce_cross_repo_leak_guard=_require_bool(
+            raw["enforce_cross_repo_leak_guard"], "rule0.enforce_cross_repo_leak_guard"
+        )
+        if "enforce_cross_repo_leak_guard" in raw
+        else defaults.enforce_cross_repo_leak_guard,
+        private_repo_tokens=_require_str_tuple(raw["private_repo_tokens"], "rule0.private_repo_tokens")
+        if "private_repo_tokens" in raw
+        else defaults.private_repo_tokens,
         use_ast_cache=_require_bool(raw["use_ast_cache"], "rule0.use_ast_cache")
         if "use_ast_cache" in raw
         else defaults.use_ast_cache,

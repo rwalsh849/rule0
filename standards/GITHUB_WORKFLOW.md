@@ -42,7 +42,17 @@ Repositories share one workflow vocabulary while defining their own subsystem `a
 
 ---
 
-## 4. End-of-Response Warnings & Audit Footer
+## 4. Cross-Repo Issue/PR Leak Guard & Edit-History Caveat
+
+When filing or commenting on an upstream or external GitHub repository (`gh issue create|edit|comment` or `gh pr create|edit|comment` with `--repo`/`-R` or a cross-repo issue/PR URL) from a private (or visibility-unverifiable) repository:
+
+1. **Fail-Closed `PreToolUse` Guard (`rule0.enforce_cross_repo_leak_guard`):** Enabled by default (`true`). Blocks cross-repo writes to `PUBLIC` (or unverifiable) repositories whenever title/body/`--body-file` references the source repository name, `github_repo` slug, private GitHub URL, local file/module paths under configured `strict_src_dirs` / `scan_dirs`, concrete spec IDs (e.g., `DEC-001`, `CAP-001`, `CONTRACT-001`, `HAZ-001`), or any custom `rule0.private_repo_tokens` entry. Unreadable `--body-file` / `-F -` inputs fail closed.
+2. **Generalize Before Posting:** Replace private identifiers with abstract placeholders (`DEC-*`, `CAP-*`, `CONTRACT-*`, `HAZ-*`, `<repo>`, `src/<module>.py`) or obtain explicit human sign-off before posting externally.
+3. **Edit-History Caveat:** Editing a public GitHub issue, PR description, or comment afterward does **not** purge leaked text — GitHub retains prior revisions in the edit history until each revision is deleted in the web UI or the issue/PR/comment is deleted and recreated.
+
+---
+
+## 5. End-of-Response Warnings & Audit Footer
 
 End implementation, verification, and audit responses cleanly with:
 - `### ✅ Warnings & Audit Summary` when `0` issues or warnings remain, or

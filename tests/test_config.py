@@ -552,6 +552,64 @@ class TestConfig(unittest.TestCase):
                 with self.assertRaises(ConfigError, msg=f"Expected ConfigError for {bad!r}"):
                     load_config(root, require_config=True)
 
+    def test_cross_repo_leak_guard_config_parsing_and_validation(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cfg_path = root / ".agents" / "rule0.json"
+            cfg_path.parent.mkdir(parents=True)
+
+            # Fail-closed defaults when omitted
+            default_cfg = load_config(root).rule0
+            self.assertTrue(default_cfg.enforce_cross_repo_leak_guard)
+            self.assertEqual(default_cfg.private_repo_tokens, ())
+
+            # Valid explicit values including trimmed tokens
+            cfg_path.write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "rule0": {
+                            "enforce_cross_repo_leak_guard": False,
+                            "private_repo_tokens": [" ProjectOrion ", "internal.acme.corp"],
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            cfg = load_config(root, require_config=True).rule0
+            self.assertFalse(cfg.enforce_cross_repo_leak_guard)
+            self.assertEqual(cfg.private_repo_tokens, ("ProjectOrion", "internal.acme.corp"))
+
+            # Explicit empty token list is valid
+            cfg_path.write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "rule0": {"enforce_cross_repo_leak_guard": True, "private_repo_tokens": []},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            cfg_empty = load_config(root, require_config=True).rule0
+            self.assertTrue(cfg_empty.enforce_cross_repo_leak_guard)
+            self.assertEqual(cfg_empty.private_repo_tokens, ())
+
+            # Fail-closed on invalid types/values
+            for bad_rule0 in (
+                {"enforce_cross_repo_leak_guard": "yes"},
+                {"enforce_cross_repo_leak_guard": 1},
+                {"private_repo_tokens": "ProjectOrion"},
+                {"private_repo_tokens": [""]},
+                {"private_repo_tokens": ["   "]},
+                {"private_repo_tokens": [123]},
+            ):
+                cfg_path.write_text(
+                    json.dumps({"schema_version": "1.0", "rule0": bad_rule0}),
+                    encoding="utf-8",
+                )
+                with self.assertRaises(ConfigError, msg=f"Expected ConfigError for {bad_rule0!r}"):
+                    load_config(root, require_config=True)
+
 
 if __name__ == "__main__":
     unittest.main()

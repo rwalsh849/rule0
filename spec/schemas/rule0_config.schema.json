@@ -48,6 +48,8 @@
         "inline_vocab_min_items": { "type": "integer", "minimum": 2, "default": 12 },
         "enforce_pr_integration_guard": { "type": "boolean", "default": true },
         "enforce_dependabot_gate": { "type": "boolean", "default": true },
+        "enforce_cross_repo_leak_guard": { "type": "boolean", "default": true },
+        "private_repo_tokens": { "type": "array", "items": { "type": "string" }, "default": [] },
         "use_ast_cache": { "type": "boolean", "default": true },
         "extra_checks_module": { "type": ["string", "null"], "default": null },
         "extra_check_commands": { "type": "array", "items": { "type": "array", "items": { "type": "string" } }, "default": [] },
