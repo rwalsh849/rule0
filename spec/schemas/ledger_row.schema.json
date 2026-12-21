@@ -68,6 +68,10 @@
       "type": "object",
       "description": "Optional embedded split_audit provenance block conforming to spec/schemas/split_audit.schema.json."
     },
+    "env_provenance": {
+      "type": "object",
+      "description": "Optional embedded 4-layer environment provenance block conforming to spec/schemas/env_provenance.schema.json."
+    },
     "phase": {
       "type": "string",
       "description": "Optional scoping label used by ledger.split_audit_required_phases / split_audit_exempt_phases."

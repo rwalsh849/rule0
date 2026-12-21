@@ -1,0 +1,69 @@
+{
+  "title": "4-Layer Environment Provenance Block (env_provenance)",
+  "description": "Self-verifying 4-layer evaluation environment provenance block (DEC-011). All canonical JSON SHA-256 digests use compact sorted-key ASCII serialization: SHA-256(json.dumps(payload, sort_keys=True, separators=(',', ':'), ensure_ascii=True, allow_nan=False).encode('utf-8')).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "env_world_sha256",
+    "capabilities_sha256",
+    "artifacts_sha256",
+    "runtime_code_sha256",
+    "git_head_sha",
+    "git_dirty",
+    "provenance_sha256"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "enum": ["1.0"],
+      "default": "1.0",
+      "description": "Environment provenance block schema version ('1.0' emitted by build_env_provenance)."
+    },
+    "env_world_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Canonical JSON SHA-256 (sort_keys=True, separators=(',', ':'), ensure_ascii=True, allow_nan=False) over {'engine_version': str(engine_version), 'scenario_manifest': clean_manifest, 'watch_files': [[relpath, file_sha256], ...]} sorted ascending by repo-relative POSIX path (skipping __pycache__)."
+    },
+    "capabilities_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Canonical JSON SHA-256 (sort_keys=True, separators=(',', ':'), ensure_ascii=True, allow_nan=False) over capabilities_snapshot (defaulting to {}); verified against capabilities_snapshot whenever present."
+    },
+    "capabilities_snapshot": {
+      "type": "object",
+      "description": "Optional finite-JSON mapping of active feature flags, capability knobs, and optional 'spec_graph_sha256'; when present, its canonical JSON SHA-256 MUST equal capabilities_sha256."
+    },
+    "artifacts_sha256": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "^\\S(?:.*\\S)?$"
+      },
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}$"
+      },
+      "description": "Map of trimmed non-empty artifact identifier keys to lowercase 64-hex SHA-256 digests."
+    },
+    "runtime_code_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Lowercase 64-hex SHA-256 over runtime code state; build_env_provenance defaults to canonical JSON SHA-256 over {'code_diff_sha256': code_diff_sha256, 'git_dirty': bool(git_dirty), 'git_head_sha': git_head_sha}."
+    },
+    "git_head_sha": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$",
+      "description": "Full 40-character lowercase hexadecimal Git HEAD commit SHA."
+    },
+    "git_dirty": {
+      "type": "boolean",
+      "description": "Strict boolean flag indicating whether watched runtime paths had uncommitted or untracked changes."
+    },
+    "provenance_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Unkeyed self-integrity canonical JSON SHA-256 (sort_keys=True, separators=(',', ':'), ensure_ascii=True, allow_nan=False) over {k: v for k, v in env_provenance.items() if k != 'provenance_sha256'}."
+    }
+  }
+}

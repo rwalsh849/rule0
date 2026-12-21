@@ -90,7 +90,7 @@
           "content_sha256": {
             "type": "string",
             "pattern": "^[0-9a-f]{64}$",
-            "description": "Unkeyed canonical JSON SHA-256 over all fields in this lock entry except content_sha256."
+            "description": "Unkeyed compact canonical JSON SHA-256 (json.dumps(payload, sort_keys=True, separators=(',', ':'), ensure_ascii=True, allow_nan=False).encode('utf-8')) over {k: v for k, v in lock_entry.items() if k != 'content_sha256'}."
           }
         }
       }
