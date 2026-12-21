@@ -989,6 +989,29 @@ def _validate_integration_base(base: str, *, default_branch: Optional[str] = Non
     return clean_base
 
 
+def _should_run_promotion_sdid_gate(
+    resolved_repo: Path,
+    cfg: ProjectConfig,
+    *,
+    check_api_drift: bool,
+) -> bool:
+    """Return True when SDID promotion-gate checks should run for ``resolved_repo``."""
+    scfg = cfg.spec
+    if check_api_drift:
+        return True
+    if (
+        scfg.enforce_promotion_sdid_gate
+        or scfg.enforce_graph_imports
+        or scfg.enforce_module_coverage
+        or scfg.enforce_unique_module_ownership
+        or scfg.enforce_declared_depends_on
+        or scfg.enforce_polyglot_roots
+        or scfg.require_spec_touch_on_new_module
+    ):
+        return True
+    return (resolved_repo / scfg.spec_dir).exists()
+
+
 def promote_main(
     *,
     base: Optional[str] = None,
@@ -1105,14 +1128,23 @@ def promote_main(
             },
         )
 
-    promotion_gate = run_promotion_sdid_gate(
-        repo_dir=resolved_repo,
-        config=cfg,
-        base_ref=default_ref,
-        check_api_drift=check_api_drift,
-        python_exe=py,
-        runner=runner,
-    )
+    promotion_gate_ok: Optional[bool]
+    if _should_run_promotion_sdid_gate(resolved_repo, cfg, check_api_drift=check_api_drift):
+        promotion_gate = run_promotion_sdid_gate(
+            repo_dir=resolved_repo,
+            config=cfg,
+            base_ref=default_ref,
+            check_api_drift=check_api_drift,
+            python_exe=py,
+            runner=runner,
+        )
+        promotion_gate_ok = bool(promotion_gate.get("promotion_sdid_ok"))
+    else:
+        promotion_gate = {
+            "status": "skipped",
+            "reason": "no_spec_dir_or_sdid_gates",
+        }
+        promotion_gate_ok = None
 
     refs_info = discover_promotion_issue_references(
         repo_dir=resolved_repo,
@@ -1146,7 +1178,7 @@ def promote_main(
             "commits_to_promote": commit_count,
             "diff_stat": diff_stat,
             "merged_prs": merged_prs,
-            "promotion_gate_ok": bool(promotion_gate.get("promotion_sdid_ok")),
+            "promotion_gate_ok": promotion_gate_ok,
             "promotion_sdid_gate": promotion_gate,
             "pushed": False,
             "planned_resolve_issues": closing_issues,
@@ -1222,7 +1254,7 @@ def promote_main(
         "promoted_sha": promoted_sha,
         "commits_promoted": commit_count,
         "merged_prs": merged_prs,
-        "promotion_gate_ok": bool(promotion_gate.get("promotion_sdid_ok")),
+        "promotion_gate_ok": promotion_gate_ok,
         "promotion_sdid_gate": promotion_gate,
         "pushed": pushed,
         "resolved_issues": resolved_issues,

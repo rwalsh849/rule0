@@ -998,7 +998,8 @@ class TestTrainSweep(unittest.TestCase):
             self.assertIn("--merge-main", str(ctx_div.exception))
             self.assertFalse(any(c[:2] == ["git", "push"] for c in div_calls))
 
-            # 2. Failed promotion gate -> fails closed, never pushes
+            # 2. Failed promotion gate (on SDID-enabled repo with spec/) -> fails closed, never pushes
+            (root / "spec").mkdir()
             gate_calls: list[list[str]] = []
 
             def fail_gate_runner(cmd, cwd, env):
@@ -1219,6 +1220,111 @@ class TestTrainSweep(unittest.TestCase):
             self.assertEqual(res_local["merged_prs"], [117])
             self.assertEqual(res_local["closing_issues"], ["114"])
             self.assertEqual(res_local["skipped_ref_issues"], ["112"])
+
+    def test_promote_main_skips_sdid_gate_for_non_sdid_repos_and_enforces_when_enabled(self) -> None:
+        def _make_runner(captured: list[list[str]], *, spec_ok: bool = True):
+            def _runner(cmd, cwd, env):
+                captured.append(list(cmd))
+                if cmd[:2] == ["git", "status"]:
+                    return CommandResult(0, stdout="")
+                if cmd[:3] == ["git", "symbolic-ref", "--short"]:
+                    return CommandResult(0, stdout="origin/main\n")
+                if cmd[:3] == ["git", "rev-parse", "--verify"] and cmd[3] == "origin/main":
+                    return CommandResult(0, stdout="old111\n")
+                if cmd[:3] == ["git", "show-ref", "--verify"]:
+                    return CommandResult(0)
+                if cmd[:3] == ["git", "rev-parse", "--verify"]:
+                    return CommandResult(0, stdout="new222\n")
+                if cmd[:3] == ["git", "rev-list", "--count"]:
+                    return CommandResult(0, stdout="0\n")
+                if cmd[:2] == ["git", "rev-parse"] and cmd[2] == "HEAD":
+                    return CommandResult(0, stdout="new222\n")
+                if cmd[:3] == ["git", "merge-base", "--is-ancestor"]:
+                    return CommandResult(0)
+                if cmd[:2] == ["git", "log"]:
+                    return CommandResult(0, stdout="")
+                if cmd[:3] == ["git", "diff", "--stat"]:
+                    return CommandResult(0, stdout=" src/app.py | 2 ++\n")
+                if len(cmd) >= 2 and Path(str(cmd[1])).name == "spec.py":
+                    return CommandResult(0 if spec_ok else 1, stdout="spec check\n")
+                return CommandResult(0, stdout="")
+
+            return _runner
+
+        # 1. Non-SDID repos (no spec/ dir and no SDID toggles) skip gate cleanly across Profile A & B
+        profile_configs = (
+            ("profile_a", {"schema_version": "1.0", "train": {"base_branch": "integrate/train", "compileall_targets": ["src", "scripts"]}}),
+            ("profile_b", {"schema_version": "1.0", "train": {"base_branch": "integrate/train", "compileall_targets": ["backend"]}}),
+        )
+        for label, cfg_doc in profile_configs:
+            with self.subTest(profile=label), tempfile.TemporaryDirectory() as td:
+                root = Path(td).resolve()
+                (root / ".agents").mkdir()
+                (root / ".agents" / "rule0.json").write_text(json.dumps(cfg_doc), encoding="utf-8")
+                cfg = load_config(root, require_config=True)
+
+                dry_calls: list[list[str]] = []
+                dry_res = promote_main(base="integrate/train", dry_run=True, repo_dir=root, config=cfg, runner=_make_runner(dry_calls))
+                self.assertEqual(dry_res["status"], "dry_run")
+                self.assertIsNone(dry_res["promotion_gate_ok"])
+                self.assertEqual(
+                    dry_res["promotion_sdid_gate"],
+                    {"status": "skipped", "reason": "no_spec_dir_or_sdid_gates"},
+                )
+                self.assertFalse(any(len(c) >= 2 and Path(str(c[1])).name == "spec.py" for c in dry_calls))
+
+                live_calls: list[list[str]] = []
+                live_res = promote_main(base="integrate/train", dry_run=False, repo_dir=root, config=cfg, runner=_make_runner(live_calls))
+                self.assertEqual(live_res["status"], "promoted")
+                self.assertTrue(live_res["pushed"])
+                self.assertIsNone(live_res["promotion_gate_ok"])
+                self.assertEqual(
+                    live_res["promotion_sdid_gate"],
+                    {"status": "skipped", "reason": "no_spec_dir_or_sdid_gates"},
+                )
+                self.assertFalse(any(len(c) >= 2 and Path(str(c[1])).name == "spec.py" for c in live_calls))
+                self.assertIn(["git", "push", "origin", "integrate/train:main"], live_calls)
+
+        # 2. Explicit SDID toggle (without spec/ dir) runs and enforces the promotion gate
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            (root / ".agents").mkdir()
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps({"schema_version": "1.0", "spec": {"enforce_promotion_sdid_gate": True}}),
+                encoding="utf-8",
+            )
+            cfg_enforced = load_config(root, require_config=True)
+
+            ok_calls: list[list[str]] = []
+            ok_res = promote_main(base="integrate/train", dry_run=True, repo_dir=root, config=cfg_enforced, runner=_make_runner(ok_calls, spec_ok=True))
+            self.assertTrue(ok_res["promotion_gate_ok"])
+            self.assertEqual(ok_res["promotion_sdid_gate"]["status"], "passed")
+            self.assertTrue(any(len(c) >= 2 and Path(str(c[1])).name == "spec.py" for c in ok_calls))
+
+            fail_calls: list[list[str]] = []
+            with self.assertRaises(TrainSweepError) as ctx:
+                promote_main(base="integrate/train", dry_run=False, repo_dir=root, config=cfg_enforced, runner=_make_runner(fail_calls, spec_ok=False))
+            self.assertEqual(ctx.exception.details.get("stage"), "promotion_sdid_gate")
+            self.assertFalse(any(c[:2] == ["git", "push"] for c in fail_calls))
+
+        # 3. Existing spec/ directory (even with all toggles false) runs and enforces the promotion gate
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            (root / ".agents").mkdir()
+            (root / "spec").mkdir()
+            (root / ".agents" / "rule0.json").write_text(json.dumps({"schema_version": "1.0"}), encoding="utf-8")
+            cfg_spec_dir = load_config(root, require_config=True)
+
+            spec_calls: list[list[str]] = []
+            res_spec = promote_main(base="integrate/train", dry_run=False, repo_dir=root, config=cfg_spec_dir, runner=_make_runner(spec_calls, spec_ok=True))
+            self.assertTrue(res_spec["promotion_gate_ok"])
+            self.assertTrue(any(len(c) >= 2 and Path(str(c[1])).name == "spec.py" for c in spec_calls))
+
+            fail_spec_calls: list[list[str]] = []
+            with self.assertRaises(TrainSweepError) as ctx_spec:
+                promote_main(base="integrate/train", dry_run=False, repo_dir=root, config=cfg_spec_dir, runner=_make_runner(fail_spec_calls, spec_ok=False))
+            self.assertEqual(ctx_spec.exception.details.get("stage"), "promotion_sdid_gate")
+            self.assertFalse(any(c[:2] == ["git", "push"] for c in fail_spec_calls))
 
 
 if __name__ == "__main__":
