@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import fnmatch
 import glob
 import hashlib
 import importlib.util
@@ -185,6 +186,29 @@ def find_dockerfiles(root: Path, skip_dirs: Optional[Set[str]] = None) -> List[s
     return dockerfiles
 
 
+def _dockerignore_neg_overlaps(pat_segs: Tuple[str, ...], bare_segs: Tuple[str, ...]) -> bool:
+    seen: Set[Tuple[int, int, bool]] = set()
+    stack: List[Tuple[int, int, bool]] = [(0, 0, False)]
+    n_pat, n_bare = len(pat_segs), len(bare_segs)
+    while stack:
+        st = stack.pop()
+        if st in seen:
+            continue
+        seen.add(st)
+        i, j, matched = st
+        if i == n_pat:
+            if matched:
+                return True
+            continue
+        seg = pat_segs[i]
+        if seg == "**":
+            stack.append((i + 1, j, matched))
+            stack.append((i, j + 1, True) if j < n_bare else (i + 1, n_bare, True))
+        elif j == n_bare or fnmatch.fnmatchcase(bare_segs[j], seg):
+            stack.append((i + 1, min(j + 1, n_bare), True))
+    return False
+
+
 def _check_dockerignore_airgap(
     root: Path,
     forbidden_prefixes: Sequence[str],
@@ -211,25 +235,49 @@ def _check_dockerignore_airgap(
             f"[DockerignoreAirgap] Dockerfile(s) ({sample}) present without .dockerignore excluding .rule0 and .agents"
         )
     for di_path, label in di_targets.items():
-        entries: Set[str] = set()
+        rules: List[Tuple[bool, str]] = []
         for ln in di_path.read_text(encoding="utf-8", errors="replace").splitlines():
             s = ln.strip()
-            if not s or s.startswith("#") or s.startswith("!"):
+            if not s or s.startswith("#"):
                 continue
+            is_neg = s.startswith("!")
+            if is_neg:
+                s = s[1:].strip()
+            s = s.replace("\\", "/")
             while s.startswith("./"):
                 s = s[2:]
-            norm = s.strip("/")
+            norm = "**" if (is_neg and s in {".", "/"}) else "/".join(seg for seg in s.strip("/").split("/") if seg)
             if norm:
-                entries.add(norm)
+                rules.append((is_neg, norm))
         for raw in forbidden_prefixes:
-            bare = raw.replace("\\", "/").strip().strip("/")
-            pats = (bare, f"{bare}/*", f"{bare}/**", f"**/{bare}", f"**/{bare}/*", f"**/{bare}/**")
-            if bare and not any(p in entries for p in pats):
-                violations.append(f"[DockerignoreAirgap] {label} is missing dev-governance exclusion {bare!r}")
+            bare_segs = tuple(seg for seg in raw.replace("\\", "/").strip().strip("/").split("/") if seg)
+            if not bare_segs:
+                continue
+            bare = "/".join(bare_segs)
+            pos_pats = {"*", "**", "**/*"}
+            for k in range(1, len(bare_segs) + 1):
+                pref = "/".join(bare_segs[:k])
+                pos_pats.update((pref, f"{pref}/*", f"{pref}/**", f"**/{pref}", f"**/{pref}/*", f"**/{pref}/**"))
+            excluded = False
+            was_excluded = False
+            for is_neg, norm in rules:
+                if not is_neg:
+                    if norm in pos_pats:
+                        excluded = True
+                        was_excluded = True
+                elif excluded and _dockerignore_neg_overlaps(tuple(norm.split("/")), bare_segs):
+                    excluded = False
+            if not excluded:
+                if was_excluded:
+                    violations.append(
+                        f"[DockerignoreAirgap] {label} re-includes forbidden dev-governance path {bare!r} via '!' negation"
+                    )
+                else:
+                    violations.append(f"[DockerignoreAirgap] {label} is missing dev-governance exclusion {bare!r}")
     return violations
 
 
-_AST_CACHE_VERSION = 5
+_AST_CACHE_VERSION = 6
 
 
 def _guard_cache_key(cfg: ProjectConfig) -> str:
@@ -286,7 +334,8 @@ def _load_ast_cache(cache_path: Optional[Path], cache_key: str) -> Tuple[Dict[st
             and isinstance(doc.get("files"), dict)
         ):
             return dict(doc["files"]), True
-    except (OSError, ValueError):
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        sys.stderr.write(f"WARNING: ignoring unreadable/corrupt AST cache {cache_path}: {exc}\n")
         return {}, False
     return {}, False
 
@@ -465,6 +514,9 @@ def _collect_ast_category_findings(
 
 
 _AUX_SCAN_DIRS: frozenset[str] = frozenset({"tests", "test", "docs", "doc", "examples", "benchmarks"})
+_BASELINE_INFRA_SKIP_DIRS: frozenset[str] = frozenset(
+    {".git", "__pycache__", "node_modules", ".venv", "venv", ".local_env", ".pytest_cache", ".mypy_cache", ".next", "build", "dist"}
+)
 _NOQA_RE = re.compile(r"#\s*noqa\s*:", re.IGNORECASE)
 
 
@@ -472,7 +524,9 @@ def _count_py_files_in_dir(base_dir: Path) -> int:
     count = 0
     for dirpath, dirnames, filenames in os.walk(base_dir, followlinks=False):
         cur_dir = Path(dirpath)
-        dirnames[:] = sorted(d for d in dirnames if not _is_link_or_junction(cur_dir / d))
+        dirnames[:] = sorted(
+            d for d in dirnames if d not in _BASELINE_INFRA_SKIP_DIRS and not _is_link_or_junction(cur_dir / d)
+        )
         for fn in filenames:
             if fn.endswith(".py") and not _is_link_or_junction(cur_dir / fn):
                 count += 1
@@ -489,10 +543,14 @@ def _collect_skipped_python_dirs(root: Path, scan_dirs: Sequence[str], skip_dirs
         base = (root / raw_dir).resolve()
         if not base.is_dir():
             continue
+        if base.is_relative_to(root) and any(p in _BASELINE_INFRA_SKIP_DIRS for p in base.relative_to(root).parts):
+            continue
         for dirpath, dirs, _files in os.walk(base, followlinks=False):
             cur_dir = Path(dirpath)
             kept: List[str] = []
             for d in sorted(dirs):
+                if d in _BASELINE_INFRA_SKIP_DIRS:
+                    continue
                 sub = cur_dir / d
                 if _is_link_or_junction(sub):
                     continue
@@ -526,15 +584,16 @@ def _dir_contains_python_file(base_dir: Path, skip_dirs: Set[str]) -> bool:
 
 def _discover_unscanned_python_dirs(root: Path, skip_dirs: Set[str]) -> List[str]:
     """Discover top-level Python source roots when configured ``scan_dirs`` matched 0 files."""
+    eff_skip = skip_dirs | _BASELINE_INFRA_SKIP_DIRS
     found: List[str] = []
     has_root_py = False
     for entry in sorted(root.iterdir(), key=lambda p: p.name):
         name = entry.name
-        if name.startswith(".") or name in skip_dirs or entry.is_symlink():
+        if name.startswith(".") or name in eff_skip or entry.is_symlink():
             continue
         if entry.is_file() and name.endswith(".py"):
             has_root_py = True
-        elif entry.is_dir() and _dir_contains_python_file(entry, skip_dirs):
+        elif entry.is_dir() and _dir_contains_python_file(entry, eff_skip):
             found.append(name)
     if has_root_py:
         found.insert(0, ".")
@@ -1685,18 +1744,21 @@ def _save_turn_baseline(
 ) -> None:
     path = _resolve_baseline_state_path(repo_root, artifact_dir)
     key = conversation_id or "default"
-    try:
-        doc: Dict[str, Any] = {}
-        if path.is_file():
+    doc: Dict[str, Any] = {}
+    if path.is_file():
+        try:
             loaded = json.loads(path.read_text(encoding="utf-8"))
             if isinstance(loaded, dict):
                 doc = loaded
-        doc[key] = {"diff_sha": diff_sha}
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            sys.stderr.write(f"WARNING: resetting corrupt turn baseline {path}: {exc}\n")
+    doc[key] = {"diff_sha": diff_sha}
+    try:
         tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}")
         tmp.write_text(json.dumps(doc, separators=(",", ":")), encoding="utf-8")
         os.replace(tmp, path)
-    except (OSError, ValueError):
-        pass
+    except OSError as exc:
+        sys.stderr.write(f"WARNING: failed saving turn baseline {path}: {exc}\n")
 
 
 def _load_turn_baseline(
@@ -1710,11 +1772,12 @@ def _load_turn_baseline(
     key = conversation_id or "default"
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
-        entry = doc.get(key) if isinstance(doc, dict) else None
-        if isinstance(entry, dict) and isinstance(entry.get("diff_sha"), str):
-            return entry["diff_sha"]
-    except (OSError, ValueError):
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        sys.stderr.write(f"WARNING: ignoring unreadable/corrupt turn baseline {path}: {exc}\n")
         return None
+    entry = doc.get(key) if isinstance(doc, dict) else None
+    if isinstance(entry, dict) and isinstance(entry.get("diff_sha"), str):
+        return entry["diff_sha"]
     return None
 
 
@@ -1737,10 +1800,9 @@ def _transcript_is_read_only(transcript_path: Optional[str]) -> bool:
             continue
         try:
             obj = json.loads(line)
-        except ValueError:
-            if any(f'"{t}"' in line for t in _MUTATING_TOOL_NAMES):
-                return False
-            continue
+        except json.JSONDecodeError as exc:
+            sys.stderr.write(f"WARNING: malformed transcript JSONL line in {p}: {exc}\n")
+            return False
         if isinstance(obj, dict):
             tool_calls = obj.get("tool_calls") or obj.get("toolCalls") or []
             if isinstance(tool_calls, list):

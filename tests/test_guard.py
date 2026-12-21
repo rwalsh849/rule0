@@ -2182,6 +2182,249 @@ class TestRule0GuardDualProfile(unittest.TestCase):
             self.assertEqual(jdoc["noqa_flagged_lines"], ["app.py:4"])
             self.assertEqual(jdoc["counts_by_category"]["broad_except"], 1)
 
+    def test_baseline_report_skipped_dirs_prunes_infra_and_virtualenvs_profiles_a_and_b(self) -> None:
+        from unittest import mock
+        import os
+
+        # Profile A: single-package / root scan_dirs with noisy virtualenv, cache, and build trees
+        with tempfile.TemporaryDirectory() as td:
+            root_a = Path(td).resolve() / "profile_a"
+            (root_a / ".agents").mkdir(parents=True)
+            (root_a / "src").mkdir()
+            (root_a / "src" / "main.py").write_text("X = 1\n", encoding="utf-8")
+            (root_a / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "rule0": {
+                            "scan_dirs": ["."],
+                            "strict_src_dirs": ["src"],
+                            "skip_dirs": [
+                                ".git",
+                                "__pycache__",
+                                "node_modules",
+                                ".venv",
+                                "venv",
+                                ".local_env",
+                                ".pytest_cache",
+                                ".mypy_cache",
+                                "build",
+                                "dist",
+                                "data",
+                                "experiments",
+                                "models",
+                            ],
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            noisy_py_files = (
+                ".venv/lib/python3.12/site-packages/pkg.py",
+                "venv/lib/python3.12/site-packages/pkg2.py",
+                ".local_env/venv/lib/site-packages/pkg3.py",
+                "node_modules/tool/helper.py",
+                "build/lib/gen.py",
+                "dist/out.py",
+                "__pycache__/cached.py",
+                ".git/hooks/hook.py",
+                ".pytest_cache/p.py",
+                ".mypy_cache/m.py",
+                "experiments/.venv/lib/site-packages/nested_dep.py",
+                "experiments/__pycache__/nested_cache.py",
+            )
+            for rel_py in noisy_py_files:
+                fp = root_a / rel_py
+                fp.parent.mkdir(parents=True, exist_ok=True)
+                fp.write_text("NOISE = 1\n", encoding="utf-8")
+
+            for rel_content in ("data/prepare.py", "experiments/run_eval.py", "models/arch.py"):
+                fp = root_a / rel_content
+                fp.parent.mkdir(parents=True, exist_ok=True)
+                fp.write_text("CONTENT = 1\n", encoding="utf-8")
+
+            walked_dirs: list[str] = []
+            real_walk = os.walk
+
+            def _spy_walk(top: object, *args: object, **kwargs: object):  # type: ignore[no-untyped-def]
+                for dirpath, dirnames, filenames in real_walk(top, *args, **kwargs):  # type: ignore[arg-type]
+                    walked_dirs.append(Path(dirpath).as_posix())
+                    yield dirpath, dirnames, filenames
+
+            with mock.patch("os.walk", side_effect=_spy_walk):
+                report_a = build_brownfield_baseline_report(root_a)
+
+            self.assertEqual(report_a["skipped_dirs"], {"data": 1, "experiments": 1, "models": 1})
+            self.assertFalse(any("site-packages" in d for d in walked_dirs), walked_dirs)
+
+            # Profile B: monorepo (`backend` + `frontend`) with nested backend/.venv and frontend/node_modules
+            root_b = Path(td).resolve() / "profile_b"
+            (root_b / ".agents").mkdir(parents=True)
+            (root_b / "backend" / "app").mkdir(parents=True)
+            (root_b / "frontend" / "src").mkdir(parents=True)
+            (root_b / "backend" / "app" / "api.py").write_text("OK = True\n", encoding="utf-8")
+            (root_b / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "rule0": {
+                            "scan_dirs": ["backend", "frontend"],
+                            "strict_src_dirs": ["backend/app"],
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            for rel_noise in (
+                "backend/.venv/lib/python3.12/site-packages/dep.py",
+                "backend/build/gen.py",
+                "frontend/node_modules/pkg/script.py",
+                "frontend/dist/bundle.py",
+            ):
+                fp = root_b / rel_noise
+                fp.parent.mkdir(parents=True, exist_ok=True)
+                fp.write_text("NOISE = 1\n", encoding="utf-8")
+            (root_b / "backend" / "data").mkdir(parents=True)
+            (root_b / "backend" / "data" / "seed.py").write_text("SEED = 1\n", encoding="utf-8")
+
+            walked_b: list[str] = []
+
+            def _spy_walk_b(top: object, *args: object, **kwargs: object):  # type: ignore[no-untyped-def]
+                for dirpath, dirnames, filenames in real_walk(top, *args, **kwargs):  # type: ignore[arg-type]
+                    walked_b.append(Path(dirpath).as_posix())
+                    yield dirpath, dirnames, filenames
+
+            with mock.patch("os.walk", side_effect=_spy_walk_b):
+                report_b = build_brownfield_baseline_report(root_b)
+
+            self.assertEqual(report_b["skipped_dirs"], {"backend/data": 1})
+            self.assertFalse(any("site-packages" in d for d in walked_b), walked_b)
+
+    def test_check_dockerignore_airgap_negations_and_parent_exclusions(self) -> None:
+        from rule0.guard import _check_dockerignore_airgap
+
+        prefixes = (".rule0/", ".agents/", "docs/agents/")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            (root / "Dockerfile").write_text("FROM python:3.12-slim\n", encoding="utf-8")
+            di = root / ".dockerignore"
+
+            # 1. Parent directory exclusions (docs/, docs/**, docs/*, **/docs, allowlist *) cover docs/agents/
+            passing_contents = (
+                ".rule0/\n.agents/\ndocs/\n",
+                ".rule0\n.agents\ndocs/**\n",
+                ".rule0\n.agents\ndocs/*\n",
+                ".rule0\n.agents\n**/docs\n",
+                ".rule0\n.agents\ndocs/\n!docs/public/\n!docs/openapi.json\n",
+                "*\n!src/**\n!pyproject.toml\n",
+                ".rule0\n.agents\ndocs/\n!docs/*\ndocs/agents/\n",
+            )
+            for idx, content in enumerate(passing_contents):
+                with self.subTest(passing_case=idx):
+                    di.write_text(content, encoding="utf-8")
+                    self.assertEqual(_check_dockerignore_airgap(root, prefixes), [], content)
+
+            # 2. `!` negation re-inclusions fail closed for exact, glob, subpath, parent, and root negations
+            failing_cases = (
+                ("neg_exact_agents", ".rule0\n.agents\ndocs/agents\n!.agents\n", "'.agents'"),
+                ("neg_star_agents", ".rule0\n.agents\ndocs/agents\n!.agents/*\n", "'.agents'"),
+                ("neg_globstar_agents", ".rule0\n.agents\ndocs/agents\n!.agents/**\n", "'.agents'"),
+                ("neg_file_under_agents", ".rule0\n.agents\ndocs/agents\n!.agents/rule0.json\n", "'.agents'"),
+                ("neg_unanchored_rule0_json", ".rule0\n.agents\ndocs/agents\n!**/rule0.json\n", "'.agents'"),
+                ("neg_parent_docs", ".rule0\n.agents\ndocs/\n!docs/\n", "'docs/agents'"),
+                ("neg_parent_docs_star", ".rule0\n.agents\ndocs/\n!docs/*\n", "'docs/agents'"),
+                ("neg_docs_agents_subfile", ".rule0\n.agents\ndocs/\n!docs/agents/DOMAIN_PROBES.md\n", "'docs/agents'"),
+                ("neg_dot_root", ".rule0\n.agents\ndocs/agents\n!.\n", "'.rule0'"),
+                ("neg_star_root", "*\n!*\n", "'.agents'"),
+                ("prefix_substring_not_parent", ".rule0\n.agents\ndoc/\n", "'docs/agents'"),
+            )
+            for label, content, expected_tok in failing_cases:
+                with self.subTest(failing_case=label):
+                    di.write_text(content, encoding="utf-8")
+                    viols = _check_dockerignore_airgap(root, prefixes)
+                    self.assertTrue(
+                        any("[DockerignoreAirgap]" in v and expected_tok in v for v in viols),
+                        f"{label}: {viols}",
+                    )
+
+    def test_corrupt_ast_cache_turn_baseline_and_transcript_log_stderr_and_fail_closed(self) -> None:
+        from contextlib import redirect_stderr
+        from rule0.guard import _transcript_is_read_only
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            art_dir = root / "_artifacts"
+            art_dir.mkdir()
+            _init_git_repo(root)
+            (root / ".agents").mkdir()
+            (root / "src").mkdir()
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "rule0": {"scan_dirs": ["src"], "strict_src_dirs": ["src"], "watch_paths": ["src"]},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (root / "src" / "app.py").write_text("VALUE = 1\n", encoding="utf-8")
+            _git_commit_all(root, "init")
+
+            # 1. Corrupt AST cache logs warning to stderr, performs cold scan, and heals cache
+            cache_path = root / ".git" / "rule0_ast_cache.json"
+            cache_path.write_text("{corrupt-json", encoding="utf-8")
+            err_cache = io.StringIO()
+            with redirect_stderr(err_cache):
+                self.assertEqual(audit_repo_rule0_invariants(root, use_cache=True), [])
+            self.assertIn("WARNING: ignoring unreadable/corrupt AST cache", err_cache.getvalue())
+            healed_cache = json.loads(cache_path.read_text(encoding="utf-8"))
+            self.assertIn("src/app.py", healed_cache["files"])
+
+            # 2. Malformed transcript JSONL line returns False (never bypasses Stop as read-only)
+            bad_transcript = art_dir / "bad_transcript.jsonl"
+            bad_transcript.write_text('{"event":"ok"}\nnot-valid-json\n', encoding="utf-8")
+            err_tr = io.StringIO()
+            with redirect_stderr(err_tr):
+                self.assertFalse(_transcript_is_read_only(str(bad_transcript)))
+            self.assertIn("WARNING: malformed transcript JSONL line", err_tr.getvalue())
+
+            # 3. Corrupt turn baseline fails closed on Stop (runs audit) and heals on PreInvocation
+            (root / "src" / "app.py").write_text("VALUE = 2\n", encoding="utf-8")
+            baseline_file = art_dir / "scratch" / "rule0_turn_baseline.json"
+            baseline_file.parent.mkdir(parents=True, exist_ok=True)
+            baseline_file.write_text("{corrupt-baseline", encoding="utf-8")
+
+            err_stop = io.StringIO()
+            with redirect_stderr(err_stop):
+                stop_res = handle_hook_payload(
+                    {
+                        "hookEventName": "Stop",
+                        "fullyIdle": True,
+                        "terminationReason": "NO_TOOL_CALL",
+                        "conversationId": "conv-corrupt",
+                        "workspacePaths": [str(root)],
+                        "artifactDirectoryPath": str(art_dir),
+                        "transcriptPath": str(bad_transcript),
+                    }
+                )
+            self.assertEqual(stop_res["decision"], "continue")
+            self.assertIn("WARNING: ignoring unreadable/corrupt turn baseline", err_stop.getvalue())
+
+            err_pre = io.StringIO()
+            with redirect_stderr(err_pre):
+                handle_hook_payload(
+                    {
+                        "hookEventName": "PreInvocation",
+                        "invocationNum": 0,
+                        "conversationId": "conv-corrupt",
+                        "workspacePaths": [str(root)],
+                        "artifactDirectoryPath": str(art_dir),
+                    }
+                )
+            self.assertIn("WARNING: resetting corrupt turn baseline", err_pre.getvalue())
+            healed_base = json.loads(baseline_file.read_text(encoding="utf-8"))
+            self.assertIn("conv-corrupt", healed_base)
+
 
 if __name__ == "__main__":
     unittest.main()

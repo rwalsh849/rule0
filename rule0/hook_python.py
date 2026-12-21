@@ -48,7 +48,8 @@ def _load_configured_venvs(repo_root: Path) -> List[str]:
             continue
         try:
             doc = json.loads(cfg_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            sys.stderr.write(f"WARNING: failed parsing {cfg_path} while probing venv_candidates: {exc}\n")
             break
         if isinstance(doc, dict) and isinstance(doc.get("venv_candidates"), list):
             out = [str(item).strip() for item in doc["venv_candidates"] if isinstance(item, str) and item.strip()]

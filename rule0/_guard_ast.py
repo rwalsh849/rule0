@@ -133,6 +133,13 @@ _TERMINATING_QUALIFIED_CALLS: frozenset[str] = frozenset(  # rule0-ok: canonical
         "pytest.fail",
     }
 )
+_JSON_DECODE_EXCEPTION_NAMES: frozenset[str] = frozenset(
+    {"JSONDecodeError", "json.JSONDecodeError", "json.decoder.JSONDecodeError"}
+)
+_VALUE_ERROR_EXCEPTION_NAMES: frozenset[str] = frozenset(
+    {"ValueError", "builtins.ValueError", "__builtins__.ValueError"}
+)
+_JSON_LOAD_FUNCS: frozenset[str] = frozenset({"load", "loads"})
 
 
 def has_rule0_ok(lines: Sequence[str], lineno: int, extra_linenos: Sequence[int] = ()) -> bool:
@@ -264,6 +271,21 @@ def _stmt_header_contains_yield(stmt: ast.stmt) -> bool:
     return False
 
 
+def _stmts_may_yield(stmts: Sequence[ast.stmt]) -> bool:
+    for node in _walk_no_nested_defs(stmts):
+        if isinstance(node, (ast.Yield, ast.YieldFrom)):
+            return True
+        if isinstance(node, ast.stmt) and _stmt_header_contains_yield(node):
+            return True
+        if isinstance(
+            node,
+            (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.Expr, ast.Return, ast.Raise, ast.Assert, ast.Delete),
+        ):
+            if any(_expr_contains_yield(child) for child in ast.iter_child_nodes(node) if isinstance(child, ast.expr)):
+                return True
+    return False
+
+
 def _stmt_always_exits(stmt: ast.stmt) -> bool:
     if _stmt_header_contains_yield(stmt):
         return False
@@ -281,10 +303,12 @@ def _stmt_always_exits(stmt: ast.stmt) -> bool:
     if isinstance(stmt, (ast.With, ast.AsyncWith)):
         return _stmts_always_exit(stmt.body)
     if isinstance(stmt, ast.Try) or (hasattr(ast, "TryStar") and isinstance(stmt, ast.TryStar)):
-        body_has_yield = any(
-            isinstance(n, (ast.Yield, ast.YieldFrom)) for n in _walk_no_nested_defs(stmt.body)
+        pre_finally_has_yield = (
+            _stmts_may_yield(stmt.body)
+            or any(_stmts_may_yield(h.body) for h in stmt.handlers)
+            or _stmts_may_yield(stmt.orelse)
         )
-        if stmt.finalbody and not body_has_yield and _stmts_always_exit(stmt.finalbody):
+        if stmt.finalbody and not pre_finally_has_yield and _stmts_always_exit(stmt.finalbody):
             return True
         body_or_else_exits = _stmts_always_exit(stmt.body) or (
             bool(stmt.orelse) and not _may_exit_loop_or_return(stmt.body) and _stmts_always_exit(stmt.orelse)
@@ -521,6 +545,100 @@ def _collect_subprocess_aliases(tree: ast.AST) -> tuple[Set[str], Dict[str, str]
     return mod_aliases, fn_aliases
 
 
+def _collect_json_aliases(tree: ast.AST) -> tuple[Set[str], Set[str]]:
+    mod_aliases: Set[str] = {"json"}
+    fn_aliases: Set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "json":
+                    mod_aliases.add(alias.asname or "json")
+                elif (alias.asname or alias.name) == "json":
+                    mod_aliases.discard("json")
+        elif isinstance(node, ast.ImportFrom) and node.level == 0:
+            if node.module == "json":
+                for alias in node.names:
+                    if alias.name in _JSON_LOAD_FUNCS:
+                        fn_aliases.add(alias.asname or alias.name)
+            else:
+                for alias in node.names:
+                    if (alias.asname or alias.name) == "json":
+                        mod_aliases.discard("json")
+    return mod_aliases, fn_aliases
+
+
+def _is_json_load_call(node: ast.AST, json_mod_aliases: Set[str], json_fn_aliases: Set[str]) -> bool:
+    if not isinstance(node, ast.Call):
+        return False
+    fn = node.func
+    if isinstance(fn, ast.Attribute) and fn.attr in _JSON_LOAD_FUNCS:
+        return isinstance(fn.value, ast.Name) and fn.value.id in json_mod_aliases
+    if isinstance(fn, ast.Name):
+        return fn.id in json_fn_aliases
+    return False
+
+
+def _stmts_have_uncaught_json_load(
+    stmts: Sequence[ast.stmt],
+    json_mod_aliases: Set[str],
+    json_fn_aliases: Set[str],
+) -> bool:
+    stack: List[ast.AST] = list(reversed(stmts))
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            continue
+        if isinstance(cur, ast.Try) or (hasattr(ast, "TryStar") and isinstance(cur, ast.TryStar)):
+            for h in cur.handlers:
+                if h.type is not None:
+                    stack.append(h.type)
+                stack.extend(reversed(h.body))
+            stack.extend(reversed(cur.orelse))
+            stack.extend(reversed(cur.finalbody))
+            catches_json = False
+            for h in cur.handlers:
+                h_names = except_type_names(h)
+                if is_broad_exception_handler(h) or (
+                    h_names & (_JSON_DECODE_EXCEPTION_NAMES | _VALUE_ERROR_EXCEPTION_NAMES)
+                ):
+                    has_reraise = any(isinstance(n, ast.Raise) for n in _walk_no_nested_defs(h.body))
+                    if not has_reraise:
+                        catches_json = True
+                    break
+            if not catches_json:
+                stack.extend(reversed(cur.body))
+            continue
+        if _is_json_load_call(cur, json_mod_aliases, json_fn_aliases):
+            return True
+        children = list(ast.iter_child_nodes(cur))
+        if children:
+            stack.extend(reversed(children))
+    return False
+
+
+def _collect_json_value_error_handlers(
+    tree: ast.AST,
+    json_mod_aliases: Set[str],
+    json_fn_aliases: Set[str],
+) -> Set[ast.ExceptHandler]:
+    flagged: Set[ast.ExceptHandler] = set()
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Try) or (hasattr(ast, "TryStar") and isinstance(node, ast.TryStar))):
+            continue
+        if not any(except_type_names(h) & _VALUE_ERROR_EXCEPTION_NAMES for h in node.handlers):
+            continue
+        if not _stmts_have_uncaught_json_load(node.body, json_mod_aliases, json_fn_aliases):
+            continue
+        for h in node.handlers:
+            h_names = except_type_names(h)
+            if h_names & _VALUE_ERROR_EXCEPTION_NAMES:
+                flagged.add(h)
+                break
+            if is_broad_exception_handler(h) or (h_names & _JSON_DECODE_EXCEPTION_NAMES):
+                break
+    return flagged
+
+
 def _is_type_checking_guard(test: ast.expr) -> bool:
     if isinstance(test, ast.Name) and test.id == "TYPE_CHECKING":
         return True
@@ -594,6 +712,12 @@ def scan_python_file(
             parent_map[child] = pnode
 
     subprocess_mod_aliases, subprocess_fn_aliases = _collect_subprocess_aliases(tree)
+    json_mod_aliases, json_fn_aliases = _collect_json_aliases(tree)
+    json_value_error_handlers = (
+        _collect_json_value_error_handlers(tree, json_mod_aliases, json_fn_aliases)
+        if (data_excs & _JSON_DECODE_EXCEPTION_NAMES)
+        else set()
+    )
     type_checking_imports = _collect_type_checking_import_nodes(tree)
     top_pkg = (
         _resolve_top_level_package(py_path, rel_posix)
@@ -617,7 +741,8 @@ def scan_python_file(
                     }
                 )
             exc_names = except_type_names(node)
-            if (exc_names & data_excs) and not raises_or_exits and not handler_records_or_logs(node):
+            is_data_exc = bool(exc_names & data_excs) or (node in json_value_error_handlers)
+            if is_data_exc and not raises_or_exits and not handler_records_or_logs(node):
                 data_swallow.append(
                     {
                         "file": rel_posix,
