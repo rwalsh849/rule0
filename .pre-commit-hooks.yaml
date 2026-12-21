@@ -1,0 +1,48 @@
+- id: rule0-guard
+  name: Rule 0 structural guard
+  description: Run Rule 0 repository structural, air-gap, and brownfield ratchet invariants.
+  entry: rule0-guard
+  args: ["--repo-root", ".", "--check"]
+  language: python
+  types: [python]
+  pass_filenames: false
+  always_run: true
+
+- id: rule0-guard-diff
+  name: Rule 0 staged diff guard
+  description: Run Rule 0 AST and zero-new-debt diff audit against staged Git changes.
+  entry: rule0-guard
+  args: ["--repo-root", ".", "--check", "--check-diff", "--staged"]
+  language: python
+  types: [python]
+  pass_filenames: false
+  always_run: true
+  stages: [pre-commit]
+
+- id: rule0-spec
+  name: Rule 0 SDID spec guard
+  description: Validate clean-room SDID spec/ DAG, schemas, capabilities, decisions, and compiled indexes.
+  entry: rule0-spec
+  args:
+    [
+      "--repo-root",
+      ".",
+      "--check",
+      "--check-index-fresh",
+      "--check-graph-imports",
+      "--check-module-coverage",
+      "--disallow-ambiguous-ownership",
+    ]
+  language: python
+  types: [python]
+  pass_filenames: false
+  always_run: true
+
+- id: rule0-test-audit
+  name: Rule 0 test timing & static efficiency audit
+  description: Audit unit test static anti-patterns (sleeps, polling loops, subprocess bloat).
+  entry: rule0-test-audit
+  args: ["--repo-root", ".", "--check-static", "--fail-on-static"]
+  language: python
+  types: [python]
+  pass_filenames: false
