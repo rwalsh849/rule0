@@ -1,4 +1,4 @@
-"""Materialized asset drift, wildcard private-module diff helper, and `--advise` leaf-doc bloat check."""
+"""Materialized asset drift, wildcard private-module diff, `--advise` leaf-doc bloat, and Claude Code hook protocol helpers."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from rule0 import __version__
 from rule0.config import ProjectConfig, load_config
@@ -280,3 +280,183 @@ def advise_leaf_spec_doc_bloat(
         "threshold_bytes": threshold_bytes,
         "files": bloated_docs,
     }
+
+
+_CLAUDE_SHELL_TOOL_NAMES: frozenset[str] = frozenset({"bash", "shell", "run_command"})
+_TRANSCRIPT_MUTATING_TOOL_NAMES: frozenset[str] = frozenset(
+    {
+        "write_file",
+        "edit_file",
+        "write_to_file",
+        "replace_file_content",
+        "multi_replace_file_content",
+        "write",
+        "edit",
+        "multiedit",
+        "multi_edit",
+        "notebookedit",
+        "notebook_edit",
+        "run_command",
+        "bash",
+        "shell",
+        "task",
+        "agent",
+        "invoke_subagent",
+    }
+)
+
+
+def _is_mutating_transcript_tool(raw_name: Any) -> bool:
+    norm = str(raw_name or "").strip().lower()
+    if not norm:
+        return False
+    return norm in _TRANSCRIPT_MUTATING_TOOL_NAMES or norm.startswith("mcp__")
+
+
+def _extract_transcript_tool_names(obj: Mapping[str, Any]) -> List[str]:
+    names: List[str] = []
+    if obj.get("type") in ("tool_use", "server_tool_use") and isinstance(obj.get("name"), str):
+        names.append(obj["name"])
+
+    for container in (obj, obj.get("message") if isinstance(obj.get("message"), Mapping) else None):
+        if container is None:
+            continue
+        tool_calls = container.get("tool_calls") or container.get("toolCalls")
+        if isinstance(tool_calls, list):
+            for tc in tool_calls:
+                if not isinstance(tc, Mapping):
+                    continue
+                fn = tc.get("function")
+                tc_name = tc.get("name") or (fn.get("name") if isinstance(fn, Mapping) else None)
+                if isinstance(tc_name, str):
+                    names.append(tc_name)
+        content = container.get("content")
+        if isinstance(content, list):
+            for block in content:
+                if not isinstance(block, Mapping):
+                    continue
+                if block.get("type") in ("tool_use", "server_tool_use") and isinstance(block.get("name"), str):
+                    names.append(block["name"])
+    return names
+
+
+def transcript_is_read_only(transcript_path: Optional[str]) -> bool:
+    """Return True when a JSONL transcript exists and executed zero mutating tool calls."""
+    if not transcript_path or not str(transcript_path).strip():
+        return False
+    p = Path(str(transcript_path).strip())
+    if not p.is_file():
+        return False
+    try:
+        lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return False
+    if not lines:
+        return True
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError as exc:
+            sys.stderr.write(f"WARNING: malformed transcript JSONL line in {p}: {exc}\n")
+            return False
+        if not isinstance(obj, Mapping):
+            return False
+        for tc_name in _extract_transcript_tool_names(obj):
+            if _is_mutating_transcript_tool(tc_name):
+                return False
+    return True
+
+
+def is_claude_hook_payload(payload: Any) -> bool:
+    """Return True when `payload` uses Claude Code's snake_case stdin hook schema."""
+    return isinstance(payload, Mapping) and "hookEventName" not in payload and "hook_event_name" in payload
+
+
+def normalize_claude_hook_payload(payload: Mapping[str, Any]) -> Dict[str, Any]:
+    """Translate a Claude Code snake_case stdin hook payload into `handle_hook_payload` canonical shape."""
+    if not isinstance(payload, Mapping):
+        raise ValueError(f"Claude hook payload must be a JSON object, got {type(payload).__name__}")
+
+    raw_event = payload.get("hook_event_name")
+    event_name = raw_event.strip() if isinstance(raw_event, str) else ""
+    normalized: Dict[str, Any] = {
+        "hookEventName": event_name,
+        "continuationActive": payload.get("stop_hook_active") is True,
+    }
+
+    raw_cwd = payload.get("cwd")
+    cwd_str = raw_cwd.strip() if isinstance(raw_cwd, str) else ""
+    if cwd_str:
+        normalized["cwd"] = cwd_str
+
+    raw_session = payload.get("session_id")
+    if isinstance(raw_session, str) and raw_session.strip():
+        normalized["conversationId"] = raw_session.strip()
+
+    raw_transcript = payload.get("transcript_path")
+    if isinstance(raw_transcript, str) and raw_transcript.strip():
+        normalized["transcriptPath"] = raw_transcript.strip()
+
+    raw_tool_name = payload.get("tool_name")
+    tool_name = raw_tool_name.strip() if isinstance(raw_tool_name, str) else ""
+    tool_input = payload.get("tool_input")
+    tool_args: Dict[str, Any] = {}
+    if isinstance(tool_input, Mapping):
+        if (not tool_name or tool_name.lower() in _CLAUDE_SHELL_TOOL_NAMES) and isinstance(
+            tool_input.get("command"), str
+        ):
+            tool_args["CommandLine"] = tool_input["command"]
+        raw_input_cwd = tool_input.get("cwd")
+        if isinstance(raw_input_cwd, str) and raw_input_cwd.strip():
+            tool_args["Cwd"] = raw_input_cwd.strip()
+    if "Cwd" not in tool_args and cwd_str:
+        tool_args["Cwd"] = cwd_str
+    if tool_name or tool_args:
+        normalized["toolCall"] = {"name": tool_name, "args": tool_args}
+
+    return normalized
+
+
+def format_claude_hook_response(event_name: str, antigravity_result: Mapping[str, Any]) -> Dict[str, Any]:
+    """Translate internal `handle_hook_payload` decision dict into Claude Code's stdout hook JSON schema."""
+    if not isinstance(antigravity_result, Mapping):
+        raise ValueError(f"Hook result must be a mapping, got {type(antigravity_result).__name__}")
+
+    clean_event = event_name.strip()
+    decision = str(antigravity_result.get("decision") or "").strip()
+
+    if clean_event == "PreToolUse":
+        if decision == "deny":
+            reason = (
+                str(antigravity_result.get("reason") or "").strip()
+                or "[Rule 0 Guard] Command denied by Rule 0 PreToolUse gate."
+            )
+            return {
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": reason,
+                }
+            }
+        if decision in ("", "allow"):
+            return {}
+        raise ValueError(f"Unexpected PreToolUse hook decision: {decision!r}")
+
+    if clean_event == "Stop":
+        if decision == "continue":
+            reason = (
+                str(antigravity_result.get("reason") or "").strip()
+                or "[Rule 0 Guard] Fix Rule 0 violations before ending turn."
+            )
+            return {
+                "decision": "block",
+                "reason": reason,
+            }
+        if decision in ("", "stop"):
+            return {}
+        raise ValueError(f"Unexpected Stop hook decision: {decision!r}")
+
+    return {}

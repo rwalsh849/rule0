@@ -2349,7 +2349,7 @@ class TestRule0GuardDualProfile(unittest.TestCase):
 
     def test_corrupt_ast_cache_turn_baseline_and_transcript_log_stderr_and_fail_closed(self) -> None:
         from contextlib import redirect_stderr
-        from rule0.guard import _transcript_is_read_only
+        from rule0._guard_assets import transcript_is_read_only
 
         with tempfile.TemporaryDirectory() as td:
             root = Path(td).resolve()
@@ -2385,7 +2385,7 @@ class TestRule0GuardDualProfile(unittest.TestCase):
             bad_transcript.write_text('{"event":"ok"}\nnot-valid-json\n', encoding="utf-8")
             err_tr = io.StringIO()
             with redirect_stderr(err_tr):
-                self.assertFalse(_transcript_is_read_only(str(bad_transcript)))
+                self.assertFalse(transcript_is_read_only(str(bad_transcript)))
             self.assertIn("WARNING: malformed transcript JSONL line", err_tr.getvalue())
 
             # 3. Corrupt turn baseline fails closed on Stop (runs audit) and heals on PreInvocation
@@ -2786,6 +2786,268 @@ class TestRule0GuardDualProfile(unittest.TestCase):
                 # MUST NEVER fail `--check` or `--check-diff` (strictly read-only opt-in advisory)
                 self.assertEqual(audit_repo_rule0_invariants(root, use_cache=False), [])
                 self.assertEqual(audit_diff_rule0_invariants(root, base_ref="HEAD"), [])
+
+    def test_claude_code_hook_protocol_pretooluse_and_stop_dual_profile(self) -> None:
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+
+        from rule0._guard_assets import (
+            format_claude_hook_response,
+            is_claude_hook_payload,
+            normalize_claude_hook_payload,
+            transcript_is_read_only,
+        )
+        from rule0.guard import main as guard_main
+
+        def _run_guard_stdin(repo_root: Path, stdin_payload: object) -> tuple[int, dict[str, object]]:
+            out = io.StringIO()
+            fake_in = io.StringIO(json.dumps(stdin_payload))
+            with patch.object(sys, "stdin", fake_in), redirect_stdout(out):
+                rc = guard_main(["--repo-root", str(repo_root)])
+            return rc, json.loads(out.getvalue())
+
+        # Helper contract & fail-closed checks
+        self.assertTrue(is_claude_hook_payload({"hook_event_name": "PreToolUse"}))
+        self.assertFalse(is_claude_hook_payload({"hookEventName": "PreToolUse"}))
+        self.assertFalse(is_claude_hook_payload(["not-an-object"]))
+        with self.assertRaises(ValueError):
+            normalize_claude_hook_payload(["bad"])  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            format_claude_hook_response("PreToolUse", {"decision": "bogus"})
+        with self.assertRaises(ValueError):
+            format_claude_hook_response("Stop", {"decision": "bogus"})
+        with self.assertRaises(ValueError):
+            handle_hook_payload(["bad"])  # type: ignore[arg-type]
+
+        # Dual-Profile loop: Profile A (src/ + scripts/) and Profile B (backend/app + frontend/)
+        profiles = (
+            ("profile_a", ["src", "scripts"], ["src"], "src/worker.py"),
+            ("profile_b", ["backend/app", "frontend"], ["backend/app"], "backend/app/worker.py"),
+        )
+        for label, scan_dirs, strict_dirs, mod_rel in profiles:
+            with self.subTest(profile=label), tempfile.TemporaryDirectory() as td:
+                root = Path(td).resolve()
+                _init_git_repo(root, branch="integrate/train")
+                (root / ".agents").mkdir()
+                for d in scan_dirs:
+                    (root / d).mkdir(parents=True, exist_ok=True)
+                mod_file = root / mod_rel
+                mod_file.parent.mkdir(parents=True, exist_ok=True)
+                mod_file.write_text("def run() -> int:\n    return 1\n", encoding="utf-8")
+                (root / ".agents" / "rule0.json").write_text(
+                    json.dumps(
+                        {
+                            "schema_version": "1.0",
+                            "repo_name": "private-core",
+                            "github_repo": "acme/private-core",
+                            "rule0": {
+                                "scan_dirs": scan_dirs,
+                                "strict_src_dirs": strict_dirs,
+                                "watch_paths": scan_dirs,
+                                "enforce_pr_integration_guard": True,
+                                "enforce_cross_repo_leak_guard": True,
+                                "private_repo_tokens": ["ConfidentialToken"],
+                            },
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                _git_commit_all(root, "initial clean baseline")
+
+                # 1. PreToolUse Bash with `gh pr merge --squash` returns Claude structured deny JSON (exit 0)
+                rc_sq, res_sq = _run_guard_stdin(
+                    root,
+                    {
+                        "session_id": "claude-sess-1",
+                        "cwd": str(root),
+                        "hook_event_name": "PreToolUse",
+                        "tool_name": "Bash",
+                        "tool_input": {"command": "gh pr merge --squash"},
+                    },
+                )
+                self.assertEqual(rc_sq, 0)
+                self.assertEqual(
+                    res_sq.get("hookSpecificOutput", {}).get("hookEventName"),  # type: ignore[union-attr]
+                    "PreToolUse",
+                )
+                self.assertEqual(
+                    res_sq.get("hookSpecificOutput", {}).get("permissionDecision"),  # type: ignore[union-attr]
+                    "deny",
+                )
+                self.assertIn(
+                    "[PR Integration Gate]",
+                    str(res_sq.get("hookSpecificOutput", {}).get("permissionDecisionReason")),  # type: ignore[union-attr]
+                )
+
+                # 2. PreToolUse Bash with cross-repo private leak returns Claude structured deny JSON (exit 0)
+                def _vis(slug: str, *_args: object, **_kwargs: object) -> str:
+                    return "PRIVATE" if slug == "acme/private-core" else "PUBLIC"
+
+                with patch("rule0._guard_hooks.resolve_gh_repo_visibility", side_effect=_vis):
+                    rc_leak, res_leak = _run_guard_stdin(
+                        root,
+                        {
+                            "session_id": "claude-sess-1",
+                            "cwd": str(root),
+                            "hook_event_name": "PreToolUse",
+                            "tool_name": "Bash",
+                            "tool_input": {
+                                "command": (
+                                    f'gh issue create -R rwalsh849/rule0 '
+                                    f'--title "Bug in ConfidentialToken" --body "See {mod_rel}"'
+                                )
+                            },
+                        },
+                    )
+                self.assertEqual(rc_leak, 0)
+                leak_out = res_leak.get("hookSpecificOutput", {})
+                assert isinstance(leak_out, dict)
+                self.assertEqual(leak_out.get("permissionDecision"), "deny")
+                self.assertIn("[CrossRepoLeakGuard]", str(leak_out.get("permissionDecisionReason")))
+                self.assertIn("ConfidentialToken", str(leak_out.get("permissionDecisionReason")))
+
+                # 3. Read-only PreToolUse Bash (`pytest` / `ls`) & non-Bash tool return `{}` without running AST checks
+                with patch(
+                    "rule0.guard.audit_repo_rule0_invariants",
+                    side_effect=AssertionError("AST sweep must not run on read-only Bash"),
+                ) as mock_ast:
+                    for ro_payload in (
+                        {
+                            "hook_event_name": "PreToolUse",
+                            "cwd": str(root),
+                            "tool_name": "Bash",
+                            "tool_input": {"command": "pytest -q"},
+                        },
+                        {
+                            "hook_event_name": "PreToolUse",
+                            "cwd": str(root),
+                            "tool_name": "Bash",
+                            "tool_input": {"command": "ls -la"},
+                        },
+                        {
+                            "hook_event_name": "PreToolUse",
+                            "cwd": str(root),
+                            "tool_name": "Edit",
+                            "tool_input": {"file_path": mod_rel},
+                        },
+                    ):
+                        rc_ro, res_ro = _run_guard_stdin(root, ro_payload)
+                        self.assertEqual(rc_ro, 0)
+                        self.assertEqual(res_ro, {})
+                    mock_ast.assert_not_called()
+
+                # 4. Stop hook respects `stop_hook_active: True` (returns `{}`) and blocks on structural violations
+                mod_file.write_text(
+                    "def bad() -> int:\n    try:\n        return 1\n    except Exception:\n        return 0\n",
+                    encoding="utf-8",
+                )
+                claude_mut_transcript = root / ".git" / "claude_mutating.jsonl"
+                claude_mut_transcript.write_text(
+                    json.dumps(
+                        {
+                            "type": "assistant",
+                            "message": {
+                                "role": "assistant",
+                                "content": [{"type": "tool_use", "name": "Edit", "input": {"file_path": mod_rel}}],
+                            },
+                        }
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+                self.assertFalse(transcript_is_read_only(str(claude_mut_transcript)))
+
+                with patch(
+                    "rule0.guard.audit_repo_rule0_invariants",
+                    side_effect=AssertionError("Stop must short-circuit when stop_hook_active is True"),
+                ) as mock_stop_ast:
+                    rc_active, res_active = _run_guard_stdin(
+                        root,
+                        {
+                            "session_id": "claude-sess-1",
+                            "cwd": str(root),
+                            "hook_event_name": "Stop",
+                            "stop_hook_active": True,
+                        },
+                    )
+                    self.assertEqual(rc_active, 0)
+                    self.assertEqual(res_active, {})
+                    mock_stop_ast.assert_not_called()
+
+                # Non-boolean string `"false"` must NOT fail open as active continuation, and mutating Claude
+                # transcript must NOT falsely bypass Stop as read-only!
+                rc_block, res_block = _run_guard_stdin(
+                    root,
+                    {
+                        "session_id": "claude-sess-1",
+                        "cwd": str(root),
+                        "transcript_path": str(claude_mut_transcript),
+                        "hook_event_name": "Stop",
+                        "stop_hook_active": False,
+                    },
+                )
+                self.assertEqual(rc_block, 0)
+                self.assertEqual(res_block.get("decision"), "block")
+                self.assertIn("[Rule 0 AST Gate]", str(res_block.get("reason")))
+                self.assertIn("[BroadExcept]", str(res_block.get("reason")))
+
+                # Read-only Claude transcript (`Read` / `Grep` only) allows stopping cleanly without nagging
+                claude_ro_transcript = root / ".git" / "claude_readonly.jsonl"
+                claude_ro_transcript.write_text(
+                    json.dumps(
+                        {
+                            "type": "assistant",
+                            "message": {
+                                "role": "assistant",
+                                "content": [{"type": "tool_use", "name": "Read", "input": {"file_path": mod_rel}}],
+                            },
+                        }
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+                self.assertTrue(transcript_is_read_only(str(claude_ro_transcript)))
+                rc_ro_stop, res_ro_stop = _run_guard_stdin(
+                    root,
+                    {
+                        "session_id": "claude-sess-ro",
+                        "cwd": str(root),
+                        "transcript_path": str(claude_ro_transcript),
+                        "hook_event_name": "Stop",
+                        "stop_hook_active": False,
+                    },
+                )
+                self.assertEqual(rc_ro_stop, 0)
+                self.assertEqual(res_ro_stop, {})
+
+                # Clean watched-file edit triggers single-bounce Cold Diff Audit block once, then `{}` on re-Stop
+                mod_file.write_text("def clean_v2() -> int:\n    return 2\n", encoding="utf-8")
+                rc_nudge, res_nudge = _run_guard_stdin(
+                    root,
+                    {
+                        "session_id": "claude-sess-1",
+                        "cwd": str(root),
+                        "transcript_path": str(claude_mut_transcript),
+                        "hook_event_name": "Stop",
+                        "stop_hook_active": False,
+                    },
+                )
+                self.assertEqual(rc_nudge, 0)
+                self.assertEqual(res_nudge.get("decision"), "block")
+                self.assertIn("[Rule 0 Cold Diff Audit]", str(res_nudge.get("reason")))
+
+                rc_stamped, res_stamped = _run_guard_stdin(
+                    root,
+                    {
+                        "session_id": "claude-sess-1",
+                        "cwd": str(root),
+                        "transcript_path": str(claude_mut_transcript),
+                        "hook_event_name": "Stop",
+                        "stop_hook_active": False,
+                    },
+                )
+                self.assertEqual(rc_stamped, 0)
+                self.assertEqual(res_stamped, {})
 
 
 if __name__ == "__main__":

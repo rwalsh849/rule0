@@ -548,8 +548,15 @@ class TestMultiHarnessInitAndSync(unittest.TestCase):
             settings = json.loads((root / ".claude" / "settings.json").read_text(encoding="utf-8"))
             self.assertIn("PreToolUse", settings["hooks"])
             self.assertIn("Stop", settings["hooks"])
-            self.assertIn("rule0 guard", settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"])
-            self.assertIn("rule0 guard", settings["hooks"]["Stop"][0]["hooks"][0]["command"])
+            self.assertEqual(settings["hooks"]["PreToolUse"][0]["matcher"], "Bash")
+            self.assertEqual(
+                settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
+                "rule0 guard --repo-root .",
+            )
+            self.assertEqual(
+                settings["hooks"]["Stop"][0]["hooks"][0]["command"],
+                "rule0 guard --repo-root .",
+            )
             manifest = json.loads((root / ".agents" / "rule0" / "MANIFEST.json").read_text(encoding="utf-8"))
             self.assertEqual(manifest["harnesses"], ["claude"])
 
@@ -720,10 +727,16 @@ class TestMultiHarnessInitAndSync(unittest.TestCase):
             self.assertEqual(len(merged["hooks"]["Notification"]), 1)
             self.assertEqual(len(merged["hooks"]["PreToolUse"]), 2)
             self.assertEqual(merged["hooks"]["PreToolUse"][0]["matcher"], "Edit")
-            self.assertIn("rule0 guard", merged["hooks"]["PreToolUse"][1]["hooks"][0]["command"])
+            self.assertEqual(
+                merged["hooks"]["PreToolUse"][1]["hooks"][0]["command"],
+                "rule0 guard --repo-root .",
+            )
             self.assertEqual(len(merged["hooks"]["Stop"]), 2)
             self.assertEqual(merged["hooks"]["Stop"][0]["hooks"][0]["command"], "echo custom-stop")
-            self.assertIn("rule0 guard", merged["hooks"]["Stop"][1]["hooks"][0]["command"])
+            self.assertEqual(
+                merged["hooks"]["Stop"][1]["hooks"][0]["command"],
+                "rule0 guard --repo-root .",
+            )
 
             # Re-running rule0 sync does NOT duplicate rule0 hooks and preserves custom entries.
             rc_sync, _out_s, err_s = _run_cli(["sync", "--repo-root", str(root), "--skip-hooks"])
@@ -731,6 +744,88 @@ class TestMultiHarnessInitAndSync(unittest.TestCase):
             merged2 = json.loads(claude_settings.read_text(encoding="utf-8"))
             self.assertEqual(len(merged2["hooks"]["PreToolUse"]), 2)
             self.assertEqual(len(merged2["hooks"]["Stop"]), 2)
+
+            # Legacy `"rule0 guard --repo-root . --check --check-diff"` (including duplicates & mixed sibling hooks)
+            # is upgraded cleanly in-place by `rule0 sync` to `"rule0 guard --repo-root ."` without duplication!
+            claude_settings.write_text(
+                json.dumps(
+                    {
+                        "permissions": {"allow": ["Read"]},
+                        "hooks": {
+                            "PreToolUse": [
+                                {"matcher": "Edit", "hooks": [{"type": "command", "command": "echo custom-pre"}]},
+                                {
+                                    "matcher": "Bash",
+                                    "hooks": [
+                                        {
+                                            "type": "command",
+                                            "command": "rule0 guard --repo-root . --check --check-diff",
+                                        }
+                                    ],
+                                },
+                                {
+                                    "matcher": "Bash",
+                                    "hooks": [{"type": "command", "command": "rule0-guard --repo-root . --check"}],
+                                },
+                            ],
+                            "Stop": [
+                                {
+                                    "hooks": [
+                                        {"type": "command", "command": "echo sibling-stop"},
+                                        {
+                                            "type": "command",
+                                            "command": "rule0 guard --repo-root . --check --check-diff",
+                                        },
+                                    ]
+                                }
+                            ],
+                        },
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            rc_up, _out_up, err_up = _run_cli(["sync", "--repo-root", str(root), "--skip-hooks"])
+            self.assertEqual(rc_up, 0, err_up)
+            upgraded = json.loads(claude_settings.read_text(encoding="utf-8"))
+            self.assertEqual(len(upgraded["hooks"]["PreToolUse"]), 2)
+            self.assertEqual(upgraded["hooks"]["PreToolUse"][0]["matcher"], "Edit")
+            self.assertEqual(
+                upgraded["hooks"]["PreToolUse"][1],
+                {
+                    "matcher": "Bash",
+                    "hooks": [{"type": "command", "command": "rule0 guard --repo-root ."}],
+                },
+            )
+            self.assertEqual(len(upgraded["hooks"]["Stop"]), 2)
+            self.assertEqual(upgraded["hooks"]["Stop"][0]["hooks"][0]["command"], "echo sibling-stop")
+            self.assertEqual(
+                upgraded["hooks"]["Stop"][1],
+                {"hooks": [{"type": "command", "command": "rule0 guard --repo-root ."}]},
+            )
+
+            # End-to-end CLI seam: invoking `rule0 guard --repo-root <root>` over stdin executes Claude hook mode!
+            _git(root, "init", "-b", "integrate/train")
+            _git(root, "config", "user.email", "test@example.com")
+            _git(root, "config", "user.name", "Test")
+            _git(root, "add", "-A")
+            _git(root, "commit", "-m", "init")
+            stdin_buf = io.StringIO(
+                json.dumps(
+                    {
+                        "hook_event_name": "PreToolUse",
+                        "cwd": str(root),
+                        "tool_name": "Bash",
+                        "tool_input": {"command": "gh pr merge --squash"},
+                    }
+                )
+            )
+            with patch.object(sys, "stdin", stdin_buf):
+                rc_hook, out_hook, err_hook = _run_cli(["guard", "--repo-root", str(root)])
+            self.assertEqual(rc_hook, 0, err_hook)
+            hook_resp = json.loads(out_hook)
+            self.assertEqual(hook_resp["hookSpecificOutput"]["permissionDecision"], "deny")
+            self.assertIn("[PR Integration Gate]", hook_resp["hookSpecificOutput"]["permissionDecisionReason"])
 
         # 2. Corrupt JSON fails closed without writing partial .agents/rule0.json or mutating settings.json.
         with tempfile.TemporaryDirectory() as td:
