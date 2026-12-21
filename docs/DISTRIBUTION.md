@@ -48,6 +48,7 @@ uvx --from rule0 rule0-guard --repo-root . --check
    - **Fail-closed version parity:** Verifies the `vX.Y.Z` tag matches `pyproject.toml` (`[project].version`), `rule0/__init__.py` (`__version__`), and `adapters/antigravity/plugin.json` (`version`).
    - **Release notes extraction:** Parses `CHANGELOG.md` in Python to extract the exact `## X.Y.Z` section and fails closed if the `### Upgrade Notes` subsection is missing.
    - **Artifacts & checksums:** Builds `rule0-<version>.tar.gz` and `rule0-<version>-py3-none-any.whl` (`python3 -m build`), generates `dist/SHA256SUMS.txt`, and uploads those exact bytes to the GitHub Release (`softprops/action-gh-release@v2`) and downstream `publish-pypi` job.
+   - **Isolated wheel smoke gate:** Installs `dist/*.whl` (`--no-deps --no-index`) into an isolated `$RUNNER_TEMP/wheel-smoke-venv` and verifies `rule0 --version`, `rule0 init --level 1 --harness claude,cursor,codex,antigravity`, and `rule0 check --no-cache` inside a clean `$RUNNER_TEMP/wheel-smoke-repo` outside `$GITHUB_WORKSPACE` (exercising packaged `rule0/_bundled_assets/` with zero source-checkout fallback) before uploading or attesting distributions.
    - **SLSA build provenance:** Generates cryptographic GitHub Artifact Attestations (`actions/attest-build-provenance@v2`). Consumers can verify downloaded release artifacts via:
      ```bash
      gh attestation verify rule0-*.whl --repo rwalsh849/rule0
@@ -130,7 +131,7 @@ Run `rule0 init --level 1 --harness auto` (or pass `--harness claude,cursor,code
 | Harness / IDE | Native Packaging Artifact | Distribution & Wiring Path |
 | :--- | :--- | :--- |
 | **Antigravity** | `.agents/rules/rule0.md` + [`adapters/antigravity/plugin.json`](../adapters/antigravity/plugin.json) + [`hooks.json`](../adapters/antigravity/hooks.json) | `rule0 init --level 1 --harness antigravity` emits `.agents/rules/rule0.md` alongside `.agents/rule0/`; full plugin bundle also ready for `.agents/plugins.json` workspace registration (`PreInvocation`, `PreToolUse`, `Stop` hooks + skills/rules). |
-| **Claude Code** | `.claude/settings.json` (`PreToolUse`/`Stop` hooks) + Open Agent Skills (`skills/*/SKILL.md`) | `rule0 init --level 1 --harness claude` cleanly merges `hooks.PreToolUse` and `hooks.Stop` entries invoking `rule0 guard --repo-root . --check --check-diff` without erasing existing user settings or hooks (failing closed on invalid JSON). |
+| **Claude Code** | `.claude/settings.json` (`PreToolUse`/`Stop` hooks) + Open Agent Skills (`skills/*/SKILL.md`) | `rule0 init --level 1 --harness claude` cleanly merges `hooks.PreToolUse` and `hooks.Stop` entries invoking `rule0 guard --repo-root .` without erasing existing user settings or hooks (failing closed on invalid JSON). |
 | **Cursor** | `.cursor/rules/rule0.mdc` thin pointer | `rule0 init --level 1 --harness cursor` creates a non-clobbering `.cursor/rules/rule0.mdc` rule pointing to `.agents/rule0/standards/RULE0.md` and `rule0 guard --check`. |
 | **OpenAI Codex** | Root `AGENTS.md` + Open Agent Skills (`skills/*/SKILL.md`) | `rule0 init --level 1 --harness codex` (or `--harness auto` fallback) emits a concise non-clobbering `AGENTS.md` Thin-Router snippet alongside portable Git hooks and GitHub Actions CI. |
 
