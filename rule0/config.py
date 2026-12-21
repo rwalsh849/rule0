@@ -90,6 +90,7 @@ VALID_RATCHET_CATEGORIES: Tuple[str, ...] = (
 DEFAULT_MODULE_COVERAGE_IGNORE_GLOBS: Tuple[str, ...] = ("**/__init__.py",)
 DEFAULT_SPEC_SOURCE_EXTENSIONS: Tuple[str, ...] = (".py",)
 VALID_TRACKER_BACKENDS: Tuple[str, ...] = ("github", "local", "custom")
+VALID_SPEC_WORKFLOW_MODES: Tuple[str, ...] = ("iterative", "spec_first")
 
 
 class ConfigError(ValueError):
@@ -261,6 +262,8 @@ class SpecConfig:
     require_spec_touch_on_new_module: bool = False
     source_extensions: Tuple[str, ...] = DEFAULT_SPEC_SOURCE_EXTENSIONS
     hazards_dir: Optional[str] = None
+    workflow_mode: str = "iterative"
+    spec_first_tiers: Tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -433,6 +436,8 @@ _KNOWN_SPEC_KEYS = frozenset(
         "require_spec_touch_on_new_module",
         "source_extensions",
         "hazards_dir",
+        "workflow_mode",
+        "spec_first_tiers",
     }
 )
 _KNOWN_TEST_AUDIT_KEYS = frozenset(
@@ -1031,6 +1036,20 @@ def _parse_spec_section(raw: Mapping[str, Any]) -> SpecConfig:
     hazards_dir: Optional[str] = None
     if raw.get("hazards_dir") is not None:
         hazards_dir = _require_str(raw["hazards_dir"], "spec.hazards_dir")
+    workflow_mode = (
+        _require_str(raw["workflow_mode"], "spec.workflow_mode")
+        if "workflow_mode" in raw
+        else defaults.workflow_mode
+    )
+    if workflow_mode not in VALID_SPEC_WORKFLOW_MODES:
+        raise ConfigError(
+            f"Config field 'spec.workflow_mode' must be one of {VALID_SPEC_WORKFLOW_MODES}, got {workflow_mode!r}"
+        )
+    spec_first_tiers = (
+        _require_str_tuple(raw["spec_first_tiers"], "spec.spec_first_tiers")
+        if "spec_first_tiers" in raw
+        else defaults.spec_first_tiers
+    )
     return SpecConfig(
         spec_dir=_require_str(raw["spec_dir"], "spec.spec_dir")
         if "spec_dir" in raw
@@ -1079,6 +1098,8 @@ def _parse_spec_section(raw: Mapping[str, Any]) -> SpecConfig:
         if "source_extensions" in raw
         else defaults.source_extensions,
         hazards_dir=hazards_dir,
+        workflow_mode=workflow_mode,
+        spec_first_tiers=spec_first_tiers,
     )
 
 

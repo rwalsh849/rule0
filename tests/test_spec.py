@@ -14,7 +14,9 @@ from rule0.guard import audit_repo_rule0_invariants
 from rule0.ledger import upsert_experiment_run
 from rule0.spec import (
     SpecGuardError,
+    audit_accepted_spec_amendments,
     audit_spec_api_drift,
+    audit_spec_first_diff,
     audit_spec_graph_imports,
     audit_spec_module_coverage,
     audit_unmapped_source_roots,
@@ -4320,6 +4322,456 @@ class TestSpecPendingRemovalsAndElicitDecision(unittest.TestCase):
                     bad_doc = json.loads(out_bad)
                     self.assertFalse(bad_doc["ok"])
                     self.assertTrue(any(expected_msg in e for e in bad_doc["elicit_decision"]["errors"]))
+
+
+class TestSpecFirstDriftAmendmentsAndIdempotentDefrag(unittest.TestCase):
+    def test_api_drift_default_params_enum_members_and_allowlists(self) -> None:
+        for monorepo in (False, True):
+            with self.subTest(monorepo=monorepo), tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                _init_git_spec_repo(root, monorepo=monorepo)
+                src_dir = root / ("backend" if monorepo else "src") / "core"
+                engine_py = src_dir / "engine.py"
+                engine_py.write_text(
+                    "from enum import Enum, IntEnum, StrEnum\n\n"
+                    "ALLOWED_MODES = ('safe', 'hold')\n"
+                    "ALLOWED_TAGS = frozenset({'alpha', 'beta'})\n"
+                    "REMOVABLE_ALLOW = {'x', 'y'}\n\n"
+                    "class State(Enum):\n"
+                    "    IDLE = 'idle'\n"
+                    "    ACTIVE = 'active'\n"
+                    "    RETIRED = 'retired'\n\n"
+                    "class Code(IntEnum):\n"
+                    "    OK = 0\n\n"
+                    "class Mode(StrEnum):\n"
+                    "    STRICT = 'strict'\n\n"
+                    "def run_check(strict: bool = False, limit: int = 10, *, label: str = 'v1', tags: tuple = ('a',)) -> bool:\n"
+                    "    return strict\n\n"
+                    "def _private_fn(flag: bool = False) -> bool:\n"
+                    "    return flag\n\n"
+                    "class EngineClient:\n"
+                    "    def __init__(self, fail_closed: bool = True) -> None:\n"
+                    "        self.fail_closed = fail_closed\n\n"
+                    "    def send(self, retries: int = 3, *, timeout: float | None = None) -> int:\n"
+                    "        return retries\n\n"
+                    "    def _internal(self, flag: bool = False) -> bool:\n"
+                    "        return flag\n\n"
+                    "class _PrivateClient:\n"
+                    "    def send(self, retries: int = 1) -> int:\n"
+                    "        return retries\n",
+                    encoding="utf-8",
+                )
+                _git_run(root, "commit", "-am", "feat: baseline defaults, enums, and allowlists")
+                _git_run(root, "checkout", "-b", "feat/ast-drift-tighter")
+
+                # 1. Changing only private defaults must produce 0 drift violations
+                engine_py.write_text(
+                    engine_py.read_text(encoding="utf-8")
+                    .replace("def _private_fn(flag: bool = False)", "def _private_fn(flag: bool = True)")
+                    .replace("def _internal(self, flag: bool = False)", "def _internal(self, flag: bool = True)")
+                    .replace("def send(self, retries: int = 1)", "def send(self, retries: int = 9)"),
+                    encoding="utf-8",
+                )
+                _git_run(root, "commit", "-am", "refactor: private default tweaks only")
+                self.assertEqual(audit_spec_api_drift(root, base_ref="main"), [])
+
+                # 2. Mutate public function/method defaults, enum members, and allowlist constants
+                engine_py.write_text(
+                    "from enum import Enum, IntEnum, StrEnum\n\n"
+                    "ALLOWED_MODES = ('safe', 'hold', 'bypass')\n"
+                    "ALLOWED_TAGS = frozenset({'alpha', 'gamma'})\n\n"
+                    "class State(Enum):\n"
+                    "    IDLE = 'idle_v2'\n"
+                    "    ACTIVE = 'active'\n"
+                    "    FAULT = 'fault'\n\n"
+                    "class Code(IntEnum):\n"
+                    "    OK = 0\n"
+                    "    WARN = 1\n\n"
+                    "class Mode(StrEnum):\n"
+                    "    STRICT = 'relaxed'\n\n"
+                    "def run_check(strict: bool = True, limit: int = 25, *, label: str = 'v2', tags: tuple = ('a', 'b')) -> bool:\n"
+                    "    return strict\n\n"
+                    "def _private_fn(flag: bool = True) -> bool:\n"
+                    "    return flag\n\n"
+                    "class EngineClient:\n"
+                    "    def __init__(self, fail_closed: bool = False) -> None:\n"
+                    "        self.fail_closed = fail_closed\n\n"
+                    "    def send(self, retries: int = 3, *, timeout: float | None = 5.0) -> int:\n"
+                    "        return retries\n",
+                    encoding="utf-8",
+                )
+                _git_run(root, "commit", "-am", "feat: mutate defaults, enums, and allowlists")
+
+                viols = audit_spec_api_drift(root, base_ref="main")
+                joined = "\n".join(viols)
+                for expected in (
+                    "(const `ALLOWED_MODES`, node 'core_kernel')",
+                    "(const `ALLOWED_TAGS`, node 'core_kernel')",
+                    "(allowlist `REMOVABLE_ALLOW`, node 'core_kernel')",
+                    "(default_param `run_check(strict)`, node 'core_kernel')",
+                    "(default_param `run_check(limit)`, node 'core_kernel')",
+                    "(default_param `run_check(label)`, node 'core_kernel')",
+                    "(default_param `run_check(tags)`, node 'core_kernel')",
+                    "(default_param `EngineClient.__init__(fail_closed)`, node 'core_kernel')",
+                    "(default_param `EngineClient.send(timeout)`, node 'core_kernel')",
+                    "(enum `State.IDLE`, node 'core_kernel')",
+                    "(enum `State.RETIRED`, node 'core_kernel')",
+                    "(enum `State.FAULT`, node 'core_kernel')",
+                    "(enum `Code.WARN`, node 'core_kernel')",
+                    "(enum `Mode.STRICT`, node 'core_kernel')",
+                ):
+                    self.assertIn(expected, joined, f"Missing {expected} in:\n{joined}")
+                self.assertNotIn("_private_fn", joined)
+                self.assertNotIn("_internal", joined)
+                self.assertNotIn("_PrivateClient", joined)
+
+                # 3. Syncing owning CAP-001.md resolves drift cleanly
+                cap1 = root / "spec" / "capabilities" / "CAP-001.md"
+                cap1.write_text(cap1.read_text(encoding="utf-8") + "\nSynced defaults and enums.\n", encoding="utf-8")
+                _git_run(root, "commit", "-am", "docs(spec): sync CAP-001")
+                self.assertEqual(audit_spec_api_drift(root, base_ref="main"), [])
+
+    def test_verification_tests_static_validation_and_promotion_transition_gate(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _init_git_spec_repo(root)
+            (root / "tests").mkdir(exist_ok=True)
+            (root / "tests" / "test_ok.py").write_text("X = 1\n", encoding="utf-8")
+
+            # Set CAP-001 provisional, DEC-002 provisional, and add open Layer-6 HAZ-CORE-01 on main
+            cap1 = root / "spec" / "capabilities" / "CAP-001.md"
+            cap1.write_text(cap1.read_text(encoding="utf-8").replace("status: active", "status: provisional"), encoding="utf-8")
+            dec2 = root / "spec" / "decisions" / "DEC-002.md"
+            dec2.write_text(dec2.read_text(encoding="utf-8").replace("status: rejected", "status: provisional"), encoding="utf-8")
+            hdir = root / "spec" / "hazards"
+            hdir.mkdir(parents=True, exist_ok=True)
+            haz1 = hdir / "HAZ-CORE-01.md"
+            haz1.write_text(
+                "---\n"
+                "id: HAZ-CORE-01\n"
+                "title: Unbounded stall\n"
+                "severity: medium\n"
+                "status: open\n"
+                "affected_nodes: [core_kernel]\n"
+                "capabilities: [CAP-001]\n"
+                "mitigated_by_decisions: []\n"
+                "mitigating_contracts: []\n"
+                "verification_tests: []\n"
+                'reopen_triggers: ["Watchdog bypass added"]\n'
+                "---\n\n"
+                "Hazard details.\n",
+                encoding="utf-8",
+            )
+            _git_run(root, "add", ".")
+            _git_run(root, "commit", "-m", "docs(spec): provisional CAP-001 and open HAZ-CORE-01")
+            _git_run(root, "checkout", "-b", "feat/promote-specs")
+
+            # Static validate_spec fails closed on nonexistent or path-escaping verification_tests on CAP/DEC
+            dec2_orig = dec2.read_text(encoding="utf-8")
+            dec2.write_text(dec2_orig.replace("source_prs: [25]", "source_prs: [25]\nverification_tests: [tests/missing.py]"), encoding="utf-8")
+            val_missing = validate_spec(root)
+            self.assertFalse(val_missing["ok"])
+            self.assertTrue(any("verification_test does not exist" in e for e in val_missing["errors"]), val_missing["errors"])
+
+            dec2.write_text(dec2_orig.replace("source_prs: [25]", "source_prs: [25]\nverification_tests: [../outside.py]"), encoding="utf-8")
+            val_escape = validate_spec(root)
+            self.assertFalse(val_escape["ok"])
+            self.assertTrue(any("escapes repo_root" in e for e in val_escape["errors"]), val_escape["errors"])
+
+            # Transition DEC-002 and CAP-001 provisional -> accepted WITHOUT verification_tests -> fails closed!
+            dec2.write_text(dec2_orig.replace("status: provisional", "status: accepted"), encoding="utf-8")
+            cap1_orig = cap1.read_text(encoding="utf-8")
+            cap1.write_text(cap1_orig.replace("status: provisional", "status: accepted").replace("source_prs: [21]", "source_prs: [21]\nverification_tests: []"), encoding="utf-8")
+            haz1.write_text(
+                haz1.read_text(encoding="utf-8").replace("status: open", "status: mitigated").replace("mitigated_by_decisions: []", "mitigated_by_decisions: [DEC-002]"),
+                encoding="utf-8",
+            )
+
+            rc_fail, out_fail = _run_cli(["--repo-root", str(root), "--check", "--base-ref", "main", "--json"])
+            self.assertEqual(rc_fail, 1, out_fail)
+            self.assertIn("verification_tests", out_fail)
+
+            # Fix HAZ-CORE-01 so validate_spec passes, then check DEC-002 & CAP-001 transition gate via --check --base-ref
+            haz1.write_text(haz1.read_text(encoding="utf-8").replace("verification_tests: []", "verification_tests: [tests/test_ok.py]"), encoding="utf-8")
+            rc_trans, out_trans = _run_cli(["--repo-root", str(root), "--check", "--base-ref", "main", "--json"])
+            self.assertEqual(rc_trans, 1, out_trans)
+            chk_errs = json.loads(out_trans)["check"]["errors"]
+            self.assertTrue(any("[SpecVerificationTests]" in e and "DEC-002" in e for e in chk_errs), chk_errs)
+            self.assertTrue(any("[SpecVerificationTests]" in e and "CAP-001" in e for e in chk_errs), chk_errs)
+
+            # Add valid existing verification_tests to both DEC-002 and CAP-001 -> passes cleanly!
+            dec2.write_text(
+                dec2_orig.replace("status: provisional", "status: accepted").replace("source_prs: [25]", "source_prs: [25]\nverification_tests: [tests/test_ok.py]"),
+                encoding="utf-8",
+            )
+            cap1.write_text(
+                cap1_orig.replace("status: provisional", "status: accepted").replace("source_prs: [21]", "source_prs: [21]\nverification_tests: [tests/test_ok.py]"),
+                encoding="utf-8",
+            )
+            _git_run(root, "commit", "-am", "docs(spec): promote DEC-002, CAP-001, HAZ-CORE-01 with verification_tests")
+
+            rc_ok, out_ok = _run_cli(["--repo-root", str(root), "--check", "--base-ref", "main", "--json"])
+            self.assertEqual(rc_ok, 0, out_ok)
+            am = audit_accepted_spec_amendments(root, base_ref="main")
+            self.assertTrue(am["ok"], am["errors"])
+            promo_ids = {p["id"] for p in am["conformance_promotions"]}
+            self.assertEqual(promo_ids, {"CAP-001", "DEC-002", "HAZ-CORE-01"})
+            self.assertEqual(am["amended_accepted_specs"], [])
+
+    def test_spec_first_diff_blocks_unspecd_and_allows_provisional_and_exempt_tiers(self) -> None:
+        for monorepo in (False, True):
+            with self.subTest(monorepo=monorepo), tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                _init_git_spec_repo(root, monorepo=monorepo)
+                src_prefix = "backend" if monorepo else "src"
+
+                # Make CAP-001 provisional on main and add a runtime_worker node with NO capabilities
+                cap1 = root / "spec" / "capabilities" / "CAP-001.md"
+                cap1.write_text(cap1.read_text(encoding="utf-8").replace("status: active", "status: provisional"), encoding="utf-8")
+                graph_path = root / "spec" / "architecture" / "system_graph.json"
+                graph_doc = json.loads(graph_path.read_text(encoding="utf-8"))
+                graph_doc["nodes"].append(
+                    {
+                        "id": "runtime_worker",
+                        "name": "Runtime Worker",
+                        "tier": "runtime",
+                        "purpose": "Background worker",
+                        "depends_on": ["core_kernel"],
+                        "forbidden_deps": [],
+                        "capabilities": [],
+                        "module_globs": [f"{src_prefix}/runtime/*.py"],
+                    }
+                )
+                graph_path.write_text(json.dumps(graph_doc, indent=2), encoding="utf-8")
+                (root / src_prefix / "runtime").mkdir(parents=True, exist_ok=True)
+                (root / src_prefix / "runtime" / "worker.py").write_text("def base_loop() -> None:\n    pass\n", encoding="utf-8")
+                (root / ".agents").mkdir(exist_ok=True)
+                cfg_path = root / ".agents" / "rule0.json"
+
+                def _write_cfg(workflow_mode: str, tiers: list[str]) -> None:
+                    cfg_path.write_text(
+                        json.dumps(
+                            {
+                                "schema_version": "1.0",
+                                "rule0": {"scan_dirs": [src_prefix, "scripts"], "strict_src_dirs": [src_prefix]},
+                                "spec": {"spec_dir": "spec", "workflow_mode": workflow_mode, "spec_first_tiers": tiers},
+                            }
+                        ),
+                        encoding="utf-8",
+                    )
+
+                _write_cfg("iterative", ["core", "runtime"])
+                _git_run(root, "add", ".")
+                _git_run(root, "commit", "-m", "chore: baseline spec_first repo")
+
+                # Feature branch adds: research script, exempt-tier module, core module (pre-existing provisional CAP-001)
+                _git_run(root, "checkout", "-b", "feat/spec-first-check")
+                (root / "scripts").mkdir(exist_ok=True)
+                (root / "scripts" / "research_spike.py").write_text("def explore() -> int:\n    return 1\n", encoding="utf-8")
+                (root / src_prefix / "edge" / "adapter_ext.py").write_text("def edge_api() -> int:\n    return 2\n", encoding="utf-8")
+                (root / src_prefix / "core" / "cap1_impl.py").write_text("def run_cap1() -> int:\n    return 3\n", encoding="utf-8")
+                _git_run(root, "add", ".")
+                _git_run(root, "commit", "-m", "feat: research, exempt tier, and pre-existing provisional cap impl")
+
+                # Iterative mode is a no-op; spec_first with tiers=['core','runtime'] ALSO passes here!
+                self.assertEqual(audit_spec_first_diff(root, base_ref="main"), [])
+                _write_cfg("spec_first", ["core", "runtime"])
+                self.assertEqual(audit_spec_first_diff(root, base_ref="main"), [])
+
+                # With empty spec_first_tiers (all tiers), exempt edge_adapter (capabilities=[]) NOW fails closed!
+                _write_cfg("spec_first", [])
+                all_tier_viols = audit_spec_first_diff(root, base_ref="main")
+                self.assertTrue(any("[SpecFirstMissingSpec]" in v and "adapter_ext.py" in v for v in all_tier_viols), all_tier_viols)
+
+                # Restore tiers=['core', 'runtime'] and add unspec'd public fn in runtime_worker -> fails closed!
+                _write_cfg("spec_first", ["core", "runtime"])
+                (root / src_prefix / "runtime" / "worker.py").write_text(
+                    "def base_loop() -> None:\n    pass\n\ndef unspecd_runner() -> int:\n    return 4\n",
+                    encoding="utf-8",
+                )
+                _git_run(root, "commit", "-am", "feat: add unspecd public fn in runtime tier")
+                rc_sf, out_sf = _run_cli(["--repo-root", str(root), "--check-spec-first", "--base-ref", "main", "--json"])
+                self.assertEqual(rc_sf, 1, out_sf)
+                sf_viols = json.loads(out_sf)["check_spec_first"]["violations"]
+                self.assertTrue(any("[SpecFirstMissingSpec]" in v and "unspecd_runner" in v and "runtime_worker" in v for v in sf_viols), sf_viols)
+
+                # Adding a brand-new CAP-002 in the SAME PR for runtime_worker still fails Spec-First!
+                (root / "spec" / "capabilities" / "CAP-002.md").write_text(
+                    "---\n"
+                    "id: CAP-002\n"
+                    "title: Runtime Runner\n"
+                    "status: provisional\n"
+                    "owner_node: runtime_worker\n"
+                    "tier: runtime\n"
+                    "schemas: []\n"
+                    "decisions: []\n"
+                    "contracts: []\n"
+                    "source_issues: [99]\n"
+                    "source_prs: [99]\n"
+                    "---\n\n"
+                    "## Purpose & Behavior\n\nRuns.\n\n## Fail-Closed Invariants\n\nFail closed.\n\n## Abstract Operator Affordances\n\nStatus.\n",
+                    encoding="utf-8",
+                )
+                graph_doc["nodes"][-1]["capabilities"] = ["CAP-002"]
+                graph_path.write_text(json.dumps(graph_doc, indent=2), encoding="utf-8")
+                _git_run(root, "add", ".")
+                _git_run(root, "commit", "-m", "feat: try to bundle new CAP-002 in same PR")
+                same_pr_viols = audit_spec_first_diff(root, base_ref="main")
+                self.assertTrue(any("[SpecFirstMissingSpec]" in v and "runtime_worker" in v for v in same_pr_viols), same_pr_viols)
+
+    def test_accepted_spec_amendments_surfacing_and_fail_on_unacked(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _init_git_spec_repo(root)
+            (root / "tests").mkdir(exist_ok=True)
+            (root / "tests" / "test_watchdog.py").write_text("X = 1\n", encoding="utf-8")
+            cap1 = root / "spec" / "capabilities" / "CAP-001.md"
+            cap1.write_text(cap1.read_text(encoding="utf-8").replace("status: active", "status: accepted"), encoding="utf-8")
+            _git_run(root, "add", ".")
+            _git_run(root, "commit", "-m", "docs(spec): mark CAP-001 accepted on main")
+            _git_run(root, "checkout", "-b", "feat/amend-accepted")
+
+            # 1. Silent amendment to already-accepted DEC-001 and CAP-001 (and fake nonexistent test: ref)
+            dec1 = root / "spec" / "decisions" / "DEC-001.md"
+            dec1_orig = dec1.read_text(encoding="utf-8")
+            dec1.write_text(dec1_orig.replace("Lock watchdog threshold at 500 ms.", "Lock watchdog threshold at 750 ms (test:tests/nonexistent.py)."), encoding="utf-8")
+            cap1_orig = cap1.read_text(encoding="utf-8")
+            cap1.write_text(cap1_orig + "\nSilent tweak.\n", encoding="utf-8")
+
+            res_warn = audit_accepted_spec_amendments(root, base_ref="main", fail_on_unacked=False)
+            self.assertTrue(res_warn["ok"], res_warn["errors"])
+            amended_map = {item["id"]: item for item in res_warn["amended_accepted_specs"]}
+            self.assertEqual(set(amended_map), {"CAP-001", "DEC-001"})
+            self.assertFalse(amended_map["DEC-001"]["has_evidence_rationale"])
+            self.assertFalse(amended_map["CAP-001"]["has_evidence_rationale"])
+
+            rc_fail, out_fail = _run_cli(
+                ["--repo-root", str(root), "--check-accepted-amendments", "--base-ref", "main", "--fail-on-unacked-accepted-amendment", "--json"]
+            )
+            self.assertEqual(rc_fail, 1, out_fail)
+            fail_doc = json.loads(out_fail)["check_accepted_amendments"]
+            self.assertTrue(any("[SpecAcceptedAmendment]" in e and "DEC-001" in e for e in fail_doc["errors"]))
+            self.assertTrue(any("[SpecAcceptedAmendment]" in e and "CAP-001" in e for e in fail_doc["errors"]))
+
+            # 2. Evidence rationale via run:<id> on DEC-001 and existing test:<path> on CAP-001 passes fail_on_unacked
+            dec1.write_text(dec1_orig.replace("Lock watchdog threshold at 500 ms.", "Lock watchdog threshold at 750 ms per run:run-watchdog-02."), encoding="utf-8")
+            cap1.write_text(cap1_orig + "\nVerified by test:tests/test_watchdog.py.\n", encoding="utf-8")
+            rc_ok, out_ok = _run_cli(
+                ["--repo-root", str(root), "--check-accepted-amendments", "--base-ref", "main", "--fail-on-unacked-accepted-amendment", "--json"]
+            )
+            self.assertEqual(rc_ok, 0, out_ok)
+            ok_doc = json.loads(out_ok)["check_accepted_amendments"]
+            ok_map = {item["id"]: item for item in ok_doc["amended_accepted_specs"]}
+            self.assertTrue(ok_map["DEC-001"]["has_evidence_rationale"])
+            self.assertIn("run:run-watchdog-02", ok_map["DEC-001"]["rationale_signals"])
+            self.assertTrue(ok_map["CAP-001"]["has_evidence_rationale"])
+            self.assertIn("test:tests/test_watchdog.py", ok_map["CAP-001"]["rationale_signals"])
+
+            # 3. Rationale via referenced reopen_trigger in a targeting spec/pending fragment also satisfies DEC-001
+            dec1.write_text(dec1_orig.replace("Lock watchdog threshold at 500 ms.", "Lock watchdog threshold at 750 ms."), encoding="utf-8")
+            pdir = root / "spec" / "pending"
+            pdir.mkdir(parents=True, exist_ok=True)
+            (pdir / "pr-121-reopen.md").write_text(
+                "---\n"
+                "kind: delta\n"
+                "targets: [DEC-001]\n"
+                "source_pr: 121\n"
+                "---\n\n"
+                "Reopen trigger tripped: Link jitter P99 exceeds 420 ms in field logs.\n",
+                encoding="utf-8",
+            )
+            res_trig = audit_accepted_spec_amendments(root, base_ref="main", fail_on_unacked=True)
+            self.assertTrue(res_trig["ok"], res_trig["errors"])
+            dec_sig = next(i for i in res_trig["amended_accepted_specs"] if i["id"] == "DEC-001")
+            self.assertTrue(dec_sig["has_evidence_rationale"])
+            self.assertTrue(any(s.startswith("reopen_trigger:") for s in dec_sig["rationale_signals"]))
+
+            # CLI parser guards
+            with contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as cm1:
+                    spec_guard_main(["--repo-root", str(root), "--fail-on-unacked-accepted-amendment"])
+                with self.assertRaises(SystemExit) as cm2:
+                    spec_guard_main(["--repo-root", str(root), "--check-spec-first"])
+            self.assertEqual(cm1.exception.code, 2)
+            self.assertEqual(cm2.exception.code, 2)
+
+    def test_defrag_prose_with_removal_verbs_is_idempotent(self) -> None:
+        for monorepo in (False, True):
+            with self.subTest(monorepo=monorepo), tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                _write_valid_spec_fixture(root, with_ledger=False)
+                if monorepo:
+                    (root / ".agents").mkdir()
+                    (root / ".agents" / "rule0.json").write_text(
+                        json.dumps({"schema_version": "1.0", "rule0": {"scan_dirs": ["backend"], "strict_src_dirs": ["backend"]}}),
+                        encoding="utf-8",
+                    )
+                dec1 = root / "spec" / "decisions" / "DEC-001.md"
+                dec1.write_text(
+                    "---\n"
+                    "id: DEC-001\n"
+                    "title: Fixed 500ms Watchdog Timeout\n"
+                    "status: accepted\n"
+                    "evidence_refs: [pr:10, pr:21]\n"
+                    "reopen_triggers:\n"
+                    '  - "Obsolete trigger to retire"\n'
+                    '  - "Link jitter P99 exceeds 420 ms in field logs"\n'
+                    "anti_specs:\n"
+                    '  - "Superseded anti-spec"\n'
+                    "capabilities: [CAP-001]\n"
+                    "source_issues: [12]\n"
+                    "source_prs: [21]\n"
+                    "---\n\n"
+                    "## Context & Evidence\n\nMeasured.\n\n## Decision\n\nHold 500 ms.\n\n## Anti-Specs (Do Not Rebuild)\n\n- None.\n",
+                    encoding="utf-8",
+                )
+                before_dec1 = dec1.read_text(encoding="utf-8")
+
+                pdir = root / "spec" / "pending"
+                pdir.mkdir(parents=True, exist_ok=True)
+                prose_rem_frag = pdir / "01-prose-and-remove.md"
+                prose_rem_frag.write_text(
+                    "---\n"
+                    "kind: delta\n"
+                    "targets: [DEC-001]\n"
+                    "source_pr: 123\n"
+                    'resolve_reopen_triggers: ["Obsolete trigger to retire"]\n'
+                    'remove_anti_specs: ["Superseded anti-spec"]\n'
+                    "remove_evidence_refs: [pr:10]\n"
+                    "---\n\n"
+                    "Also update ## Decision prose to note the retired trigger.\n",
+                    encoding="utf-8",
+                )
+                struct_frag = pdir / "02-pure-struct.md"
+                struct_frag.write_text(
+                    "---\n"
+                    "kind: delta\n"
+                    "targets: [CAP-001]\n"
+                    "source_pr: 124\n"
+                    "source_prs: [124]\n"
+                    "---\n",
+                    encoding="utf-8",
+                )
+
+                # First --defrag: folds pure-struct fragment, skips disk mutation for prose+removal fragment
+                res1 = defrag_pending_fragments(root)
+                self.assertFalse(res1["ok"])
+                self.assertEqual(res1["errors"], [])
+                self.assertEqual(res1["folded_fragments"], ["spec/pending/02-pure-struct.md"])
+                self.assertEqual(len(res1["manual_review_required"]), 1)
+                self.assertFalse(struct_frag.is_file())
+                self.assertTrue(prose_rem_frag.is_file())
+                # Target DEC-001 MUST NOT have been mutated on disk!
+                self.assertEqual(dec1.read_text(encoding="utf-8"), before_dec1)
+
+                # Subsequent --check-pending-fragments and --defrag remain cleanly idempotent!
+                chk_after = validate_pending_fragments(root)
+                self.assertTrue(chk_after["ok"], chk_after["errors"])
+                res2 = defrag_pending_fragments(root)
+                self.assertFalse(res2["ok"])
+                self.assertEqual(res2["errors"], [])
+                self.assertEqual(len(res2["manual_review_required"]), 1)
+                self.assertEqual(dec1.read_text(encoding="utf-8"), before_dec1)
 
 
 if __name__ == "__main__":

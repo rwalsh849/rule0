@@ -34,7 +34,9 @@ if __package__ in (None, ""):
 
 from rule0._spec_analysis import (
     HAZARD_SEVERITY_ORDER as _HAZARD_SEVERITY_ORDER,
+    audit_accepted_spec_amendments_impl,
     audit_spec_api_drift_impl,
+    audit_spec_first_diff_impl,
     audit_spec_graph_imports_impl,
     audit_spec_module_coverage_impl,
     audit_unmapped_source_roots_impl,
@@ -368,6 +370,42 @@ def _validate_schemas(
     return out
 
 
+def _validate_optional_verification_tests(
+    fm: Mapping[str, Any],
+    *,
+    repo_root: Path,
+    rel: str,
+    prefix: str,
+    errors: List[str],
+) -> Optional[List[str]]:
+    if "verification_tests" not in fm or fm["verification_tests"] is None:
+        return None
+    ok_vt, raw_tests = _collect_field(
+        _require_str_list,
+        fm["verification_tests"],
+        field="verification_tests",
+        source=rel,
+        errors=errors,
+        prefix=prefix,
+        default=[],
+    )
+    if not ok_vt:
+        return []
+    root_res = repo_root.resolve()
+    norm_tests: List[str] = []
+    for t_ref in raw_tests:
+        try:
+            resolved_t = resolve_inside_root(t_ref, repo_root, field="verification_tests", source=rel)
+        except SpecGuardError as exc:
+            errors.append(f"{prefix} {exc}")
+            continue
+        t_rel = resolved_t.relative_to(root_res).as_posix()
+        if not resolved_t.is_file():
+            errors.append(f"{prefix} {rel}: verification_test does not exist: {t_ref!r}")
+        norm_tests.append(t_rel)
+    return sorted(set(norm_tests))
+
+
 def _validate_capabilities(
     spec_path: Path,
     repo_root: Path,
@@ -465,7 +503,11 @@ def _validate_capabilities(
             if req_h not in parsed.headings:
                 errors.append(f"[Capabilities] {rel}: missing required body heading {req_h!r}")
 
-        caps[cid] = {
+        vtests = _validate_optional_verification_tests(
+            fm, repo_root=repo_root, rel=rel, prefix="[Capabilities]", errors=errors
+        )
+
+        cap_entry: Dict[str, Any] = {
             "id": cid,
             "path": rel,
             "title": title,
@@ -478,6 +520,9 @@ def _validate_capabilities(
             "source_issues": sorted(set(source_issues)),
             "source_prs": sorted(set(source_prs)),
         }
+        if vtests is not None:
+            cap_entry["verification_tests"] = vtests
+        caps[cid] = cap_entry
 
     return caps, contracts
 
@@ -794,6 +839,10 @@ def _validate_decisions(
             if req_h not in parsed.headings:
                 errors.append(f"[Decisions] {rel}: missing required body heading {req_h!r}")
 
+        vtests = _validate_optional_verification_tests(
+            fm, repo_root=repo_root, rel=rel, prefix="[Decisions]", errors=errors
+        )
+
         dec_entry: Dict[str, Any] = {
             "id": did,
             "path": rel,
@@ -806,6 +855,8 @@ def _validate_decisions(
             "source_issues": sorted(set(source_issues)),
             "source_prs": sorted(set(source_prs)),
         }
+        if vtests is not None:
+            dec_entry["verification_tests"] = vtests
         dec_entry.update(extra_fields)
         if open_questions:
             dec_entry["open_questions"] = open_questions
@@ -1500,9 +1551,27 @@ def elicit_decision(
 def audit_spec_api_drift(
     repo_root: Path, *, base_ref: str, spec_dir: Optional[str] = None, no_spec_change_manifest: Optional[Path | str] = None, config: Optional[ProjectConfig] = None,
 ) -> List[str]:
-    """Fail closed when `<merge-base>..HEAD` adds public API symbols or modifies `UPPER_SNAKE_CASE` constants without spec sync."""
+    """Fail closed when `<merge-base>..HEAD` adds public API symbols, mutates defaults/enums, or modifies constants without spec sync."""
     return audit_spec_api_drift_impl(
         repo_root, base_ref=base_ref, validate_spec_fn=validate_spec, spec_dir=spec_dir, no_spec_change_manifest=no_spec_change_manifest, config=config,
+    )
+
+
+def audit_spec_first_diff(
+    repo_root: Path, *, base_ref: Optional[str] = None, spec_dir: Optional[str] = None, config: Optional[ProjectConfig] = None, force: bool = False,
+) -> List[str]:
+    """Fail closed with `[SpecFirstMissingSpec]` when `spec_first` mode adds unspec'd modules or public symbols."""
+    return audit_spec_first_diff_impl(
+        repo_root, validate_spec_fn=validate_spec, base_ref=base_ref, spec_dir=spec_dir, config=config, force=force,
+    )
+
+
+def audit_accepted_spec_amendments(
+    repo_root: Path, *, base_ref: str, spec_dir: Optional[str] = None, hazards_dir: Optional[str] = None, config: Optional[ProjectConfig] = None, fail_on_unacked: bool = False,
+) -> Dict[str, Any]:
+    """Audit `provisional -> accepted` / `open -> mitigated` promotions and already-`accepted` spec amendments."""
+    return audit_accepted_spec_amendments_impl(
+        repo_root, base_ref=base_ref, validate_spec_fn=validate_spec, spec_dir=spec_dir, hazards_dir=hazards_dir, config=config, fail_on_unacked=fail_on_unacked,
     )
 
 
@@ -1611,8 +1680,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--check-graph-imports", action="store_true", help="Enforce system_graph.json forbidden_deps against Python AST imports using node module_globs")
     parser.add_argument("--strict-undeclared-deps", action="store_true", help="With --check-graph-imports, also fail closed on cross-node imports not declared in depends_on")
-    parser.add_argument("--check-api-drift", action="store_true", help="Fail closed when owned modules add public functions/classes or change UPPER_SNAKE_CASE constants without spec sync")
-    parser.add_argument("--base-ref", type=str, default=None, help="Base git ref for --check-api-drift, --check-pending-fragments, or --defrag (resolved via git merge-base <ref> HEAD)")
+    parser.add_argument("--check-api-drift", action="store_true", help="Fail closed when owned modules add public functions/classes, mutate defaults/enums, or change UPPER_SNAKE_CASE constants without spec sync")
+    parser.add_argument("--check-spec-first", action="store_true", help="In spec.workflow_mode='spec_first', fail closed if new strict_src_dirs modules or public symbols lack a pre-existing spec at --base-ref")
+    parser.add_argument("--check-accepted-amendments", action="store_true", help="Audit provisional->accepted/open->mitigated verification_tests promotions and surface amended already-accepted specs against --base-ref")
+    parser.add_argument("--fail-on-unacked-accepted-amendment", action="store_true", help="With --check-accepted-amendments, fail closed if an already-accepted spec changed without evidence-backed rationale")
+    parser.add_argument("--base-ref", type=str, default=None, help="Base git ref for --check (transition gate), --check-api-drift, --check-spec-first, --check-accepted-amendments, --check-pending-fragments, or --defrag (resolved via git merge-base <ref> HEAD)")
     parser.add_argument("--no-spec-change-manifest", type=str, default=None, help="Optional diff-SHA-256-bound JSON manifest acknowledging no_spec_change (default: <spec_dir>/.sdid_ack.json)")
     parser.add_argument("--check-polyglot-roots", action="store_true", help="Fail closed when top-level polyglot source roots contain unmapped non-Python source files")
     parser.add_argument("--pending-dir", type=str, default=None, help="Pending fragments directory relative to --repo-root (default: spec.pending_dir or <spec_dir>/pending)")
@@ -1675,8 +1747,24 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         parser.error("--strict-undeclared-deps requires --check-graph-imports")
     if args.check_api_drift and not args.base_ref:
         parser.error("--check-api-drift requires --base-ref")
-    if args.base_ref and not (args.check_api_drift or args.check_pending_fragments or args.defrag):
-        parser.error("--base-ref requires --check-api-drift, --check-pending-fragments, or --defrag")
+    if args.check_spec_first and not args.base_ref:
+        parser.error("--check-spec-first requires --base-ref")
+    if args.check_accepted_amendments and not args.base_ref:
+        parser.error("--check-accepted-amendments requires --base-ref")
+    if args.fail_on_unacked_accepted_amendment and not args.check_accepted_amendments:
+        parser.error("--fail-on-unacked-accepted-amendment requires --check-accepted-amendments")
+    if args.base_ref and not (
+        args.check
+        or args.check_api_drift
+        or args.check_spec_first
+        or args.check_accepted_amendments
+        or args.check_pending_fragments
+        or args.defrag
+    ):
+        parser.error(
+            "--base-ref requires --check, --check-api-drift, --check-spec-first, "
+            "--check-accepted-amendments, --check-pending-fragments, or --defrag"
+        )
     if args.no_spec_change_manifest and not args.check_api_drift:
         parser.error("--no-spec-change-manifest requires --check-api-drift")
     if args.dry_run and not args.defrag:
@@ -1694,6 +1782,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             args.check_graph_imports,
             args.check_module_coverage,
             args.check_api_drift,
+            args.check_spec_first,
+            args.check_accepted_amendments,
             args.check_polyglot_roots,
             args.check_pending_fragments,
             args.fail_on_pending_fragments,
@@ -1707,7 +1797,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         parser.error(
             "Specify at least one action: --check, --hazards, --compile-index, --check-index-fresh, "
             "--coverage-report, --check-graph-imports, --check-module-coverage, --check-api-drift, "
-            "--check-polyglot-roots, --check-pending-fragments, --fail-on-pending-fragments, --defrag, "
+            "--check-spec-first, --check-accepted-amendments, --check-polyglot-roots, "
+            "--check-pending-fragments, --fail-on-pending-fragments, --defrag, "
             "--pending-decisions, --fail-on-blocking-decisions, --elicit-decision, or --context-for"
         )
 
@@ -1726,6 +1817,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             verify_ledger=args.verify_ledger,
             config=cfg,
         )
+        if args.check and args.base_ref and res["ok"]:
+            trans = audit_accepted_spec_amendments(
+                root,
+                base_ref=args.base_ref,
+                spec_dir=eff_spec_dir,
+                hazards_dir=args.hazards_dir,
+                config=cfg,
+                fail_on_unacked=False,
+            )
+            if not trans["ok"]:
+                res = dict(res, ok=False, errors=[*res["errors"], *trans["errors"]])
         if not res["ok"]:
             exit_code = 1
         if args.check:
@@ -1908,6 +2010,36 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             audit_spec_api_drift(root, base_ref=args.base_ref, spec_dir=eff_spec_dir, no_spec_change_manifest=args.no_spec_change_manifest, config=cfg),
             f"OK: 0 spec API/constant drift violations against {args.base_ref}",
         )
+    if args.check_spec_first:
+        _record_audit(
+            "check_spec_first",
+            audit_spec_first_diff(root, base_ref=args.base_ref, spec_dir=eff_spec_dir, config=cfg),
+            f"OK: 0 spec_first violations against {args.base_ref}",
+        )
+    if args.check_accepted_amendments:
+        am_res = audit_accepted_spec_amendments(
+            root,
+            base_ref=args.base_ref,
+            spec_dir=eff_spec_dir,
+            hazards_dir=args.hazards_dir,
+            config=cfg,
+            fail_on_unacked=args.fail_on_unacked_accepted_amendment,
+        )
+        if not am_res["ok"]:
+            exit_code = 1
+        if args.json:
+            json_payload["check_accepted_amendments"] = am_res
+        else:
+            for err in am_res["errors"]:
+                print(f"SPEC VIOLATION: {err}")
+            for item in am_res["amended_accepted_specs"]:
+                rat_state = "evidenced" if item["has_evidence_rationale"] else "unacked"
+                print(f"AMENDED ACCEPTED SPEC ({rat_state}): {item['id']} ({item['path']})")
+            if am_res["ok"]:
+                print(
+                    f"OK: {len(am_res['conformance_promotions'])} conformance promotion(s), "
+                    f"{len(am_res['amended_accepted_specs'])} amended accepted spec(s) against {args.base_ref}"
+                )
     if args.check_polyglot_roots or (cfg.spec.enforce_polyglot_roots and (args.check or args.check_module_coverage)):
         _record_audit(
             "check_polyglot_roots",

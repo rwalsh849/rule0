@@ -157,7 +157,9 @@
         "enforce_promotion_sdid_gate": { "type": "boolean", "default": false },
         "module_coverage_ignore_globs": { "type": "array", "items": { "type": "string" }, "default": ["**/__init__.py"] },
         "require_spec_touch_on_new_module": { "type": "boolean", "default": false },
-        "hazards_dir": { "type": ["string", "null"], "default": null }
+        "hazards_dir": { "type": ["string", "null"], "default": null },
+        "workflow_mode": { "type": "string", "enum": ["iterative", "spec_first"], "default": "iterative" },
+        "spec_first_tiers": { "type": "array", "items": { "type": "string" }, "default": [] }
       }
     },
     "test_audit": {

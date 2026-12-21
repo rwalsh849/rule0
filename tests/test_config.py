@@ -658,6 +658,63 @@ class TestConfig(unittest.TestCase):
                 with self.assertRaises(ConfigError, msg=f"Expected ConfigError for {bad_spec!r}"):
                     load_config(root, require_config=True)
 
+    def test_spec_workflow_mode_and_spec_first_tiers_validation(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cfg_path = root / ".agents" / "rule0.json"
+            cfg_path.parent.mkdir(parents=True)
+
+            # Backwards-compatible defaults when omitted
+            cfg_path.write_text(json.dumps({"schema_version": "1.0", "spec": {}}), encoding="utf-8")
+            default_spec = load_config(root, require_config=True).spec
+            self.assertEqual(default_spec.workflow_mode, "iterative")
+            self.assertEqual(default_spec.spec_first_tiers, ())
+
+            # Explicit valid spec_first with tiers and whitespace trimming
+            cfg_path.write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "spec": {
+                            "workflow_mode": "spec_first",
+                            "spec_first_tiers": [" core ", "runtime"],
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            sf_spec = load_config(root, require_config=True).spec
+            self.assertEqual(sf_spec.workflow_mode, "spec_first")
+            self.assertEqual(sf_spec.spec_first_tiers, ("core", "runtime"))
+
+            # Explicit empty spec_first_tiers is valid (means all tiers)
+            cfg_path.write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "spec": {"workflow_mode": "spec_first", "spec_first_tiers": []},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            self.assertEqual(load_config(root, require_config=True).spec.spec_first_tiers, ())
+
+            # Fail-closed on invalid workflow_mode or spec_first_tiers
+            for bad_spec in (
+                {"workflow_mode": "strict"},
+                {"workflow_mode": ""},
+                {"workflow_mode": 123},
+                {"workflow_mode": True},
+                {"workflow_mode": None},
+                {"spec_first_tiers": "core"},
+                {"spec_first_tiers": [""]},
+                {"spec_first_tiers": ["   "]},
+                {"spec_first_tiers": [123]},
+            ):
+                cfg_path.write_text(json.dumps({"schema_version": "1.0", "spec": bad_spec}), encoding="utf-8")
+                with self.assertRaises(ConfigError, msg=f"Expected ConfigError for {bad_spec!r}"):
+                    load_config(root, require_config=True)
+
 
 if __name__ == "__main__":
     unittest.main()

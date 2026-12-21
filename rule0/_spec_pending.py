@@ -1002,6 +1002,7 @@ def defrag_pending_fragments_impl(
     manual_review_required: List[Dict[str, Any]] = []
     removable_paths: List[Path] = []
 
+    auto_foldable: List[Dict[str, Any]] = []
     for frag in ordered:
         rel = frag["path"]
         if frag["kind"] == "no_spec_change":
@@ -1028,12 +1029,13 @@ def defrag_pending_fragments_impl(
                 }
             )
         else:
+            auto_foldable.append(frag)
             folded_fragments.append(rel)
             removable_paths.append(Path(frag["abs_path"]))
 
     target_states, sim_errors = _simulate_merge_order_target_mutations(
         root,
-        ordered,
+        auto_foldable,
         registry,
         error_prefix="[SpecDefrag]",
     )
