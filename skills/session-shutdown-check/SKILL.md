@@ -1,6 +1,6 @@
 ---
 name: session-shutdown-check
-description: Read-only-first, fail-closed pre-close audit (`ssc` / Session Shutdown Check) to catch unlogged ideas/issues, unconfirmed next steps, unresolved decisions, unlogged experiment runs, dirty/unpushed git state, open queue locks, stale checks, and lingering background processes.
+description: Read-only-first, fail-closed pre-close audit (`ssc` / Session Shutdown Check) to catch unlogged ideas/issues, unconfirmed next steps, unresolved decisions, unlogged experiment runs, dirty/unpushed git state, open queue locks, stale checks, Antigravity quota/cache advisories, lingering background processes, and next-session handoff prompts.
 ---
 
 # Session Shutdown Check (`ssc`)
@@ -43,13 +43,18 @@ git log --oneline origin/main..HEAD
   python3 <rule0>/rule0/spec.py --repo-root . --check --check-index-fresh --check-graph-imports --check-module-coverage --pending-decisions
   ```
   Surface any unresolved `pending_decision` ADRs or `open_questions` (active `default_in_code`, `blocking_for`, `options`, and `tracking_issue`) under `Unresolved decisions / pending approvals`, and flag any `strict_src_dirs` modules added since the last `spec/` commit (read-only: `git log -n 1 --format=%H -- <spec_dir>` followed by `git diff --name-only --diff-filter=A <last_spec_commit>..HEAD -- <strict_src_dirs>` plus untracked files).
+- **Antigravity quota & cache efficiency (optional, Antigravity only):** Run:
+  ```bash
+  python3 <rule0>/adapters/antigravity/quota_audit.py --hours 5
+  ```
+  (and optionally `python3 <rule0>/adapters/antigravity/quota_audit.py --include-children` after `/swarm` or subagent waves). Skips cleanly (`exit 0`, `skipped`) on non-Antigravity harnesses. Surface any current context rollover advisory (`>200k` tokens) or high `cache=0` cold-reload share (`>40%` of uncached input, flagging likely two-model Plan–Execute Orchestrator handoffs or short-TTL cache evictions), recommending a fresh-tab rollover with the `Next-Session Handoff Prompt` by default instead of `/compact` (reserve `/compact` strictly for an active mid-wave `/swarm`).
 - Check lingering background tasks, dev servers, simulators, or temporary indices started during the session.
 
 ---
 
 ## Scannable Output Format
 
-```markdown
+````markdown
 ## Session Shutdown Check (`ssc`)
 
 **Verdict:** `Safe to close` | `Action needed before closing`
@@ -70,10 +75,31 @@ git log --oneline origin/main..HEAD
 ### 3. Verification & Runtime
 - [ ] / [x] Rule 0, tests & CI on latest HEAD: <summary + CI report URL if run>
 - [ ] / [x] SDID spec, pending decisions & module coverage (if configured): <clean | pending_decisions/blocking_for/unmapped modules | N/A | UNVERIFIED / AT RISK: error>
+- [ ] / [x] Antigravity quota & cache audit (if Antigravity): <context/cache summary + advisories | N/A (non-Antigravity)>
 - [ ] / [x] Background tasks, servers & temp resources: <summary or "None">
+
+### Next-Session Handoff Prompt (Include Whenever Work Continues Across Sessions)
+```text
+Continue work on <concise active goal>.
+
+Repo & State:
+- Repo / Working dir: <repo-name> (<branch> @ HEAD <short-sha>, working tree <clean | note>)
+- Open PR(s): <PR #N — title (https://github.com/<org>/<repo>/pull/N) | None>
+- Active / Queued Issue(s): <Issue #M — title (https://github.com/<org>/<repo>/issues/M)>
+
+Settled Decisions & Verified Context:
+- <Decision / invariant 1 already verified so the new session skips redundant discovery>
+- <Decision / invariant 2 + latest verification/CI status on HEAD>
+
+Exact Next Step:
+1. <First concrete command or edit to execute immediately>
+2. <Verification gate to run before opening/updating PR>
+
+Recommended Model Mode: <Standalone single model (default for focused implementation/debugging to preserve prompt cache) | Orchestrator or /swarm (only when multi-worker parallel waves are required; avoid two-model Plan-Execute ping-pong)>
+```
 
 ### Proposed Actions (Reply to Authorize)
 1. <Concrete numbered action>
-```
+````
 
-Format all GitHub references with topic context and clickable URLs, and end with `### ✅ Warnings & Audit Summary` or `### ⚠️ Warnings & Audit Summary`.
+Keep the `### Next-Session Handoff Prompt` fenced block crisp (`15–25` lines, omit only when all work is merged/closed with zero continuation) so rolling over to a fresh tab at `~20k–30k` cold start stays cheaper and cleaner than a heavy `/compact` summarization pass. Format all GitHub references with topic context and clickable URLs, and end with `### ✅ Warnings & Audit Summary` or `### ⚠️ Warnings & Audit Summary`.
