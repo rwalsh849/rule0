@@ -39,7 +39,7 @@
       "id": "spec_engine",
       "name": "SDID Clean-Room Spec Engine",
       "tier": "domain",
-      "purpose": "Validate 5-layer clean-room `spec/` repositories plus optional Layer 6 Hazard / FMEA registries (`spec/hazards/HAZ-*.md`), compile deterministic indexes, enforce architectural import boundaries and module coverage, and retrieve minimal `--context-for` subgraphs.",
+      "purpose": "Validate 5-layer clean-room `spec/` repositories plus optional Layer 6 Hazard / FMEA registries (`spec/hazards/HAZ-*.md`), compile deterministic indexes, fold and prune `spec/pending/` delta fragments in Git merge order, elicit pending ADR decisions (`--elicit-decision`), enforce architectural import boundaries and module coverage, and retrieve minimal `--context-for` subgraphs.",
       "depends_on": ["config_core", "ledger_engine"],
       "forbidden_deps": [
         "guard_engine",

@@ -1,39 +1,37 @@
-"""Glob matching, AST import/coverage audits, hazard readouts, and context slicing for `rule0.spec`.
+"""Glob matching, AST import/coverage audits, index rendering, hazard readouts, and context slicing for `rule0.spec`.
 
-Pure Python standard library; depends only on `rule0.config` and `rule0._spec_yaml`.
+Pure Python standard library; depends only on `rule0.config`, `rule0._spec_yaml`, and `rule0._spec_pending`.
 """
 
 from __future__ import annotations
 
 import ast
 import fnmatch
-import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
-import tempfile
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
+from rule0._spec_pending import (
+    SDID_ACK_FILENAME,
+    SHA256_HEX_RE,
+    compute_merge_base_diff_sha256,
+    resolve_merge_base,
+    resolve_pending_dir,
+)
 from rule0._spec_yaml import (
     SpecGuardError,
     ensure_path_inside_root,
-    normalize_ref_list,
     parse_yaml_subset_frontmatter,
-    require_nonempty_str,
-    require_str_list,
     resolve_inside_root,
-    validate_tracking_issue,
 )
-from rule0.config import ProjectConfig, SpecConfig, load_config
+from rule0.config import ProjectConfig, load_config
 
 _RULE0_OK_RE = re.compile(r"#\s*rule0-ok\s*:\s*\S+", re.IGNORECASE)
 _UPPER_SNAKE_RE = re.compile(r"^[A-Z][A-Z0-9_]+$")
-_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
-
-SDID_ACK_FILENAME = ".sdid_ack.json"
 
 POLYGLOT_PROJECT_MANIFESTS: Tuple[str, ...] = (
     "Cargo.toml", "go.mod", "package.json", "pom.xml",
@@ -856,92 +854,6 @@ def _reject_non_finite_json(const_str: str) -> Any:
     raise ValueError(f"Non-finite JSON constant forbidden: {const_str!r}")
 
 
-def _resolve_merge_base(root: Path, base_ref: str) -> Tuple[Optional[str], Optional[str]]:
-    clean_ref = str(base_ref or "").strip()
-    if not clean_ref or clean_ref.startswith("-"):
-        return None, f"Invalid --base-ref value: {base_ref!r}"
-    try:
-        verify_proc = subprocess.run(
-            ["git", "-C", str(root), "rev-parse", "--verify", f"{clean_ref}^{{commit}}"],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=10.0,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        return None, f"Failed running git rev-parse for {clean_ref!r}: {exc}"
-    if verify_proc.returncode != 0:
-        detail = verify_proc.stderr.strip() or verify_proc.stdout.strip() or "unknown ref"
-        return None, f"Cannot resolve --base-ref {clean_ref!r}: {detail}"
-
-    try:
-        mb_proc = subprocess.run(
-            ["git", "-C", str(root), "merge-base", clean_ref, "HEAD"],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=10.0,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        return None, f"Failed running git merge-base for {clean_ref!r}: {exc}"
-    if mb_proc.returncode != 0 or not mb_proc.stdout.strip():
-        detail = mb_proc.stderr.strip() or mb_proc.stdout.strip() or "no common ancestor"
-        return None, f"Cannot compute git merge-base between {clean_ref!r} and HEAD: {detail}"
-    return mb_proc.stdout.strip(), None
-
-
-def _compute_merge_base_diff_sha256(
-    root: Path,
-    merge_base: str,
-    *,
-    exclude_relpaths: Sequence[str] = (),
-) -> Tuple[Optional[str], Optional[str]]:
-    cmd = ["git", "-C", str(root), "-c", "core.quotepath=false", "diff", "--no-ext-diff", "--binary", merge_base, "HEAD", "--", "."]
-    for rel in sorted({r.replace("\\", "/").lstrip("./") for r in exclude_relpaths if r}):
-        cmd.append(f":(exclude){rel}")
-    try:
-        proc = subprocess.run(cmd, capture_output=True, check=False, timeout=30.0)
-    except (OSError, subprocess.SubprocessError) as exc:
-        return None, f"Failed computing git diff SHA-256 against {merge_base[:12]}: {exc}"
-    if proc.returncode != 0:
-        detail = proc.stderr.decode("utf-8", errors="replace").strip()
-        return None, f"git diff failed computing SHA-256 against {merge_base[:12]}: {detail}"
-    return hashlib.sha256(proc.stdout).hexdigest(), None
-
-
-def compute_spec_diff_sha256(
-    repo_root: Path,
-    base_ref: str,
-    *,
-    spec_dir: Optional[str] = None,
-    pending_dir: Optional[str] = None,
-    no_spec_change_manifest: Optional[Path | str] = None,
-    config: Optional[ProjectConfig] = None,
-) -> str:
-    """Compute canonical SHA-256 of non-spec `<merge-base>..HEAD` changes excluding spec/pending/ack files."""
-    root = Path(repo_root).resolve()
-    cfg = config if config is not None else load_config(root)
-    _pending_path, pending_rel, _spec_path, spec_rel = _resolve_pending_dir(root, cfg, spec_dir, pending_dir)
-
-    merge_base, err = _resolve_merge_base(root, base_ref)
-    if err is not None or merge_base is None:
-        raise SpecGuardError(err or f"Unable to resolve merge-base for {base_ref!r}")
-
-    excludes = [spec_rel, pending_rel, f"{spec_rel}/{SDID_ACK_FILENAME}"]
-    if no_spec_change_manifest is not None:
-        mp = Path(no_spec_change_manifest)
-        resolved_mp = mp.resolve() if mp.is_absolute() else (root / mp).resolve()
-        try:
-            excludes.append(resolved_mp.relative_to(root).as_posix())
-        except ValueError:
-            pass
-
-    digest, diff_err = _compute_merge_base_diff_sha256(root, merge_base, exclude_relpaths=excludes)
-    if diff_err is not None or digest is None:
-        raise SpecGuardError(diff_err or "Failed computing diff SHA-256")
-    return digest
-
-
 def _collect_merge_base_name_status(
     root: Path,
     merge_base: str,
@@ -1066,7 +978,7 @@ def _load_sdid_ack_manifest(
         raise SpecGuardError(f"[SpecApiDrift] no_spec_change manifest {label} must contain a JSON object")
 
     raw_sha = data.get("diff_sha256")
-    if not isinstance(raw_sha, str) or not _SHA256_HEX_RE.match(raw_sha.strip()):
+    if not isinstance(raw_sha, str) or not SHA256_HEX_RE.match(raw_sha.strip()):
         raise SpecGuardError(
             f"[SpecApiDrift] no_spec_change manifest {label} is missing valid 64-char hex 'diff_sha256' "
             f"(expected {expected_diff_sha})"
@@ -1169,13 +1081,13 @@ def audit_spec_api_drift_impl(
     if not validated["ok"]:
         return list(validated["errors"])
 
-    merge_base, mb_err = _resolve_merge_base(root, base_ref)
+    merge_base, mb_err = resolve_merge_base(root, base_ref)
     if mb_err is not None or merge_base is None:
         return [f"[SpecApiDrift] {mb_err}"]
 
     excludes = [spec_rel, f"{spec_rel}/{SDID_ACK_FILENAME}"]
     try:
-        _pp, pending_rel_drift, _sp, _sr = _resolve_pending_dir(root, cfg, eff_spec_dir, None)
+        _pp, pending_rel_drift, _sp, _sr = resolve_pending_dir(root, cfg, eff_spec_dir, None)
         excludes.append(pending_rel_drift)
     except SpecGuardError as exc:
         return [f"[SpecApiDrift] {exc}"]
@@ -1187,7 +1099,7 @@ def audit_spec_api_drift_impl(
         except ValueError:
             pass
 
-    expected_diff_sha, sha_err = _compute_merge_base_diff_sha256(root, merge_base, exclude_relpaths=excludes)
+    expected_diff_sha, sha_err = compute_merge_base_diff_sha256(root, merge_base, exclude_relpaths=excludes)
     if sha_err is not None or expected_diff_sha is None:
         return [f"[SpecApiDrift] {sha_err}"]
 
@@ -1507,679 +1419,196 @@ def audit_unmapped_source_roots_impl(
     return violations
 
 
-PENDING_FRAGMENT_KINDS: frozenset[str] = frozenset({"delta", "no_spec_change"})
-PENDING_STRUCTURED_APPEND_FIELDS: Tuple[str, ...] = (
-    "evidence_refs", "anti_specs", "reopen_triggers", "source_issues", "source_prs",
-)
-PENDING_FRAGMENT_ALLOWED_KEYS: frozenset[str] = frozenset(
-    {"kind", "targets", "source_pr", "diff_sha256", "rationale", *PENDING_STRUCTURED_APPEND_FIELDS}
-)
-_TARGET_KIND_SUPPORTED_FIELDS: Dict[str, frozenset[str]] = {
-    "decision": frozenset(PENDING_STRUCTURED_APPEND_FIELDS),
-    "capability": frozenset({"source_issues", "source_prs"}),
-    "hazard": frozenset({"reopen_triggers"}),
-    "contract": frozenset(),
-    "node": frozenset(),
-}
-_YAML_PLAIN_TOKEN_RE = re.compile(r"^[A-Za-z0-9_./:+@#=-]+$")
-_YAML_RESERVED_WORDS = frozenset({"true", "false", "null", "~", "nan", ".nan", "inf", "+inf", "-inf", ".inf", "+.inf", "-.inf"})
-_PENDING_TYPED_EVIDENCE_PREFIXES: Tuple[str, ...] = ("run:", "pr:", "issue:", "commit:", "doc:", "test:", "audit:")
-_PENDING_ISSUE_OR_PR_RE = re.compile(r"^(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#?([1-9][0-9]*)$")
-_PENDING_TICKET_KEY_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*-[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*$")
-_PENDING_COMMIT_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
+def render_compiled_index(validated: Mapping[str, Any]) -> Tuple[str, str]:
+    """Deterministically render `(spec_graph.json, SPEC_INDEX.md)` strings from validated spec state."""
+    if not validated.get("ok"):
+        raise SpecGuardError("Cannot compile index from invalid spec state")
 
-
-def _validate_pending_evidence_refs(refs: Sequence[str], *, root: Path, source: str) -> List[str]:
-    errs: List[str] = []
-    for ref in refs:
-        if not ref.startswith(_PENDING_TYPED_EVIDENCE_PREFIXES):
-            errs.append(
-                f"[SpecPendingFragment] {source}: evidence_ref {ref!r} must start with one of {_PENDING_TYPED_EVIDENCE_PREFIXES}"
-            )
-            continue
-        if ref.startswith("run:"):
-            if not ref[4:].strip():
-                errs.append(f"[SpecPendingFragment] {source}: empty run_id in evidence_ref {ref!r}")
-        elif ref.startswith("pr:"):
-            if not _PENDING_ISSUE_OR_PR_RE.match(ref[3:].strip()):
-                errs.append(f"[SpecPendingFragment] {source}: invalid pr evidence_ref {ref!r} (expected positive integer or owner/repo#N)")
-        elif ref.startswith("issue:"):
-            val = ref[6:].strip()
-            if not (_PENDING_ISSUE_OR_PR_RE.match(val) or _PENDING_TICKET_KEY_RE.match(val)):
-                errs.append(
-                    f"[SpecPendingFragment] {source}: invalid issue evidence_ref {ref!r} "
-                    "(expected positive integer, owner/repo#N, or ticket key)"
-                )
-        elif ref.startswith("commit:"):
-            if not _PENDING_COMMIT_SHA_RE.match(ref[7:].strip()):
-                errs.append(f"[SpecPendingFragment] {source}: invalid commit evidence_ref {ref!r} (expected 7-40 hex chars)")
-        else:
-            prefix, rel_target = ref.split(":", 1)
-            rel_target = rel_target.strip()
-            if not rel_target:
-                errs.append(f"[SpecPendingFragment] {source}: empty path in {prefix} evidence_ref {ref!r}")
-                continue
-            try:
-                resolved = resolve_inside_root(rel_target, root, field=f"evidence_refs[{prefix}]", source=source)
-            except SpecGuardError as exc:
-                errs.append(f"[SpecPendingFragment] {exc}")
-                continue
-            if not resolved.is_file():
-                errs.append(f"[SpecPendingFragment] {source}: {prefix} evidence_ref {ref!r} does not exist on disk")
-    return errs
-
-
-def _resolve_pending_dir(
-    root: Path, cfg: ProjectConfig, spec_dir: Optional[str], pending_dir: Optional[str],
-) -> Tuple[Path, str, Path, str]:
-    default_spec = SpecConfig()
-    eff_spec_dir = spec_dir if spec_dir is not None else cfg.spec.spec_dir
-    spec_path = resolve_inside_root(eff_spec_dir, root, field="spec_dir", source="pending_fragments")
-    spec_rel = spec_path.relative_to(root).as_posix()
-    if pending_dir is not None:
-        eff_pending = pending_dir
-    elif cfg.spec.pending_dir != default_spec.pending_dir:
-        eff_pending = cfg.spec.pending_dir
-    elif spec_rel != default_spec.spec_dir:
-        eff_pending = f"{spec_rel}/pending"
-    else:
-        eff_pending = cfg.spec.pending_dir
-    pending_path = resolve_inside_root(eff_pending, root, field="pending_dir", source="pending_fragments")
-    return pending_path, pending_path.relative_to(root).as_posix(), spec_path, spec_rel
-
-
-def compute_pending_diff_sha256(
-    repo_root: Path,
-    base_ref: str,
-    *,
-    spec_dir: Optional[str] = None,
-    pending_dir: Optional[str] = None,
-    config: Optional[ProjectConfig] = None,
-) -> str:
-    """Compute canonical SHA-256 of `<merge-base>..HEAD` excluding `<spec_dir>`, `<pending_dir>`, and `.sdid_ack.json`."""
-    return compute_spec_diff_sha256(
-        repo_root, base_ref, spec_dir=spec_dir, pending_dir=pending_dir, config=config,
+    nodes = [validated["nodes"][k] for k in sorted(validated["nodes"])]
+    schemas = [validated["schemas"][k] for k in sorted(validated["schemas"])]
+    capabilities = [validated["capabilities"][k] for k in sorted(validated["capabilities"])]
+    decisions = [validated["decisions"][k] for k in sorted(validated["decisions"])]
+    contracts = list(validated["contracts"])
+    coverage = validated["coverage"]
+    pending_decisions = list(validated.get("pending_decisions") or ())
+    hazards_map = validated.get("hazards") or {}
+    hazards_list = sorted(
+        hazards_map.values(),
+        key=lambda h: (HAZARD_SEVERITY_ORDER.get(h["severity"], 99), h["id"]),
     )
 
+    anti_specs: List[Dict[str, str]] = []
+    for dec in decisions:
+        for anti in dec["anti_specs"]:
+            anti_specs.append({"decision_id": dec["id"], "status": dec["status"], "anti_spec": anti})
+    anti_specs.sort(key=lambda item: (item["decision_id"], item["anti_spec"]))
 
-def _scan_pending_dir_entries(root: Path, pending_path: Path, pending_rel: str) -> Tuple[List[Tuple[Path, str]], List[str]]:
-    if not pending_path.exists():
-        return [], []
-    if not pending_path.is_dir():
-        return [], [f"[SpecPendingFragment] Pending fragments path is not a directory: {pending_rel}"]
-    entries: List[Tuple[Path, str]] = []
-    errors: List[str] = []
-    for child in sorted(pending_path.iterdir(), key=lambda p: p.name):
-        if child.name == ".gitkeep":
-            continue
-        try:
-            resolved, rel = ensure_path_inside_root(child, root, source=f"{pending_rel}/{child.name}")
-        except SpecGuardError as exc:
-            errors.append(f"[SpecPendingFragment] {exc}")
-            continue
-        if resolved.is_dir():
-            errors.append(f"[SpecPendingFragment] Nested directory is forbidden inside {pending_rel}: {rel}")
-        elif resolved.suffix.lower() != ".md":
-            errors.append(f"[SpecPendingFragment] Non-Markdown file is forbidden inside {pending_rel}: {rel}")
-        else:
-            entries.append((resolved, rel))
-    return entries, errors
-
-
-def _build_spec_target_registry(validated: Mapping[str, Any]) -> Dict[str, Tuple[str, Optional[str]]]:
-    registry: Dict[str, Tuple[str, Optional[str]]] = {nid: ("node", None) for nid in (validated.get("nodes") or {})}
-    for cid, cap in (validated.get("capabilities") or {}).items():
-        registry[cid] = ("capability", cap["path"])
-    for did, dec in (validated.get("decisions") or {}).items():
-        registry[did] = ("decision", dec["path"])
-    for hid, haz in (validated.get("hazards") or {}).items():
-        registry[hid] = ("hazard", haz["path"])
-    for cpath in validated.get("contracts") or ():
-        registry[cpath] = ("contract", cpath)
-        registry[Path(cpath).stem] = ("contract", cpath)
-    return registry
-
-
-def validate_pending_fragments_impl(
-    repo_root: Path,
-    *,
-    validate_spec_fn: Callable[..., Dict[str, Any]],
-    spec_dir: Optional[str] = None,
-    pending_dir: Optional[str] = None,
-    base_ref: Optional[str] = None,
-    config: Optional[ProjectConfig] = None,
-) -> Dict[str, Any]:
-    """Validate all per-PR fragments under `<pending_dir>` fail-closed."""
-    root = Path(repo_root).resolve()
-    cfg = config if config is not None else load_config(root)
-    try:
-        pending_path, pending_rel, _spec_path, spec_rel = _resolve_pending_dir(root, cfg, spec_dir, pending_dir)
-    except SpecGuardError as exc:
-        return {"ok": False, "errors": [f"[SpecPendingFragment] {exc}"], "pending_dir": pending_dir or cfg.spec.pending_dir, "fragments": []}
-
-    validated = validate_spec_fn(root, spec_dir=spec_rel, config=cfg)
-    if not validated["ok"]:
-        return {"ok": False, "errors": list(validated["errors"]), "pending_dir": pending_rel, "fragments": []}
-
-    entries, errors = _scan_pending_dir_entries(root, pending_path, pending_rel)
-    if not entries and not errors:
-        return {"ok": True, "errors": [], "pending_dir": pending_rel, "fragments": []}
-
-    expected_diff_sha: Optional[str] = None
-    if base_ref is not None:
-        try:
-            expected_diff_sha = compute_pending_diff_sha256(root, base_ref, spec_dir=spec_rel, pending_dir=pending_rel, config=cfg)
-        except SpecGuardError as exc:
-            errors.append(f"[SpecPendingFragment] {exc}")
-
-    registry = _build_spec_target_registry(validated)
-    fragments: List[Dict[str, Any]] = []
-    for fpath, rel in entries:
-        try:
-            parsed = parse_yaml_subset_frontmatter(fpath.read_text(encoding="utf-8"), source=rel)
-        except (OSError, UnicodeDecodeError, SpecGuardError) as exc:
-            errors.append(f"[SpecPendingFragment] {exc}")
-            continue
-        fm = parsed.frontmatter
-        unknown_keys = sorted(set(fm.keys()) - PENDING_FRAGMENT_ALLOWED_KEYS)
-        if unknown_keys:
-            errors.append(f"[SpecPendingFragment] {rel}: Unknown frontmatter key(s): {unknown_keys}")
-            continue
-
-        frag_errors: List[str] = []
-        kind = ""
-        try:
-            kind = require_nonempty_str(fm.get("kind"), field="kind", source=rel)
-            if kind not in PENDING_FRAGMENT_KINDS:
-                frag_errors.append(f"[SpecPendingFragment] {rel}: Invalid kind {kind!r}; allowed={sorted(PENDING_FRAGMENT_KINDS)}")
-        except SpecGuardError as exc:
-            frag_errors.append(f"[SpecPendingFragment] {exc}")
-
-        targets: List[str] = []
-        if "targets" in fm:
-            try:
-                targets = require_str_list(fm["targets"], field="targets", source=rel, allow_empty=(kind == "no_spec_change"))
-            except SpecGuardError as exc:
-                frag_errors.append(f"[SpecPendingFragment] {exc}")
-        elif kind == "delta":
-            frag_errors.append(f"[SpecPendingFragment] {rel}: Missing required field 'targets' for kind='delta'")
-        for tid in targets:
-            if tid not in registry:
-                frag_errors.append(f"[SpecPendingFragment] {rel}: Target ID {tid!r} does not exist in {spec_rel}/")
-
-        source_pr: Optional[str] = None
-        if fm.get("source_pr") is not None:
-            try:
-                source_pr = validate_tracking_issue(fm["source_pr"], field="source_pr", source=rel)
-            except SpecGuardError as exc:
-                frag_errors.append(f"[SpecPendingFragment] {exc}")
-
-        rationale: Optional[str] = None
-        if fm.get("rationale") is not None:
-            try:
-                rationale = require_nonempty_str(fm["rationale"], field="rationale", source=rel)
-            except SpecGuardError as exc:
-                frag_errors.append(f"[SpecPendingFragment] {exc}")
-        elif kind == "no_spec_change":
-            frag_errors.append(f"[SpecPendingFragment] {rel}: Missing required non-empty 'rationale' for kind='no_spec_change'")
-
-        diff_sha256: Optional[str] = None
-        if fm.get("diff_sha256") is not None:
-            raw_sha = fm["diff_sha256"]
-            if not isinstance(raw_sha, str) or not _SHA256_HEX_RE.match(raw_sha.strip()):
-                frag_errors.append(f"[SpecPendingFragment] {rel}: Field 'diff_sha256' must be a 64-char lowercase hex SHA-256")
-            else:
-                diff_sha256 = raw_sha.strip()
-        elif kind == "no_spec_change":
-            frag_errors.append(f"[SpecPendingFragment] {rel}: Missing required 64-char hex 'diff_sha256' for kind='no_spec_change'")
-        if kind == "no_spec_change" and expected_diff_sha is not None and diff_sha256 is not None and diff_sha256 != expected_diff_sha:
-            frag_errors.append(
-                f"[SpecPendingFragment] {rel}: Stale or mismatched diff_sha256 "
-                f"(fragment has {diff_sha256}, expected {expected_diff_sha} against {base_ref})"
-            )
-
-        structured: Dict[str, List[str]] = {}
-        for field_name in PENDING_STRUCTURED_APPEND_FIELDS:
-            if fm.get(field_name) is None:
-                continue
-            try:
-                vals = (
-                    normalize_ref_list(fm[field_name], field=field_name, source=rel)
-                    if field_name in ("source_issues", "source_prs")
-                    else require_str_list(fm[field_name], field=field_name, source=rel, allow_empty=True)
-                )
-            except SpecGuardError as exc:
-                frag_errors.append(f"[SpecPendingFragment] {exc}")
-                continue
-            if vals:
-                if field_name == "evidence_refs":
-                    frag_errors.extend(_validate_pending_evidence_refs(vals, root=root, source=rel))
-                structured[field_name] = vals
-
-        if kind == "no_spec_change" and structured:
-            frag_errors.append(f"[SpecPendingFragment] {rel}: kind='no_spec_change' cannot carry structured append fields {sorted(structured)}")
-        elif kind == "delta":
-            valid_target_kinds = {registry[tid][0] for tid in targets if tid in registry}
-            for field_name in sorted(structured):
-                if valid_target_kinds and not any(field_name in _TARGET_KIND_SUPPORTED_FIELDS[tk] for tk in valid_target_kinds):
-                    frag_errors.append(f"[SpecPendingFragment] {rel}: Structured field {field_name!r} is not supported by target(s) {targets}")
-            if not structured and not parsed.body.strip():
-                frag_errors.append(f"[SpecPendingFragment] {rel}: kind='delta' must contain structured append fields or a non-empty Markdown body")
-
-        if frag_errors:
-            errors.extend(frag_errors)
-            continue
-        fragments.append(
-            {
-                "path": rel,
-                "abs_path": str(fpath),
-                "kind": kind,
-                "targets": targets,
-                "source_pr": source_pr,
-                "diff_sha256": diff_sha256,
-                "rationale": rationale,
-                "structured": structured,
-                "body": parsed.body.strip(),
-            }
-        )
-
-    out: Dict[str, Any] = {"ok": not errors, "errors": errors, "pending_dir": pending_rel, "fragments": fragments}
-    if expected_diff_sha is not None:
-        out["expected_diff_sha256"] = expected_diff_sha
-    return out
-
-
-def check_no_pending_fragments_impl(
-    repo_root: Path,
-    *,
-    spec_dir: Optional[str] = None,
-    pending_dir: Optional[str] = None,
-    config: Optional[ProjectConfig] = None,
-) -> List[str]:
-    """Fail closed with `[SpecPendingFragments]` if any unmerged fragment remains in `<pending_dir>`."""
-    root = Path(repo_root).resolve()
-    cfg = config if config is not None else load_config(root)
-    try:
-        pending_path, pending_rel, _spec_path, _spec_rel = _resolve_pending_dir(root, cfg, spec_dir, pending_dir)
-    except SpecGuardError as exc:
-        return [f"[SpecPendingFragments] {exc}"]
-    entries, scan_errors = _scan_pending_dir_entries(root, pending_path, pending_rel)
-    violations: List[str] = [e.replace("[SpecPendingFragment]", "[SpecPendingFragments]", 1) for e in scan_errors]
-    if entries:
-        rels = ", ".join(rel for _fp, rel in entries)
-        violations.append(
-            f"[SpecPendingFragments] {len(entries)} unmerged pending fragment(s) remain in {pending_rel}/ "
-            f"({rels}); run `python3 rule0/spec.py --repo-root . --defrag` before promoting"
-        )
-    return violations
-
-
-def _git_fragment_merge_order(root: Path, pending_rel: str) -> Dict[str, int]:
-    """Return `{rel_posix: order_idx}` along first-parent Git history for added fragments."""
-    cmd = [
-        "git", "-C", str(root), "-c", "core.quotepath=false",
-        "log", "-m", "--first-parent", "--reverse", "--diff-filter=A", "--format=", "--name-only", "--", pending_rel,
-    ]
-    try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False, timeout=15.0)
-    except (OSError, subprocess.SubprocessError):
-        return {}
-    if proc.returncode != 0:
-        return {}
-    order: Dict[str, int] = {}
-    seq = 0
-    for line in proc.stdout.splitlines():
-        rel = line.strip().replace("\\", "/")
-        if rel:
-            order[rel] = seq
-            seq += 1
-    return order
-
-
-def _pr_sort_key(source_pr: Optional[str]) -> Tuple[int, int, str]:
-    if not source_pr:
-        return (2, 0, "")
-    s = source_pr.strip().lstrip("#")
-    return (0, int(s), "") if s.isdigit() else (1, 0, source_pr.strip())
-
-
-def _format_yaml_string(val: str) -> str:
-    if (
-        val
-        and _YAML_PLAIN_TOKEN_RE.match(val)
-        and not val.endswith(":")
-        and not val.startswith("#")
-        and val.lower() not in _YAML_RESERVED_WORDS
-        and not re.match(r"^-?[0-9]+(?:\.[0-9]+)?$", val)
-    ):
-        return val
-    escaped = val.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
-    return f'"{escaped}"'
-
-
-def _format_yaml_ref_token(val: str) -> str:
-    return val if val.isdigit() else _format_yaml_string(val)
-
-
-def _append_yaml_frontmatter_lists(
-    text: str, updates: Mapping[str, Sequence[str]], *, source: str,
-) -> Tuple[str, bool]:
-    """Surgically append deduplicated items into YAML-subset frontmatter list fields."""
-    cleaned = text[1:] if text.startswith("\ufeff") else text
-    parsed = parse_yaml_subset_frontmatter(cleaned, source=source)
-    lines = cleaned.splitlines()
-    close_idx = next(i for i in range(1, len(lines)) if lines[i].rstrip() == "---")
-    fm_lines = list(lines[1:close_idx])
-    body_lines = lines[close_idx + 1 :]
-    had_trailing_nl = cleaned.endswith("\n")
-
-    changed = False
-    for key in PENDING_STRUCTURED_APPEND_FIELDS:
-        additions = list(updates.get(key) or ())
-        if not additions:
-            continue
-        is_ref_list = key in ("source_issues", "source_prs")
-        existing_raw = parsed.frontmatter.get(key, [])
-        existing = (
-            normalize_ref_list(existing_raw, field=key, source=source)
-            if is_ref_list and isinstance(existing_raw, list)
-            else [str(x).strip() for x in (existing_raw if isinstance(existing_raw, list) else [])]
-        )
-        merged: List[str] = []
-        seen: Set[str] = set()
-        for item in (*existing, *additions):
-            norm_item = item[1:] if (is_ref_list and item.startswith("#") and item[1:].isdigit()) else item
-            if norm_item not in seen:
-                seen.add(norm_item)
-                merged.append(norm_item)
-        if merged == existing:
-            continue
-        changed = True
-
-        key_re = re.compile(rf"^{re.escape(key)}\s*:(.*)$")
-        start_idx = next((idx for idx, ln in enumerate(fm_lines) if not ln.startswith(" ") and key_re.match(ln)), None)
-        if start_idx is not None:
-            rhs = key_re.match(fm_lines[start_idx]).group(1).strip()  # type: ignore[union-attr]
-            use_inline = is_ref_list and rhs.startswith("[")
-            is_block_header = not rhs or rhs.startswith("#")
-            end_idx = start_idx + 1
-            last_item_end = start_idx + 1
-            while is_block_header and end_idx < len(fm_lines):
-                sub = fm_lines[end_idx]
-                sub_s = sub.strip()
-                if not sub_s or sub_s.startswith("#"):
-                    end_idx += 1
-                    continue
-                if sub_s.startswith("- ") or sub.startswith(" "):
-                    last_item_end = end_idx + 1
-                    end_idx += 1
-                    continue
-                break
-            fmt = _format_yaml_ref_token if is_ref_list else _format_yaml_string
-            rendered = [f"{key}: [{', '.join(fmt(v) for v in merged)}]"] if use_inline else [f"{key}:", *[f"  - {fmt(v)}" for v in merged]]
-            fm_lines[start_idx:last_item_end] = rendered
-        else:
-            if is_ref_list:
-                fm_lines.append(f"{key}: [{', '.join(_format_yaml_ref_token(v) for v in merged)}]")
-            else:
-                fm_lines.append(f"{key}:")
-                fm_lines.extend(f"  - {_format_yaml_string(v)}" for v in merged)
-
-    if not changed:
-        return text, False
-    new_text = "\n".join(["---", *fm_lines, "---", *body_lines]) + ("\n" if had_trailing_nl else "")
-    parse_yaml_subset_frontmatter(new_text, source=source)
-    return new_text, True
-
-
-def _atomic_write_utf8(path: Path, content: str) -> None:
-    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(content)
-        os.replace(tmp_path, path)
-    except BaseException:
-        try:
-            tmp_path.unlink(missing_ok=True)
-        except OSError:
-            pass  # rule0-ok: best-effort temp file cleanup while propagating original error
-        raise
-
-
-def _restore_backups(backups: Sequence[Tuple[Path, Optional[str]]]) -> None:
-    for b_path, b_text in backups:
-        try:
-            if b_text is None:
-                b_path.unlink(missing_ok=True)
-            else:
-                _atomic_write_utf8(b_path, b_text)
-        except OSError:
-            pass  # rule0-ok: best-effort rollback while surfacing original failure
-
-
-def _resolve_nosc_ack_nodes(ordered_nosc: Sequence[Mapping[str, Any]], validated: Mapping[str, Any]) -> Optional[List[str]]:
-    if any(not f.get("targets") for f in ordered_nosc):
-        return None
-    nodes = validated.get("nodes") or {}
-    caps = validated.get("capabilities") or {}
-    decs = validated.get("decisions") or {}
-    hazards = validated.get("hazards") or {}
-    resolved: Set[str] = set()
-    for frag in ordered_nosc:
-        for tid in frag.get("targets") or ():
-            if tid in nodes:
-                resolved.add(tid)
-            elif tid in caps:
-                resolved.add(caps[tid]["owner_node"])
-            elif tid in decs:
-                resolved.update(caps[cid]["owner_node"] for cid in decs[tid]["capabilities"] if cid in caps)
-            elif tid in hazards:
-                resolved.update(hazards[tid]["affected_nodes"])
-            else:
-                resolved.update(cap["owner_node"] for cap in caps.values() if tid in (cap.get("contracts") or ()) or any(Path(c).stem == tid for c in (cap.get("contracts") or ())))
-    return sorted(resolved) if resolved else None
-
-
-def _defrag_result(
-    *,
-    ok: bool,
-    dry_run: bool,
-    pending_dir: str,
-    errors: Sequence[str] = (),
-    ordered_fragments: Sequence[str] = (),
-    folded_fragments: Sequence[str] = (),
-    cleared_no_spec_change: Sequence[Dict[str, Any]] = (),
-    manual_review_required: Sequence[Dict[str, Any]] = (),
-    updated_targets: Sequence[str] = (),
-    compiled: Sequence[str] = (),
-    ack_manifest: Optional[str] = None,
-) -> Dict[str, Any]:
-    return {
-        "ok": ok,
-        "dry_run": dry_run,
-        "pending_dir": pending_dir,
-        "errors": list(errors),
-        "ordered_fragments": list(ordered_fragments),
-        "folded_fragments": list(folded_fragments),
-        "cleared_no_spec_change": list(cleared_no_spec_change),
-        "manual_review_required": list(manual_review_required),
-        "updated_targets": list(updated_targets),
-        "compiled": list(compiled),
-        "ack_manifest": ack_manifest,
+    graph_payload: Dict[str, Any] = {
+        "schema_version": "1.0",
+        "spec_dir": validated["spec_dir"],
+        "nodes": nodes,
+        "schemas": schemas,
+        "capabilities": capabilities,
+        "decisions": decisions,
+        "contracts": contracts,
+        "anti_specs": anti_specs,
+        "pending_decisions": pending_decisions,
+        "coverage": coverage,
     }
+    if hazards_list:
+        graph_payload["hazards"] = hazards_list
+    graph_json = json.dumps(graph_payload, indent=2, sort_keys=True, ensure_ascii=False, allow_nan=False) + "\n"
 
-
-def defrag_pending_fragments_impl(
-    repo_root: Path,
-    *,
-    validate_spec_fn: Callable[..., Dict[str, Any]],
-    compile_index_fn: Callable[..., Dict[str, Any]],
-    spec_dir: Optional[str] = None,
-    pending_dir: Optional[str] = None,
-    base_ref: Optional[str] = None,
-    dry_run: bool = False,
-    config: Optional[ProjectConfig] = None,
-) -> Dict[str, Any]:
-    """Fold pending fragments in Git merge/commit order into `spec/` and recompile indexes."""
-    root = Path(repo_root).resolve()
-    cfg = config if config is not None else load_config(root)
-
-    val_pending = validate_pending_fragments_impl(
-        root, validate_spec_fn=validate_spec_fn, spec_dir=spec_dir, pending_dir=pending_dir, base_ref=base_ref, config=cfg,
-    )
-    pending_rel = val_pending["pending_dir"]
-    if not val_pending["ok"]:
-        return _defrag_result(ok=False, dry_run=dry_run, pending_dir=pending_rel, errors=val_pending["errors"])
-
-    fragments: List[Dict[str, Any]] = list(val_pending["fragments"])
-    if not fragments:
-        return _defrag_result(ok=True, dry_run=dry_run, pending_dir=pending_rel)
-
-    _pending_path, _pending_rel, _spec_path, spec_rel = _resolve_pending_dir(root, cfg, spec_dir, pending_dir)
-    nosc_frags = [f for f in fragments if f["kind"] == "no_spec_change"]
-    actual_spec_sha: Optional[str] = None
-    if nosc_frags:
-        if base_ref is None or not str(base_ref).strip():
-            nosc_paths = ", ".join(f["path"] for f in nosc_frags)
-            return _defrag_result(
-                ok=False,
-                dry_run=dry_run,
-                pending_dir=pending_rel,
-                errors=[
-                    f"[SpecDefrag] Cannot defrag kind='no_spec_change' fragment(s) ({nosc_paths}) without "
-                    "--base-ref <ref> to verify diff_sha256; re-run with `--defrag --base-ref <ref>`"
-                ],
-            )
-        try:
-            actual_spec_sha = compute_spec_diff_sha256(
-                root, base_ref, spec_dir=spec_rel, pending_dir=pending_rel, config=cfg,
-            )
-        except SpecGuardError as exc:
-            return _defrag_result(ok=False, dry_run=dry_run, pending_dir=pending_rel, errors=[f"[SpecDefrag] {exc}"])
-        sha_errors = [
-            f"[SpecDefrag] {f['path']}: Stale or mismatched diff_sha256 "
-            f"(fragment has {f['diff_sha256']}, expected {actual_spec_sha} against {base_ref})"
-            for f in nosc_frags
-            if f["diff_sha256"] != actual_spec_sha
-        ]
-        if sha_errors:
-            return _defrag_result(ok=False, dry_run=dry_run, pending_dir=pending_rel, errors=sha_errors)
-
-    validated = validate_spec_fn(root, spec_dir=spec_rel, config=cfg)
-    registry = _build_spec_target_registry(validated)
-
-    git_order = _git_fragment_merge_order(root, pending_rel)
-    ordered = sorted(
-        fragments,
-        key=lambda f: (0 if f["path"] in git_order else 1, git_order.get(f["path"], 0), _pr_sort_key(f.get("source_pr")), f["path"]),
-    )
-    ordered_paths = [f["path"] for f in ordered]
-
-    target_updates: Dict[str, Dict[str, List[str]]] = {}
-    folded_fragments: List[str] = []
-    cleared_no_spec_change: List[Dict[str, Any]] = []
-    ordered_nosc: List[Dict[str, Any]] = []
-    manual_review_required: List[Dict[str, Any]] = []
-    removable_paths: List[Path] = []
-
-    for frag in ordered:
-        rel = frag["path"]
-        if frag["kind"] == "no_spec_change":
-            ordered_nosc.append(frag)
-            cleared_no_spec_change.append(
-                {"path": rel, "source_pr": frag["source_pr"], "diff_sha256": frag["diff_sha256"], "rationale": frag["rationale"]}
-            )
-            removable_paths.append(Path(frag["abs_path"]))
-            continue
-
-        for tid in frag["targets"]:
-            t_kind, t_rel = registry[tid]
-            if t_rel is None:
-                continue
-            supported = _TARGET_KIND_SUPPORTED_FIELDS[t_kind]
-            for field_name, vals in frag["structured"].items():
-                if field_name in supported:
-                    target_updates.setdefault(t_rel, {}).setdefault(field_name, []).extend(vals)
-
-        if frag["body"]:
-            manual_review_required.append(
-                {
-                    "path": rel,
-                    "targets": list(frag["targets"]),
-                    "source_pr": frag["source_pr"],
-                    "body_preview": frag["body"].splitlines()[0].strip()[:120],
-                    "reason": "Fragment contains prose body edits; fold prose into target spec file(s) and remove manually before promoting.",
-                }
-            )
-        else:
-            folded_fragments.append(rel)
-            removable_paths.append(Path(frag["abs_path"]))
-
-    pending_writes: List[Tuple[Path, str, str, str]] = []
-    errors: List[str] = []
-    for t_rel in sorted(target_updates):
-        try:
-            t_path = resolve_inside_root(t_rel, root, field="target", source="defrag")
-            orig_text = t_path.read_text(encoding="utf-8")
-            new_text, did_change = _append_yaml_frontmatter_lists(orig_text, target_updates[t_rel], source=t_rel)
-            if did_change:
-                pending_writes.append((t_path, t_rel, orig_text, new_text))
-        except (OSError, UnicodeDecodeError, SpecGuardError) as exc:
-            errors.append(f"[SpecDefrag] {exc}")
-
-    if errors:
-        return _defrag_result(
-            ok=False, dry_run=dry_run, pending_dir=pending_rel, errors=errors, ordered_fragments=ordered_paths,
-            folded_fragments=folded_fragments, cleared_no_spec_change=cleared_no_spec_change,
-            manual_review_required=manual_review_required, updated_targets=[rel for _, rel, _, _ in pending_writes],
+    lines: List[str] = [
+        "# Clean-Room Specification Index",
+        "",
+        "> Deterministic compiled index generated by `rule0/spec.py --compile-index`. Do not edit by hand.",
+        "",
+        "## System Nodes",
+        "",
+        "| ID | Name | Tier | Depends On | Forbidden Deps | Capabilities | Purpose |",
+        "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
+    ]
+    for node in nodes:
+        lines.append(
+            f"| `{md_cell(node['id'])}` | {md_cell(node['name'])} | `{md_cell(node['tier'])}` | "
+            f"{md_cell(', '.join(node['depends_on']) or '-')} | "
+            f"{md_cell(', '.join(node['forbidden_deps']) or '-')} | "
+            f"{md_cell(', '.join(node['capabilities']) or '-')} | {md_cell(node['purpose'])} |"
         )
 
-    ack_rel: Optional[str] = f"{spec_rel}/{SDID_ACK_FILENAME}" if (ordered_nosc and actual_spec_sha is not None) else None
-    compiled: List[str] = []
-    if not dry_run:
-        written_backups: List[Tuple[Path, Optional[str]]] = []
-        try:
-            for t_path, _t_rel, orig_text, new_text in pending_writes:
-                _atomic_write_utf8(t_path, new_text)
-                written_backups.append((t_path, orig_text))
-            if ack_rel is not None and actual_spec_sha is not None:
-                ack_path = resolve_inside_root(ack_rel, root, field="sdid_ack", source="defrag")
-                prev_ack = ack_path.read_text(encoding="utf-8") if ack_path.is_file() else None
-                combined_rat = "; ".join(dict.fromkeys(f["rationale"] for f in ordered_nosc if f.get("rationale")))
-                ack_doc: Dict[str, Any] = {
-                    "diff_sha256": actual_spec_sha,
-                    "no_spec_change": combined_rat,
-                    "rationale": combined_rat,
-                    "source_fragments": [f["path"] for f in ordered_nosc],
-                }
-                scoped_nodes = _resolve_nosc_ack_nodes(ordered_nosc, validated)
-                if scoped_nodes is not None:
-                    ack_doc["nodes"] = scoped_nodes
-                _atomic_write_utf8(ack_path, json.dumps(ack_doc, indent=2, ensure_ascii=False, allow_nan=False) + "\n")
-                written_backups.append((ack_path, prev_ack))
-            comp = compile_index_fn(root, spec_dir=spec_rel, config=cfg)
-            if not comp["ok"]:
-                _restore_backups(written_backups)
-                return _defrag_result(
-                    ok=False, dry_run=False, pending_dir=pending_rel, errors=comp["errors"],
-                    ordered_fragments=ordered_paths, manual_review_required=manual_review_required,
-                )
-            compiled = list(comp.get("written") or ())
-            for rem_path in removable_paths:
-                rem_path.unlink(missing_ok=True)
-        except (OSError, SpecGuardError) as exc:
-            _restore_backups(written_backups)
-            return _defrag_result(
-                ok=False, dry_run=False, pending_dir=pending_rel,
-                errors=[f"[SpecDefrag] Failed writing defragged files: {exc}"],
-                ordered_fragments=ordered_paths, manual_review_required=manual_review_required,
+    lines.extend(
+        [
+            "",
+            "## Schemas",
+            "",
+            "| Path | Title | Type | Properties |",
+            "| :--- | :--- | :--- | :--- |",
+        ]
+    )
+    for sch in schemas:
+        lines.append(
+            f"| `{md_cell(sch['path'])}` | {md_cell(sch['title'])} | `{md_cell(sch['type'])}` | "
+            f"{md_cell(', '.join(sch['properties']) or '-')} |"
+        )
+
+    lines.extend(
+        [
+            "",
+            "## Capabilities",
+            "",
+            "| ID | Title | Status | Owner Node | Tier | Schemas | Decisions | Contracts |",
+            "| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
+        ]
+    )
+    for cap in capabilities:
+        lines.append(
+            f"| `{md_cell(cap['id'])}` | {md_cell(cap['title'])} | `{md_cell(cap['status'])}` | "
+            f"`{md_cell(cap['owner_node'])}` | `{md_cell(cap['tier'])}` | "
+            f"{md_cell(', '.join(cap['schemas']) or '-')} | "
+            f"{md_cell(', '.join(cap['decisions']) or '-')} | "
+            f"{md_cell(', '.join(cap['contracts']) or '-')} |"
+        )
+
+    lines.extend(
+        [
+            "",
+            "## Decisions & Reopen Triggers",
+            "",
+            "| ID | Title | Status | Capabilities | Evidence Refs | Reopen Triggers |",
+            "| :--- | :--- | :--- | :--- | :--- | :--- |",
+        ]
+    )
+    for dec in decisions:
+        lines.append(
+            f"| `{md_cell(dec['id'])}` | {md_cell(dec['title'])} | `{md_cell(dec['status'])}` | "
+            f"{md_cell(', '.join(dec['capabilities']) or '-')} | "
+            f"{md_cell(', '.join(dec['evidence_refs']))} | "
+            f"{md_cell('; '.join(dec['reopen_triggers']))} |"
+        )
+
+    lines.extend(
+        [
+            "",
+            "## Pending Decisions & Open Questions",
+            "",
+            "| Decision ID | Kind | Item | Blocking For | Default In Code | Options | Tracking Issue |",
+            "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
+        ]
+    )
+    for item in pending_decisions:
+        tracking = md_cell(str(item.get("tracking_issue") or "-"))
+        item_label = (
+            f"{item['item_id']}: {item['summary']}"
+            if item["kind"] == "open_question"
+            else item["summary"]
+        )
+        lines.append(
+            f"| `{md_cell(item['decision_id'])}` | `{md_cell(item['kind'])}` | "
+            f"{md_cell(item_label)} | `{md_cell(item['blocking_for'])}` | "
+            f"{md_cell(item['default_in_code'])} | "
+            f"{md_cell('; '.join(item['options']))} | {tracking} |"
+        )
+
+    lines.extend(
+        [
+            "",
+            "## Anti-Spec Registry",
+            "",
+            "| Decision ID | Status | Anti-Spec (Do Not Rebuild) |",
+            "| :--- | :--- | :--- |",
+        ]
+    )
+    for anti in anti_specs:
+        lines.append(
+            f"| `{md_cell(anti['decision_id'])}` | `{md_cell(anti['status'])}` | "
+            f"{md_cell(anti['anti_spec'])} |"
+        )
+
+    if hazards_list:
+        lines.extend(
+            [
+                "",
+                "## Hazard / FMEA Registry",
+                "",
+                "| ID | Severity | Status | Affected Nodes | Title | Mitigated By (DEC) | Verification Tests | Tracking Issues |",
+                "| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
+            ]
+        )
+        for haz in hazards_list:
+            lines.append(
+                f"| `{md_cell(haz['id'])}` | `{md_cell(haz['severity'])}` | `{md_cell(haz['status'])}` | "
+                f"{md_cell(', '.join(haz['affected_nodes']) or '-')} | "
+                f"{md_cell(haz['title'])} | "
+                f"{md_cell(', '.join(haz['mitigated_by_decisions']) or '-')} | "
+                f"{md_cell(', '.join(haz['verification_tests']) or '-')} | "
+                f"{md_cell(', '.join(haz['tracking_issues']) or '-')} |"
             )
 
-    return _defrag_result(
-        ok=dry_run or not manual_review_required, dry_run=dry_run, pending_dir=pending_rel,
-        ordered_fragments=ordered_paths, folded_fragments=folded_fragments,
-        cleared_no_spec_change=cleared_no_spec_change, manual_review_required=manual_review_required,
-        updated_targets=[rel for _, rel, _, _ in pending_writes], compiled=compiled, ack_manifest=ack_rel,
+    lines.extend(
+        [
+            "",
+            "## Historical PR / Issue Reconstruction Traceability",
+            "",
+            "| Source Type | Ref | Capabilities | Decisions |",
+            "| :--- | :--- | :--- | :--- |",
+        ]
     )
+    for issue_ref in coverage["source_issues"]:
+        bucket = coverage["issues"][issue_ref]
+        lines.append(
+            f"| `issue` | `{md_cell(issue_ref)}` | "
+            f"{md_cell(', '.join(bucket['capabilities']) or '-')} | "
+            f"{md_cell(', '.join(bucket['decisions']) or '-')} |"
+        )
+    for pr_ref in coverage["source_prs"]:
+        bucket = coverage["prs"][pr_ref]
+        lines.append(
+            f"| `pr` | `{md_cell(pr_ref)}` | "
+            f"{md_cell(', '.join(bucket['capabilities']) or '-')} | "
+            f"{md_cell(', '.join(bucket['decisions']) or '-')} |"
+        )
+
+    lines.append("")
+    return graph_json, "\n".join(lines)
 
