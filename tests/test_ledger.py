@@ -517,6 +517,213 @@ class TestLedgerCore(unittest.TestCase):
             self.assertFalse(v_res["ok"])
             self.assertTrue(any("escapes vault_dir" in m for m in v_res["issues"]), v_res["issues"])
 
+    def test_scoped_split_audit_gating_and_outcome_schema_drift(self) -> None:
+        from contextlib import redirect_stdout
+        import io
+        import json as _json
+
+        from rule0.ledger import main as ledger_main
+
+        def _clean_sa() -> dict:
+            blk = {
+                "schema_version": "1.0",
+                "zero_leakage_verified": True,
+                "hash_algorithm": "sha256",
+                "train_count": 40,
+                "eval_count": 10,
+                "train_groups": ["g_train"],
+                "eval_groups": ["g_eval"],
+                "train_split_manifest_sha256": "111",
+                "eval_split_manifest_sha256": "222",
+                "content_hash_overlaps": 0,
+                "group_overlaps": 0,
+                "perceptual_overlaps": 0,
+                "issues": [],
+            }
+            blk["audit_sha256"] = compute_split_audit_sha256(blk)
+            return blk
+
+        with tempfile.TemporaryDirectory() as td:
+            ledger = Path(td) / "ledger.jsonl"
+            rows = [
+                # Valid ML promoted row with split_audit
+                {
+                    "run_id": "ml-ok",
+                    "status": "promoted",
+                    "phase": "ml_eval",
+                    "run_kind": "ml_eval",
+                    "split_audit": _clean_sa(),
+                },
+                # ML promoted row missing split_audit
+                {
+                    "run_id": "ml-missing",
+                    "status": "promoted",
+                    "phase": "ml_train",
+                    "run_kind": "ml_train",
+                },
+                # Non-ML promoted benchmark (no dataset split)
+                {
+                    "run_id": "sim-bench",
+                    "status": "promoted",
+                    "phase": "physics_sim",
+                    "run_kind": "system_bench",
+                },
+                # Untagged promoted row
+                {
+                    "run_id": "untagged-promo",
+                    "status": "promoted",
+                },
+                # Non-promoted row with benign outcome metadata (must NOT trigger drift)
+                {
+                    "run_id": "ablation-pass",
+                    "status": "ablation",
+                    "outcome": "pass",
+                },
+                # Canonical promoted row that also carries redundant outcome: promoted + valid split_audit
+                {
+                    "run_id": "ml-both-ok",
+                    "status": "promoted",
+                    "outcome": "promoted",
+                    "phase": "ml_eval",
+                    "run_kind": "ml_eval",
+                    "split_audit": _clean_sa(),
+                },
+            ]
+            ledger.write_text("\n".join(_json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+
+            # 1. Backwards-compatible default (all filters empty): flags ml-missing, sim-bench, untagged-promo
+            default_viols = audit_ledger_split_provenance(ledger)
+            self.assertEqual(len(default_viols), 3, default_viols)
+            joined_default = "\n".join(default_viols)
+            self.assertIn("ml-missing", joined_default)
+            self.assertIn("sim-bench", joined_default)
+            self.assertIn("untagged-promo", joined_default)
+            self.assertNotIn("ml-ok", joined_default)
+            self.assertNotIn("ml-both-ok", joined_default)
+            self.assertNotIn("ablation-pass", joined_default)
+
+            # 2. exempt_phases skips physics_sim but keeps ml-missing and untagged-promo fail-closed
+            ex_phase_viols = audit_ledger_split_provenance(ledger, exempt_phases=["physics_sim"])
+            self.assertEqual(len(ex_phase_viols), 2, ex_phase_viols)
+            self.assertFalse(any("sim-bench" in v for v in ex_phase_viols))
+            self.assertTrue(any("ml-missing" in v for v in ex_phase_viols))
+            self.assertTrue(any("untagged-promo" in v for v in ex_phase_viols))
+
+            # 3. exempt_run_kinds skips system_bench while keeping ml-missing and untagged-promo
+            ex_kind_viols = audit_ledger_split_provenance(ledger, exempt_run_kinds=["system_bench"])
+            self.assertEqual(len(ex_kind_viols), 2, ex_kind_viols)
+            self.assertFalse(any("sim-bench" in v for v in ex_kind_viols))
+
+            # 4. required_phases scopes strictly to matching phases
+            req_phase_ok = audit_ledger_split_provenance(ledger, required_phases=["ml_eval"])
+            self.assertEqual(req_phase_ok, [])
+            req_phase_hit = audit_ledger_split_provenance(ledger, required_phases=["ml_eval", "ml_train"])
+            self.assertEqual(len(req_phase_hit), 1, req_phase_hit)
+            self.assertIn("ml-missing", req_phase_hit[0])
+
+            # 5. required_run_kinds scopes strictly to matching run_kinds
+            req_kind_ok = audit_ledger_split_provenance(ledger, required_run_kinds=["ml_eval"])
+            self.assertEqual(req_kind_ok, [])
+            req_kind_hit = audit_ledger_split_provenance(ledger, required_run_kinds=["ml_train"])
+            self.assertEqual(len(req_kind_hit), 1, req_kind_hit)
+            self.assertIn("ml-missing", req_kind_hit[0])
+
+            # 6. Combined required_phases + exempt_run_kinds (exemption overrides required phase)
+            combo_viols = audit_ledger_split_provenance(
+                ledger,
+                required_phases=["ml_train", "physics_sim"],
+                exempt_run_kinds=["system_bench"],
+            )
+            self.assertEqual(len(combo_viols), 1, combo_viols)
+            self.assertIn("ml-missing", combo_viols[0])
+
+            # 7. Conjunctive required_phases + required_run_kinds
+            conj_ok = audit_ledger_split_provenance(
+                ledger,
+                required_phases=["ml_train"],
+                required_run_kinds=["ml_eval"],
+            )
+            self.assertEqual(conj_ok, [])
+
+            # 8. Contradictory overlap & bare-string arguments fail closed with ValueError
+            with self.assertRaises(ValueError):
+                audit_ledger_split_provenance(ledger, required_phases=["ml_eval"], exempt_phases=["ml_eval"])
+            with self.assertRaises(ValueError):
+                audit_ledger_split_provenance(ledger, required_run_kinds=["ml_eval"], exempt_run_kinds=["ml_eval"])
+            with self.assertRaises(ValueError):
+                audit_ledger_split_provenance(ledger, required_phases="ml_eval")  # type: ignore[arg-type]
+
+            # 9. CLI flags on rule0/ledger.py --check-split-audit
+            buf_ok = io.StringIO()
+            with redirect_stdout(buf_ok):
+                rc_ok = ledger_main(
+                    ["--ledger", str(ledger), "--check-split-audit", "--required-phase", "ml_eval"]
+                )
+            self.assertEqual(rc_ok, 0)
+            self.assertTrue(_json.loads(buf_ok.getvalue())["ok"])
+
+            buf_fail = io.StringIO()
+            with redirect_stdout(buf_fail):
+                rc_fail = ledger_main(
+                    [
+                        "--ledger",
+                        str(ledger),
+                        "--check-split-audit",
+                        "--required-phase",
+                        "ml_train",
+                        "--exempt-run-kind",
+                        "system_bench",
+                    ]
+                )
+            self.assertEqual(rc_fail, 1)
+            doc_fail = _json.loads(buf_fail.getvalue())
+            self.assertFalse(doc_fail["ok"])
+            self.assertTrue(any("ml-missing" in v for v in doc_fail["violations"]))
+
+            # 10. Problem 2: fail-closed [LedgerSchemaDrift] on outcome-vs-status drift & bad types
+            drift_ledger = Path(td) / "drift.jsonl"
+            drift_rows = [
+                {"run_id": "drift-missing-status", "outcome": "promoted"},
+                {"run_id": "drift-blank-status", "status": "  ", "outcome": "promoted"},
+                {"run_id": "drift-conflict", "status": "ablation", "outcome": "promoted"},
+                {"run_id": "drift-casing", "status": "PROMOTED"},
+                {"run_id": "bad-phase-type", "status": "promoted", "phase": 42},
+                {"run_id": "bad-kind-type", "status": "promoted", "run_kind": ["ml"]},
+            ]
+            drift_ledger.write_text("\n".join(_json.dumps(r) for r in drift_rows) + "\n", encoding="utf-8")
+
+            drift_viols = audit_ledger_split_provenance(
+                drift_ledger,
+                exempt_phases=["physics_sim"],
+                exempt_run_kinds=["system_bench"],
+            )
+            joined_drift = "\n".join(drift_viols)
+            for rid in (
+                "drift-missing-status",
+                "drift-blank-status",
+                "drift-conflict",
+                "drift-casing",
+                "bad-phase-type",
+                "bad-kind-type",
+            ):
+                self.assertTrue(
+                    any("[LedgerSchemaDrift]" in v and rid in v for v in drift_viols),
+                    f"Missing [LedgerSchemaDrift] for {rid}: {joined_drift}",
+                )
+
+            # verify_ledger_file / --verify also catches outcome-vs-status drift fail-closed
+            vres = verify_ledger_file(drift_ledger)
+            self.assertFalse(vres["ok"])
+            self.assertTrue(
+                any("[LedgerSchemaDrift]" in v and "drift-missing-status" in v for v in vres["issues"]),
+                vres["issues"],
+            )
+            buf_verify = io.StringIO()
+            with redirect_stdout(buf_verify):
+                rc_verify = ledger_main(["--ledger", str(drift_ledger), "--verify"])
+            self.assertEqual(rc_verify, 1)
+            self.assertIn("[LedgerSchemaDrift]", buf_verify.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

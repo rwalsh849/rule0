@@ -131,6 +131,10 @@
         "require_split_audit_for_promoted": { "type": "boolean", "default": false },
         "check_prf1_consistency": { "type": "boolean", "default": true },
         "split_audit_legacy_run_ids": { "type": "array", "items": { "type": "string" }, "default": [] },
+        "split_audit_required_phases": { "type": "array", "items": { "type": "string" }, "default": [], "description": "Optional allowlist of ledger 'phase' values requiring split_audit on promoted rows (empty = all phases unless exempted)." },
+        "split_audit_exempt_phases": { "type": "array", "items": { "type": "string" }, "default": [], "description": "Optional denylist of non-ML ledger 'phase' values exempt from split_audit on promoted rows (must not overlap split_audit_required_phases)." },
+        "split_audit_required_run_kinds": { "type": "array", "items": { "type": "string" }, "default": [], "description": "Optional allowlist of ledger 'run_kind' values requiring split_audit on promoted rows (empty = all run_kinds unless exempted)." },
+        "split_audit_exempt_run_kinds": { "type": "array", "items": { "type": "string" }, "default": [], "description": "Optional denylist of non-ML ledger 'run_kind' values exempt from split_audit on promoted rows (must not overlap split_audit_required_run_kinds)." },
         "jump_warning_pp": { "type": "number", "minimum": 1, "default": 20.0 }
       }
     },

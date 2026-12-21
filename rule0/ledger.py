@@ -332,6 +332,49 @@ def audit_ledger_prf1(
     return issues
 
 
+def _normalize_scope_values(values: Sequence[str], *, label: str) -> set[str]:
+    if isinstance(values, (str, bytes)):
+        raise ValueError(f"{label} must be a sequence of non-empty strings, got {type(values).__name__}")
+    out: set[str] = set()
+    for item in values:
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError(f"{label} entries must be non-empty strings, got {item!r}")
+        out.add(item.strip())
+    return out
+
+
+def _check_outcome_status_schema_drift(rec: Mapping[str, Any], *, ctx: str) -> Optional[str]:
+    raw_status = rec.get("status")
+    if raw_status is None:
+        status = ""
+    elif isinstance(raw_status, str):
+        status = raw_status.strip()
+    else:
+        return (
+            f"[LedgerSchemaDrift] {ctx}: field 'status' must be a string, got {type(raw_status).__name__}"
+        )
+
+    raw_outcome = rec.get("outcome")
+    outcome = raw_outcome.strip() if isinstance(raw_outcome, str) else ""
+
+    if status != "promoted" and outcome.lower() == "promoted":
+        if not status:
+            return (
+                f"[LedgerSchemaDrift] {ctx}: uses 'outcome': {raw_outcome!r} without canonical 'status' field; "
+                "migrate to 'status': 'promoted' so split_audit gating cannot silently no-op"
+            )
+        return (
+            f"[LedgerSchemaDrift] {ctx}: carries 'outcome': {raw_outcome!r} conflicting with non-promoted "
+            f"'status': {status!r}; align to canonical 'status' field"
+        )
+    if status != "promoted" and status.lower() == "promoted":
+        return (
+            f"[LedgerSchemaDrift] {ctx}: non-canonical status casing {raw_status!r}; "
+            "use lowercase 'status': 'promoted'"
+        )
+    return None
+
+
 def verify_ledger_file(ledger_path: Path, *, check_prf1: bool = True) -> Dict[str, Any]:
     """Verify a JSONL ledger file has valid finite JSON, unique `run_id`s, valid statuses, and P/R/F1 consistency."""
     rows = load_ledger_entries(ledger_path)
@@ -342,7 +385,10 @@ def verify_ledger_file(ledger_path: Path, *, check_prf1: bool = True) -> Dict[st
         if rid in seen:
             issues.append(f"Row {idx}: duplicate run_id {rid!r}")
         seen.add(rid)
-        if "status" in rec and str(rec["status"]).strip() not in VALID_RUN_STATUSES:
+        drift_err = _check_outcome_status_schema_drift(rec, ctx=f"Row {idx} ({rid})")
+        if drift_err is not None:
+            issues.append(drift_err)
+        elif "status" in rec and str(rec["status"]).strip() not in VALID_RUN_STATUSES:
             issues.append(f"Row {idx} ({rid}): invalid status {rec['status']!r}")
         if check_prf1:
             issues.extend(
@@ -708,24 +754,95 @@ def audit_ledger_split_provenance(
     ledger_path: Path,
     *,
     legacy_run_ids: Sequence[str] = (),
+    required_phases: Sequence[str] = (),
+    exempt_phases: Sequence[str] = (),
+    required_run_kinds: Sequence[str] = (),
+    exempt_run_kinds: Sequence[str] = (),
 ) -> List[str]:
-    """Ratcheted gate requiring promoted runs (outside `legacy_run_ids`) to carry a verified `split_audit`."""
+    """Ratcheted gate requiring in-scope promoted runs (outside `legacy_run_ids`) to carry a verified `split_audit`.
+
+    Scoping semantics:
+      - Overlapping required and exempt lists on the same axis fail closed with `ValueError`.
+      - When all four scoping filters are empty (default), every `status == "promoted"` row outside
+        `legacy_run_ids` requires a verified `split_audit` block.
+      - Explicit exemptions (`exempt_phases`, `exempt_run_kinds`) skip matching promoted rows.
+      - Non-empty required filters (`required_phases`, `required_run_kinds`) restrict enforcement to
+        promoted rows matching every configured required axis (conjunctive).
+      - Rows carrying `"outcome": "promoted"` without canonical `"status": "promoted"` fail closed with
+        `[LedgerSchemaDrift]` rather than silently passing.
+    """
+    req_phases = _normalize_scope_values(required_phases, label="required_phases")
+    ex_phases = _normalize_scope_values(exempt_phases, label="exempt_phases")
+    overlap_phases = sorted(req_phases & ex_phases)
+    if overlap_phases:
+        raise ValueError(
+            f"required_phases and exempt_phases must be disjoint; overlapping phase(s): {overlap_phases}"
+        )
+
+    req_kinds = _normalize_scope_values(required_run_kinds, label="required_run_kinds")
+    ex_kinds = _normalize_scope_values(exempt_run_kinds, label="exempt_run_kinds")
+    overlap_kinds = sorted(req_kinds & ex_kinds)
+    if overlap_kinds:
+        raise ValueError(
+            f"required_run_kinds and exempt_run_kinds must be disjoint; overlapping run_kind(s): {overlap_kinds}"
+        )
+
+    phase_scoping_active = bool(req_phases or ex_phases)
+    kind_scoping_active = bool(req_kinds or ex_kinds)
+
     rows = load_ledger_entries(ledger_path)
     legacy = {str(x).strip() for x in legacy_run_ids if str(x).strip()}
     issues: List[str] = []
     for idx, rec in enumerate(rows, start=1):
         rid = str(rec["run_id"]).strip()
+        ctx = f"{ledger_path.name} Row {idx} ({rid})"
+        drift_err = _check_outcome_status_schema_drift(rec, ctx=ctx)
+        if drift_err is not None:
+            issues.append(drift_err)
+            continue
         status = str(rec.get("status") or "").strip()
         if status != "promoted" or rid in legacy:
             continue
+
+        phase_val = ""
+        if phase_scoping_active:
+            raw_phase = rec.get("phase")
+            if raw_phase is not None and not isinstance(raw_phase, str):
+                issues.append(
+                    f"[LedgerSchemaDrift] {ctx}: field 'phase' must be a string when split_audit phase scoping "
+                    f"is enabled, got {type(raw_phase).__name__}"
+                )
+                continue
+            phase_val = raw_phase.strip() if isinstance(raw_phase, str) else ""
+
+        kind_val = ""
+        if kind_scoping_active:
+            raw_kind = rec.get("run_kind")
+            if raw_kind is not None and not isinstance(raw_kind, str):
+                issues.append(
+                    f"[LedgerSchemaDrift] {ctx}: field 'run_kind' must be a string when split_audit run_kind "
+                    f"scoping is enabled, got {type(raw_kind).__name__}"
+                )
+                continue
+            kind_val = raw_kind.strip() if isinstance(raw_kind, str) else ""
+
+        if phase_val and phase_val in ex_phases:
+            continue
+        if kind_val and kind_val in ex_kinds:
+            continue
+        if req_phases and phase_val not in req_phases:
+            continue
+        if req_kinds and kind_val not in req_kinds:
+            continue
+
         sa = rec.get("split_audit")
         if sa is None:
             issues.append(
-                f"[LedgerSplitAuditMissing] {ledger_path.name} Row {idx} ({rid}): "
+                f"[LedgerSplitAuditMissing] {ctx}: "
                 "promoted run is missing required 'split_audit' provenance block"
             )
             continue
-        for err in verify_split_audit_block(sa, require_verified=True, context=f"{ledger_path.name} Row {idx} ({rid})"):
+        for err in verify_split_audit_block(sa, require_verified=True, context=ctx):
             if err.startswith("[SplitAuditInvalid]"):
                 issues.append(err.replace("[SplitAuditInvalid]", "[LedgerSplitAuditInvalid]", 1))
             else:
@@ -1050,6 +1167,30 @@ def build_parser() -> argparse.ArgumentParser:
         help="Grandfathered legacy run_id for --check-split-audit (repeatable)",
     )
     parser.add_argument(
+        "--required-phase",
+        action="append",
+        default=[],
+        help="Restrict --check-split-audit to promoted runs matching this phase (repeatable)",
+    )
+    parser.add_argument(
+        "--exempt-phase",
+        action="append",
+        default=[],
+        help="Exempt promoted runs matching this phase from --check-split-audit (repeatable)",
+    )
+    parser.add_argument(
+        "--required-run-kind",
+        action="append",
+        default=[],
+        help="Restrict --check-split-audit to promoted runs matching this run_kind (repeatable)",
+    )
+    parser.add_argument(
+        "--exempt-run-kind",
+        action="append",
+        default=[],
+        help="Exempt promoted runs matching this run_kind from --check-split-audit (repeatable)",
+    )
+    parser.add_argument(
         "--check-jumps",
         action="store_true",
         help="Emit advisory warnings for suspicious single-step metric jumps",
@@ -1096,7 +1237,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if not res["ok"]:
             exit_code = 1
     if args.check_split_audit:
-        viols = audit_ledger_split_provenance(ledger_path, legacy_run_ids=args.legacy_run_id)
+        viols = audit_ledger_split_provenance(
+            ledger_path,
+            legacy_run_ids=args.legacy_run_id,
+            required_phases=args.required_phase,
+            exempt_phases=args.exempt_phase,
+            required_run_kinds=args.required_run_kind,
+            exempt_run_kinds=args.exempt_run_kind,
+        )
         print(json.dumps({"ok": not viols, "violations": viols}, indent=2))
         if viols:
             exit_code = 1

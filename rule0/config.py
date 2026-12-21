@@ -235,6 +235,10 @@ class LedgerConfig:
     require_split_audit_for_promoted: bool = False
     check_prf1_consistency: bool = True
     split_audit_legacy_run_ids: Tuple[str, ...] = ()
+    split_audit_required_phases: Tuple[str, ...] = ()
+    split_audit_exempt_phases: Tuple[str, ...] = ()
+    split_audit_required_run_kinds: Tuple[str, ...] = ()
+    split_audit_exempt_run_kinds: Tuple[str, ...] = ()
     jump_warning_pp: float = 20.0
 
 
@@ -399,6 +403,10 @@ _KNOWN_LEDGER_KEYS = frozenset(
         "require_split_audit_for_promoted",
         "check_prf1_consistency",
         "split_audit_legacy_run_ids",
+        "split_audit_required_phases",
+        "split_audit_exempt_phases",
+        "split_audit_required_run_kinds",
+        "split_audit_exempt_run_kinds",
         "jump_warning_pp",
     }
 )
@@ -926,6 +934,38 @@ def _parse_ledger_section(raw: Mapping[str, Any]) -> LedgerConfig:
                 f"Config field 'ledger.jump_warning_pp' must be a finite number >= 1, got {raw_jump!r}"
             )
         jump_pp = float(raw_jump)
+    req_phases = (
+        _require_str_tuple(raw["split_audit_required_phases"], "ledger.split_audit_required_phases")
+        if "split_audit_required_phases" in raw
+        else defaults.split_audit_required_phases
+    )
+    exempt_phases = (
+        _require_str_tuple(raw["split_audit_exempt_phases"], "ledger.split_audit_exempt_phases")
+        if "split_audit_exempt_phases" in raw
+        else defaults.split_audit_exempt_phases
+    )
+    overlap_phases = sorted(set(req_phases) & set(exempt_phases))
+    if overlap_phases:
+        raise ConfigError(
+            "Config fields 'ledger.split_audit_required_phases' and 'ledger.split_audit_exempt_phases' "
+            f"must be disjoint; overlapping phase(s): {overlap_phases}"
+        )
+    req_run_kinds = (
+        _require_str_tuple(raw["split_audit_required_run_kinds"], "ledger.split_audit_required_run_kinds")
+        if "split_audit_required_run_kinds" in raw
+        else defaults.split_audit_required_run_kinds
+    )
+    exempt_run_kinds = (
+        _require_str_tuple(raw["split_audit_exempt_run_kinds"], "ledger.split_audit_exempt_run_kinds")
+        if "split_audit_exempt_run_kinds" in raw
+        else defaults.split_audit_exempt_run_kinds
+    )
+    overlap_kinds = sorted(set(req_run_kinds) & set(exempt_run_kinds))
+    if overlap_kinds:
+        raise ConfigError(
+            "Config fields 'ledger.split_audit_required_run_kinds' and 'ledger.split_audit_exempt_run_kinds' "
+            f"must be disjoint; overlapping run_kind(s): {overlap_kinds}"
+        )
     return LedgerConfig(
         default_ledger_relpath=_require_str(raw["default_ledger_relpath"], "ledger.default_ledger_relpath")
         if "default_ledger_relpath" in raw
@@ -957,6 +997,10 @@ def _parse_ledger_section(raw: Mapping[str, Any]) -> LedgerConfig:
         )
         if "split_audit_legacy_run_ids" in raw
         else defaults.split_audit_legacy_run_ids,
+        split_audit_required_phases=req_phases,
+        split_audit_exempt_phases=exempt_phases,
+        split_audit_required_run_kinds=req_run_kinds,
+        split_audit_exempt_run_kinds=exempt_run_kinds,
         jump_warning_pp=jump_pp,
     )
 
