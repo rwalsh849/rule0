@@ -148,22 +148,22 @@
     {
       "anti_spec": "Never introduce a spec_engine -> guard_engine import to emit friction events",
       "decision_id": "DEC-010",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never log raw shell commands, file contents, source diffs, or credentials inside friction telemetry records",
       "decision_id": "DEC-010",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never present friction counts as an agent optimization score that encourages silencing checks or weakening tests (Goodhart's Law)",
       "decision_id": "DEC-010",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never send remote telemetry, crash reports, or usage analytics outside the local repository",
       "decision_id": "DEC-010",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never accept non-64-hex digests, non-boolean git_dirty values, or mismatched provenance_sha256 self-integrity checksums",
@@ -1054,8 +1054,11 @@
         "135"
       ],
       "source_prs": [],
-      "status": "provisional",
-      "title": "Opt-In Local Friction Telemetry, Developer Stats & Thrash Circuit-Breaker Advisory"
+      "status": "accepted",
+      "title": "Opt-In Local Friction Telemetry, Developer Stats & Thrash Circuit-Breaker Advisory",
+      "verification_tests": [
+        "tests/test_friction.py"
+      ]
     },
     {
       "anti_specs": [

@@ -47,6 +47,7 @@ from rule0._guard_assets import (
     transcript_is_read_only,
 )
 from rule0._guard_ast import RULE0_OK_RE, scan_python_file
+from rule0._guard_friction import main as _stats_main, record_hook_block, run_friction_report_cli
 from rule0._guard_hooks import (
     check_cross_repo_gh_leak_guard,
     check_pr_integration_command_guard,
@@ -58,7 +59,9 @@ from rule0.config import (
     DEFAULT_FORBIDDEN_RUNTIME_PREFIXES,
     DEFAULT_SKIP_DIRS,
     ProjectConfig,
+    infer_friction_source,
     load_config,
+    record_friction_event,
 )
 
 _WORKAROUND_AUTH_RE = re.compile(
@@ -1860,7 +1863,7 @@ def handle_hook_payload(
             default_branch=cfg.worktree.default_branch,
         )
         if integration_violation:
-            return {"decision": "deny", "reason": integration_violation}
+            return {"decision": "deny", "reason": record_hook_block(root, source="pre_tool_use", reason=integration_violation, config=cfg)}
 
         leak_violation = check_cross_repo_gh_leak_guard(
             cmd_line,
@@ -1869,7 +1872,7 @@ def handle_hook_payload(
             source_root=root,
         )
         if leak_violation:
-            return {"decision": "deny", "reason": leak_violation}
+            return {"decision": "deny", "reason": record_hook_block(root, source="pre_tool_use", reason=leak_violation, config=cfg)}
 
         is_mutating_release, force_full_sweep, audit_root = classify_release_cmd(
             cmd_line, cmd_worktree, root, config=cfg
@@ -1880,11 +1883,8 @@ def handle_hook_payload(
                 audit_root, config=audit_cfg, use_cache=not force_full_sweep
             )
             if violations:
-                return {
-                    "decision": "deny",
-                    "reason": "[Rule 0 AST Gate] Fix structural Rule 0 violations before commit/push/merge:\n- "
-                    + "\n- ".join(violations[:10]),
-                }
+                reason = "[Rule 0 AST Gate] Fix structural Rule 0 violations before commit/push/merge:\n- " + "\n- ".join(violations[:10])
+                return {"decision": "deny", "reason": record_hook_block(root, source="pre_tool_use", reason=reason, config=cfg, violations=violations)}
             diff_mode = classify_diff_guard_mode(cmd_line, cmd_worktree)
             if diff_mode is not None:
                 try:
@@ -1892,13 +1892,10 @@ def handle_hook_payload(
                         audit_root, config=audit_cfg, staged=(diff_mode == "staged")
                     )
                 except RuntimeError as exc:
-                    return {"decision": "deny", "reason": f"[Rule 0 Diff Fail-Closed] {exc}"}
+                    return {"decision": "deny", "reason": record_hook_block(root, source="pre_tool_use", reason=f"[Rule 0 Diff Fail-Closed] {exc}", config=cfg)}
                 if diff_violations:
-                    return {
-                        "decision": "deny",
-                        "reason": "[Rule 0 Diff AST Gate] Fix diff-introduced Rule 0 violations:\n- "
-                        + "\n- ".join(diff_violations[:10]),
-                    }
+                    reason = "[Rule 0 Diff AST Gate] Fix diff-introduced Rule 0 violations:\n- " + "\n- ".join(diff_violations[:10])
+                    return {"decision": "deny", "reason": record_hook_block(root, source="pre_tool_use", reason=reason, config=cfg, violations=diff_violations)}
         return {"decision": "allow"}
 
     if event_name == "Stop":
@@ -1912,7 +1909,7 @@ def handle_hook_payload(
         try:
             diff_sha = compute_code_diff_sha256(root, config=cfg)
         except RuntimeError as exc:
-            return {"decision": "continue", "reason": f"[Rule 0 Diff Fail-Closed] {exc}"}
+            return {"decision": "continue", "reason": record_hook_block(root, source="stop", reason=f"[Rule 0 Diff Fail-Closed] {exc}", config=cfg)}
         if not diff_sha:
             return {"decision": "stop"}
 
@@ -1927,11 +1924,8 @@ def handle_hook_payload(
 
         violations = audit_repo_rule0_invariants(root, config=cfg, use_cache=True)
         if violations:
-            return {
-                "decision": "continue",
-                "reason": "[Rule 0 AST Gate] Fix structural Rule 0 violations before ending turn:\n- "
-                + "\n- ".join(violations[:10]),
-            }
+            reason = "[Rule 0 AST Gate] Fix structural Rule 0 violations before ending turn:\n- " + "\n- ".join(violations[:10])
+            return {"decision": "continue", "reason": record_hook_block(root, source="stop", reason=reason, config=cfg, violations=violations)}
 
         last_user = str(payload.get("lastUserInput") or "")
         if _WORKAROUND_AUTH_RE.search(last_user):
@@ -1940,13 +1934,10 @@ def handle_hook_payload(
         try:
             diff_violations = audit_diff_rule0_invariants(root, config=cfg)
         except RuntimeError as exc:
-            return {"decision": "continue", "reason": f"[Rule 0 Diff Fail-Closed] {exc}"}
+            return {"decision": "continue", "reason": record_hook_block(root, source="stop", reason=f"[Rule 0 Diff Fail-Closed] {exc}", config=cfg)}
         if diff_violations:
-            return {
-                "decision": "continue",
-                "reason": "[Rule 0 Diff AST Gate] Fix diff-introduced Rule 0 violations before ending turn:\n- "
-                + "\n- ".join(diff_violations[:10]),
-            }
+            reason = "[Rule 0 Diff AST Gate] Fix diff-introduced Rule 0 violations before ending turn:\n- " + "\n- ".join(diff_violations[:10])
+            return {"decision": "continue", "reason": record_hook_block(root, source="stop", reason=reason, config=cfg, violations=diff_violations)}
 
         stamp_paths = _resolve_stamp_paths(root, artifact_dir)
         for p in stamp_paths:
@@ -1993,7 +1984,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--check-bundle", type=str, default=None, metavar="PATH", help="Fail-closed air-gap check on a deploy archive or directory")
     parser.add_argument("--baseline-report", action="store_true", help="Emit read-only brownfield onboarding baseline & suggested one-way ratchet config")
     parser.add_argument("--advise", action="store_true", help="Emit read-only, non-intrusive suggestions for newly applicable rule0 capabilities")
-    parser.add_argument("--json", action="store_true", help="Emit JSON output for --list-* / --baseline-report / --advise commands")
+    parser.add_argument("--friction-report", action="store_true", help="Emit read-only local friction telemetry report (DEC-010)")
+    parser.add_argument("--since", type=float, default=None, metavar="DAYS", help="Filter --friction-report to last DAYS days")
+    parser.add_argument("--json", action="store_true", help="Emit JSON output for --list-* / --baseline-report / --advise / --friction-report")
     parser.add_argument("--fail-on-swallowers", action="store_true", help="Exit non-zero if --list-* finds items")
     parser.add_argument("--repo-root", type=str, default=None, help="Target repository root")
     parser.add_argument("--config", type=str, default=None, help="Explicit path to rule0.json")
@@ -2024,6 +2017,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             args.check_bundle is not None,
             args.baseline_report,
             args.advise,
+            args.friction_report,
         ]
     )
 
@@ -2059,6 +2053,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if drift_warning:
             print(f"WARNING: {drift_warning}", file=sys.stderr)
         violations = audit_repo_rule0_invariants(root, config=cfg, use_cache=not args.no_cache)
+        record_friction_event(root, source=infer_friction_source(), tool="guard", outcome="fail" if violations else "pass", messages=violations, config=cfg)
         if violations:
             for v in violations:
                 print(f"VIOLATION: {v}")
@@ -2073,6 +2068,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         diff_violations = audit_diff_rule0_invariants(
             root, base_ref=args.base_ref, config=cfg, staged=args.staged
         )
+        record_friction_event(root, source=infer_friction_source(), tool="guard", outcome="fail" if diff_violations else "pass", messages=diff_violations, config=cfg)
         if diff_violations:
             for v in diff_violations:
                 print(f"DIFF VIOLATION: {v}")
@@ -2166,7 +2162,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             for rec in advice["recommendations"]:
                 print(f"  - [Level {rec['level']} / {rec['id']}] {rec['reason']} -> {rec['suggestion']}")
 
+    if args.friction_report:
+        fr_rc = run_friction_report_cli(root, config=cfg, as_json=args.json, since_days=args.since)
+        if fr_rc:
+            exit_code = fr_rc
+
     return exit_code
+
+
+def stats_main(argv: Optional[Sequence[str]] = None) -> int:
+    """CLI entrypoint for ``rule0 stats`` delegating to ``rule0._guard_friction``."""
+    return _stats_main(argv)
 
 
 if __name__ == "__main__":

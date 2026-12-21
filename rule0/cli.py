@@ -81,6 +81,7 @@ LEVEL_ASSETS: Dict[int, Dict[str, Tuple[str, ...]]] = {
 _DELEGATED_DESCRIPTIONS: Tuple[Tuple[str, str], ...] = (
     ("guard", "Run Rule 0 AST/diff guard, baseline report, advise, or lifecycle hooks"),
     ("check", "Alias for `rule0 guard` (defaults to --check when no guard action flag is given)"),
+    ("stats", "Show read-only local friction telemetry report (DEC-010)"),
     ("spec", "Validate/compile 5-layer SDID `spec/` trees and retrieve `--context-for`"),
     ("test-audit", "Audit unit-test timing budgets, JUnit XML reports, and static anti-patterns"),
     ("ledger", "Append/verify experiment ledger rows, P/R/F1 guard, and checkpoint vault"),
@@ -104,6 +105,7 @@ _GUARD_ACTION_FLAGS: frozenset[str] = frozenset(
         "--check-bundle",
         "--baseline-report",
         "--advise",
+        "--friction-report",
     }
 )
 
@@ -1112,6 +1114,10 @@ def _dispatch_delegated(command: str, rest: Sequence[str]) -> int:
         has_action = any(tok in _GUARD_ACTION_FLAGS for tok in argv_list)
         eff_argv = argv_list if has_action else ["--check", *argv_list]
         return guard.main(eff_argv)
+    if command == "stats":
+        from rule0 import guard
+
+        return guard.stats_main(argv_list)
     if command == "spec":
         from rule0 import spec
 
