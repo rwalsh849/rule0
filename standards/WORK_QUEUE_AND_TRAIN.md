@@ -24,15 +24,18 @@ When executing inside a stateless remote sandbox that lacks local datasets, GPUs
 ## 3. Rolling Integration Branch (`integrate/train`) & `--no-ff` Provenance
 
 1. **Preserve Constituent PR Commit SHAs (`--no-ff` ONLY — NEVER `--squash`):**
-   - Merge PRs into `integrate/train` via `git merge --no-ff` and promote `integrate/train -> main` via fast-forward (`git push origin HEAD:main`) or `--merge`.
+   - Merge PRs into `integrate/train` via `git merge --no-ff` and promote `integrate/train -> main` atomically via `python3 rule0/train.py --promote-main` (preview first with `--dry-run`) or `gh pr merge --merge`.
    - Never cherry-pick or squash integration trains — rewriting commit SHAs prevents GitHub from auto-marking constituent PRs as `MERGED`.
+   - When integration-train mode is active (`enforce_pr_integration_guard: true` with a configured integration branch, or when pushing from `integrate/*` / `batch/*`), `PreToolUse` blocks raw `git push <remote> <ref>:<default_branch>` so promotions cannot bypass the SDID promotion gate or leave `Closes #N` issues open with stale `integrated:train` labels.
 2. **Ordering Inside a Train Batch:**
    - **Slot 1:** Consolidated dependency bumps (`chore(deps)`) and runtime/CI config.
    - **Slot 2:** `priority:high` stability fixes and isolated `XS`/`S` PRs grouped by `area:*`.
    - **Slot 3:** Higher-complexity cross-cutting PRs last so a bad PR can be popped cleanly (`git reset --hard <sha-before-pr>`).
-3. **Drift Cap & Human Promotion Gate:**
+3. **Drift Cap, Human Promotion Gate & Atomic Issue Resolution:**
    - Pause auto-merging onto `integrate/train` once `>= drift_cap_prs` (default `15`) PRs or `>= 3` batches sit ahead of `origin/main`, or if `origin/main` advances out-of-band.
-   - Present the **Integration Train Manifest** and wait for explicit human approval before touching `origin/main`.
+   - Preview with `python3 rule0/train.py --promote-main --dry-run`, present the **Integration Train Manifest**, and wait for explicit human approval before touching `origin/main`.
+   - Upon explicit approval, run `python3 rule0/train.py --promote-main` (never auto-invoked during batch sweeps): it enforces fast-forward ancestry (directing diverged trains to `--merge-main`), executes `--check-promotion-gate` (and optional `--check-api-drift`), pushes `<base>:<default_branch>`, parses ONLY closing keywords (`Closes|Fixes|Resolves #N`, strictly skipping `Refs #N` / `Part of #N`), and idempotently invokes `rule0/queue.py resolve --verify-on-main`.
+   - **Server-Side Defense-in-Depth Backstop:** Wire [`enforcement/github-actions/rule0-resolve-main.yml`](../enforcement/github-actions/rule0-resolve-main.yml) on `push` to the default branch so manual terminal pushes, Web UI merges, or hookless harnesses also close landed closing-keyword issues idempotently with zero duplicate comments.
 
 ---
 

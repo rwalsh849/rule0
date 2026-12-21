@@ -13,7 +13,7 @@ import re
 import subprocess
 from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple
 
-from rule0.config import ProjectConfig, load_config
+from rule0.config import ProjectConfig, find_config_path, load_config
 
 _CONSOLIDATION_BRANCH_RE = re.compile(r"(?:^|/)(?:integrate|batch|consolidate|dependabot)", re.IGNORECASE)
 
@@ -36,6 +36,9 @@ _GH_PR_CLOSE_VALUE_FLAGS: frozenset[str] = frozenset({"-R", "--repo", "-c", "--c
 _GIT_GLOBAL_VALUE_FLAGS: frozenset[str] = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace"})
 _GIT_MERGE_VALUE_FLAGS: frozenset[str] = frozenset(
     {"-m", "-F", "--file", "-s", "--strategy", "-X", "--strategy-option", "-S"}
+)
+_GIT_PUSH_VALUE_FLAGS: frozenset[str] = frozenset(
+    {"--repo", "-o", "--push-option", "--receive-pack", "--exec"}
 )
 _SHELL_LEADING_KEYWORDS: frozenset[str] = frozenset({"do", "then", "else", "elif", "command", "env", "{"})
 _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
@@ -454,6 +457,211 @@ def _is_ff_only_git_merge(sub_args: Sequence[str]) -> bool:
     return has_ff_only
 
 
+def _resolve_git_upstream(worktree_dir: Path) -> str:
+    """Return the upstream tracking ref (e.g. ``origin/main``) for HEAD, or empty string."""
+    if not worktree_dir.exists():
+        return ""
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(worktree_dir), "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=5.0,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return proc.stdout.strip() if proc.returncode == 0 else ""
+
+
+def _resolve_default_branch_targets(
+    seg_dir: Path,
+    default_branch: Optional[str],
+) -> Tuple[str, Set[str]]:
+    if default_branch and default_branch.strip():
+        clean = default_branch.strip().removeprefix("origin/").removeprefix("refs/heads/").strip()
+        if clean:
+            return clean, {clean}
+    if seg_dir.exists():
+        for check_cmd in (
+            ["git", "-C", str(seg_dir), "symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
+            ["git", "-C", str(seg_dir), "rev-parse", "--verify", "origin/main"],
+            ["git", "-C", str(seg_dir), "rev-parse", "--verify", "origin/master"],
+        ):
+            try:
+                proc = subprocess.run(
+                    check_cmd,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=5.0,
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                continue
+            if proc.returncode == 0:
+                if check_cmd[3] == "symbolic-ref":
+                    out = proc.stdout.strip()
+                    if out.startswith("origin/"):
+                        name = out.removeprefix("origin/").strip()
+                        if name:
+                            return name, {name}
+                else:
+                    name = check_cmd[-1].removeprefix("origin/")
+                    return name, {name}
+    return "main", {"main", "master"}
+
+
+def _resolve_train_config_branches(
+    seg_dir: Path,
+    base_dir: Path,
+    *,
+    default_branch: Optional[str],
+    integration_branch: Optional[str],
+) -> Tuple[str, Optional[str]]:
+    """Return ``(configured_integration_branch, effective_default_branch)``."""
+    eff_default = default_branch
+    if integration_branch is not None:
+        clean_int = integration_branch.strip().removeprefix("origin/").removeprefix("refs/heads/").strip()
+        return clean_int, eff_default
+    for cand_dir in (seg_dir, base_dir):
+        if not cand_dir.exists():
+            continue
+        cfg_path = find_config_path(cand_dir)
+        if cfg_path is not None:
+            cfg = load_config(cand_dir, config_path=cfg_path)
+            if not eff_default and cfg.worktree.default_branch:
+                eff_default = cfg.worktree.default_branch
+            raw_int = (cfg.train.base_branch or cfg.queue.integration_branch or "").strip()
+            clean_int = raw_int.removeprefix("origin/").removeprefix("refs/heads/").strip()
+            return clean_int, eff_default
+    return "", eff_default
+
+
+def _parse_git_push_args(sub_args: Sequence[str]) -> Tuple[List[str], Dict[str, bool]]:
+    """Parse ``git push`` refspecs and key flags (excluding the remote positional arg)."""
+    flags: Dict[str, bool] = {"tags": False, "mirror": False, "all": False, "delete": False}
+    has_repo_flag = False
+    positionals: List[str] = []
+    i = 0
+    while i < len(sub_args):
+        tok = sub_args[i]
+        if tok == "--":
+            positionals.extend(sub_args[i + 1 :])
+            break
+        if tok in _GIT_PUSH_VALUE_FLAGS:
+            if tok == "--repo":
+                has_repo_flag = True
+            i += 2
+            continue
+        if tok.startswith("--repo="):
+            has_repo_flag = True
+            i += 1
+            continue
+        if tok == "--tags":
+            flags["tags"] = True
+            i += 1
+            continue
+        if tok == "--mirror":
+            flags["mirror"] = True
+            i += 1
+            continue
+        if tok == "--all":
+            flags["all"] = True
+            i += 1
+            continue
+        if tok in ("-d", "--delete"):
+            flags["delete"] = True
+            i += 1
+            continue
+        if tok.startswith("-"):
+            i += 1
+            continue
+        positionals.append(tok)
+        i += 1
+    refspecs = positionals if has_repo_flag else positionals[1:]
+    return refspecs, flags
+
+
+def _check_raw_default_branch_push(
+    sub_args: Sequence[str],
+    seg_dir: Path,
+    base_dir: Path,
+    eff_br: str,
+    *,
+    default_branch: Optional[str],
+    integration_branch: Optional[str],
+) -> Optional[str]:
+    configured_integration, eff_default = _resolve_train_config_branches(
+        seg_dir,
+        base_dir,
+        default_branch=default_branch,
+        integration_branch=integration_branch,
+    )
+    primary_default, default_targets = _resolve_default_branch_targets(seg_dir, eff_default)
+    train_mode_active = bool(configured_integration) and configured_integration not in default_targets
+    is_train_branch = eff_br.startswith(("integrate/", "batch/")) or (
+        bool(configured_integration) and eff_br == configured_integration
+    )
+
+    refspecs, flags = _parse_git_push_args(sub_args)
+    if flags["mirror"] and (train_mode_active or is_train_branch):
+        return (
+            f"[PR Integration Gate] Raw `git push --mirror` targeting default branch `{primary_default}` "
+            "is blocked while integration-train mode is active. "
+            "Promote atomically via `python3 rule0/train.py --promote-main` (preview first with `--dry-run`)."
+        )
+
+    blocked_target: Optional[str] = None
+    if refspecs:
+        for raw_spec in refspecs:
+            spec = raw_spec.lstrip("+").strip()
+            if not spec:
+                continue
+            if ":" in spec:
+                src_ref, dst_ref = spec.split(":", 1)
+                if dst_ref.strip().startswith("refs/tags/"):
+                    continue
+                src_clean = src_ref.strip().removeprefix("refs/heads/").strip()
+                dst_clean = dst_ref.strip().removeprefix("refs/heads/").strip()
+                if dst_clean in default_targets:
+                    src_is_train = src_clean.startswith(("integrate/", "batch/")) or (
+                        bool(configured_integration) and src_clean == configured_integration
+                    )
+                    if train_mode_active or is_train_branch or src_is_train:
+                        blocked_target = dst_clean
+                        break
+            else:
+                if spec.startswith("refs/tags/"):
+                    continue
+                ref_clean = spec.removeprefix("refs/heads/").strip()
+                if ref_clean == "HEAD":
+                    if eff_br in default_targets and train_mode_active:
+                        blocked_target = eff_br
+                        break
+                elif ref_clean in default_targets:
+                    if train_mode_active or is_train_branch:
+                        blocked_target = ref_clean
+                        break
+    elif not flags["tags"]:
+        if eff_br in default_targets and train_mode_active:
+            blocked_target = eff_br
+        elif is_train_branch:
+            upstream = _resolve_git_upstream(seg_dir)
+            if upstream:
+                up_branch = upstream.split("/", 1)[1] if "/" in upstream else upstream
+                if up_branch in default_targets:
+                    blocked_target = up_branch
+
+    if blocked_target:
+        return (
+            f"[PR Integration Gate] Raw `git push` to default branch `{blocked_target}` is blocked while "
+            "integration-train mode is active: raw pushes bypass the SDID promotion gate and leave "
+            "`Closes #N` issues open with stale `integrated:train` labels. "
+            "Promote atomically via `python3 rule0/train.py --promote-main` (preview first with `--dry-run`)."
+        )
+    return None
+
+
 def check_pr_integration_command_guard(
     cmd_line: str,
     worktree_dir: Path,
@@ -461,8 +669,9 @@ def check_pr_integration_command_guard(
     enforce_pr_integration: bool = True,
     enforce_dependabot_gate: bool = True,
     default_branch: Optional[str] = None,
+    integration_branch: Optional[str] = None,
 ) -> Optional[str]:
-    """Enforce mechanical `--no-ff` integration train & Dependabot-first PR close invariants."""
+    """Enforce mechanical `--no-ff` integration train, atomic promotion & Dependabot-first PR close invariants."""
     if not enforce_pr_integration and not enforce_dependabot_gate:
         return None
     base_dir = Path(os.path.abspath(str(worktree_dir)))
@@ -510,6 +719,19 @@ def check_pr_integration_command_guard(
                 if target_br:
                     inline_branches[seg_dir] = target_br
                 continue
+            if enforce_pr_integration and subcmd == "push":
+                eff_br = inline_branches.get(seg_dir) or resolve_git_branch(seg_dir)
+                push_err = _check_raw_default_branch_push(
+                    sub_args,
+                    seg_dir,
+                    base_dir,
+                    eff_br,
+                    default_branch=default_branch,
+                    integration_branch=integration_branch,
+                )
+                if push_err:
+                    return push_err
+                continue
             if enforce_pr_integration and subcmd == "merge" and any(
                 a == "--squash" or a.startswith("--squash=") for a in sub_args
             ):
@@ -555,7 +777,7 @@ def check_pr_integration_command_guard(
                         label = pr_target or eff_br
                         return (
                             f"[PR Integration Gate] Never `--squash` integration train PR `{label}`. "
-                            "Promote via `git push origin HEAD:main` or `gh pr merge --merge`."
+                            "Promote via `python3 rule0/train.py --promote-main` (or `gh pr merge --merge`)."
                         )
 
             elif enforce_dependabot_gate and pr_subcmd == "close":

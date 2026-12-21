@@ -11,7 +11,16 @@ import tempfile
 import unittest
 
 from rule0.config import load_config
-from rule0.train import CommandResult, TrainSweepError, build_parser, main as train_main, run_promotion_sdid_gate, run_sweep
+from rule0.train import (
+    CommandResult,
+    TrainSweepError,
+    build_parser,
+    extract_issue_references,
+    main as train_main,
+    promote_main,
+    run_promotion_sdid_gate,
+    run_sweep,
+)
 
 
 class TestTrainSweep(unittest.TestCase):
@@ -741,6 +750,269 @@ class TestTrainSweep(unittest.TestCase):
                     rc_pass = train_main(["--repo-dir", str(work_repo), "--check-promotion-gate"])
                 self.assertEqual(rc_pass, 0, out_buf.getvalue())
                 self.assertTrue(json.loads(out_buf.getvalue())["promotion_sdid_ok"])
+
+    def test_extract_issue_references_closing_vs_non_closing_and_alphanumeric(self) -> None:
+        sample = (
+            "feat: atomic promotion\n\n"
+            "Closes #10, fixes: #11\n"
+            "Resolves acme/app#12\n"
+            "Fixed https://github.com/acme/app/issues/13\n"
+            "Closes other/repo#99\n"
+            "Refs #10\n"
+            "Refs #20\n"
+            "Part of #21\n"
+            "Related to acme/app#22\n"
+            "Fixes UTF-8 parsing\n"
+            "```markdown\n"
+            "Closes #999\n"
+            "```\n"
+        )
+        closing, skipped = extract_issue_references(sample, github_repo="acme/app", allow_alphanumeric=False)
+        self.assertEqual(closing, ["10", "11", "12", "13"])
+        self.assertEqual(skipped, ["20", "21", "22"])
+        self.assertNotIn("99", closing)
+        self.assertNotIn("999", closing)
+        self.assertNotIn("UTF-8", closing)
+
+        # Non-GitHub tracker (alphanumeric ticket keys enabled)
+        alpha_text = "Closes ENG-142\nResolves: LOCAL-7\nRefs ENG-99\nPart of LOCAL-8\nRefs ENG-142\n"
+        a_closing, a_skipped = extract_issue_references(alpha_text, allow_alphanumeric=True)
+        self.assertEqual(a_closing, ["ENG-142", "LOCAL-7"])
+        self.assertEqual(a_skipped, ["ENG-99", "LOCAL-8"])
+
+    def test_promote_main_dry_run_and_full_execution_dual_profile_with_cli_seams(self) -> None:
+        from rule0.queue import build_parser as build_queue_parser
+        from rule0.spec import build_parser as build_spec_parser
+
+        # CLI parser validation
+        t_parser = build_parser()
+        parsed_pm = t_parser.parse_args(["--promote-main", "--dry-run", "--check-api-drift", "--base-ref", "origin/main"])
+        self.assertTrue(parsed_pm.promote_main)
+        self.assertTrue(parsed_pm.dry_run)
+        self.assertTrue(parsed_pm.check_api_drift)
+        self.assertEqual(parsed_pm.base_ref, "origin/main")
+
+        for bad_argv in (
+            ["--promote-main", "--prs", "10"],
+            ["--promote-main", "--merge-main"],
+            ["--promote-main", "--mark-integrated", "10"],
+        ):
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as cm:
+                train_main(bad_argv)
+            self.assertEqual(cm.exception.code, 2)
+
+        # Profile A (GitHub tracker, single-package) & Profile B (monorepo, local tracker with alphanumeric keys)
+        profiles = [
+            (
+                "profile_a_github",
+                {
+                    "schema_version": "1.0",
+                    "github_repo": "acme/single-app",
+                    "train": {"base_branch": "integrate/train", "compileall_targets": ["src", "scripts"]},
+                    "queue": {"tracker_backend": "github"},
+                },
+                "abc111\x1fMerge PR #42 into integrate/train\x1fMerge PR #42 into integrate/train\n\nRefs #30\n\x1e"
+                "abc222\x1ffeat: add hook\x1ffeat: add hook\n\nFixes #101\nPart of #31\n\x1e",
+                {"number": 42, "title": "feat: atomic promote", "body": "Closes #100\nRefs #32\nCloses other/repo#77"},
+                ["101", "100"],
+                ["30", "31", "32"],
+            ),
+            (
+                "profile_b_monorepo_local",
+                {
+                    "schema_version": "1.0",
+                    "train": {"base_branch": "integrate/train", "compileall_targets": ["backend"]},
+                    "queue": {"tracker_backend": "local"},
+                },
+                "def111\x1fMerge PR #88 into integrate/train\x1fMerge PR #88 into integrate/train\n\nCloses LOCAL-12\nRefs LOCAL-9\n\x1e",
+                None,
+                ["LOCAL-12"],
+                ["LOCAL-9"],
+            ),
+        ]
+
+        q_parser = build_queue_parser()
+        s_parser = build_spec_parser()
+
+        for label, cfg_doc, log_output, pr_json, expected_closing, expected_skipped in profiles:
+            with self.subTest(profile=label), tempfile.TemporaryDirectory() as td:
+                root = Path(td).resolve()
+                (root / ".agents").mkdir()
+                cfg_path = root / ".agents" / "rule0.json"
+                cfg_path.write_text(json.dumps(cfg_doc), encoding="utf-8")
+                cfg = load_config(root, config_path=cfg_path, require_config=True)
+
+                calls: list[list[str]] = []
+
+                def make_runner(captured: list[list[str]]):
+                    def _runner(cmd, cwd, env):
+                        captured.append(list(cmd))
+                        if cmd[:2] == ["git", "status"]:
+                            return CommandResult(0, stdout="")
+                        if cmd[:3] == ["git", "symbolic-ref", "--short"]:
+                            return CommandResult(0, stdout="origin/main\n")
+                        if cmd[:3] == ["git", "rev-parse", "--verify"] and cmd[3] == "origin/main":
+                            return CommandResult(0, stdout="oldmain1111111111\n")
+                        if cmd[:3] == ["git", "show-ref", "--verify"]:
+                            return CommandResult(0)
+                        if cmd[:3] == ["git", "rev-parse", "--verify"] and cmd[3] in ("origin/integrate/train", "integrate/train"):
+                            return CommandResult(0, stdout="newtrain2222222222\n")
+                        if cmd[:3] == ["git", "rev-list", "--count"]:
+                            return CommandResult(0, stdout="0\n")
+                        if cmd[:2] == ["git", "rev-parse"] and cmd[2] == "HEAD":
+                            return CommandResult(0, stdout="newtrain2222222222\n")
+                        if cmd[:3] == ["git", "merge-base", "--is-ancestor"]:
+                            return CommandResult(0)
+                        if cmd[:2] == ["git", "log"]:
+                            return CommandResult(0, stdout=log_output)
+                        if cmd[:3] == ["git", "diff", "--stat"]:
+                            return CommandResult(0, stdout=" rule0/train.py | 12 ++++++++++++\n")
+                        if cmd[:3] == ["gh", "pr", "view"]:
+                            return CommandResult(0, stdout=json.dumps(pr_json or {}))
+                        if len(cmd) >= 2 and Path(str(cmd[1])).name == "queue.py" and "resolve" in cmd:
+                            return CommandResult(
+                                0,
+                                stdout=json.dumps(
+                                    {
+                                        "resolved": expected_closing,
+                                        "already_resolved": [],
+                                        "commit": "newtrain2222222222",
+                                    }
+                                ),
+                            )
+                        return CommandResult(0, stdout="ok")
+
+                    return _runner
+
+                # 1. Dry-run previews diff, gate, closing & skipped refs WITHOUT pushing or resolving
+                dry_calls: list[list[str]] = []
+                dry_res = promote_main(
+                    base="integrate/train",
+                    dry_run=True,
+                    check_api_drift=True,
+                    repo_dir=root,
+                    config=cfg,
+                    runner=make_runner(dry_calls),
+                )
+                self.assertEqual(dry_res["status"], "dry_run")
+                self.assertTrue(dry_res["dry_run"])
+                self.assertTrue(dry_res["promotion_gate_ok"])
+                self.assertFalse(dry_res["pushed"])
+                self.assertEqual(dry_res["old_main_sha"], "oldmain1111111111")
+                self.assertEqual(dry_res["promoted_sha"], "newtrain2222222222")
+                self.assertEqual(dry_res["planned_resolve_issues"], expected_closing)
+                self.assertEqual(dry_res["resolved_issues"], [])
+                self.assertEqual(dry_res["skipped_ref_issues"], expected_skipped)
+                self.assertIn("rule0/train.py", dry_res["diff_stat"])
+                self.assertFalse(any(c[:2] == ["git", "push"] for c in dry_calls))
+                self.assertFalse(any(len(c) >= 2 and Path(str(c[1])).name == "queue.py" for c in dry_calls))
+
+                # 2. Live --promote-main runs gate BEFORE push, pushes base:main, resolves ONLY closing issues
+                live_res = promote_main(
+                    base="integrate/train",
+                    dry_run=False,
+                    check_api_drift=True,
+                    repo_dir=root,
+                    config=cfg,
+                    runner=make_runner(calls),
+                )
+                self.assertEqual(live_res["status"], "promoted")
+                self.assertFalse(live_res["dry_run"])
+                self.assertTrue(live_res["promotion_gate_ok"])
+                self.assertTrue(live_res["pushed"])
+                self.assertEqual(live_res["old_main_sha"], "oldmain1111111111")
+                self.assertEqual(live_res["promoted_sha"], "newtrain2222222222")
+                self.assertEqual(live_res["resolved_issues"], expected_closing)
+                self.assertEqual(live_res["skipped_ref_issues"], expected_skipped)
+
+                spec_idx = next(i for i, c in enumerate(calls) if len(c) >= 2 and Path(str(c[1])).name == "spec.py")
+                push_idx = next(i for i, c in enumerate(calls) if c == ["git", "push", "origin", "integrate/train:main"])
+                queue_idx = next(i for i, c in enumerate(calls) if len(c) >= 2 and Path(str(c[1])).name == "queue.py")
+                self.assertLess(spec_idx, push_idx, "Promotion gate MUST run before git push")
+                self.assertLess(push_idx, queue_idx, "git push MUST run before queue.py resolve")
+
+                # Validate generated CLI argv against real argparse parsers
+                parsed_spec = s_parser.parse_args(calls[spec_idx][2:])
+                self.assertTrue(parsed_spec.fail_on_pending_fragments)
+                self.assertTrue(parsed_spec.check_api_drift)
+                parsed_queue = q_parser.parse_args(calls[queue_idx][2:])
+                self.assertEqual(parsed_queue.command, "resolve")
+                self.assertEqual(parsed_queue.issues, expected_closing)
+                self.assertTrue(parsed_queue.verify_on_main)
+                self.assertEqual(parsed_queue.commit, "newtrain2222222222")
+
+    def test_promote_main_fail_closed_on_diverged_main_failed_gate_and_dirty_tree(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            (root / ".agents").mkdir()
+            (root / ".agents" / "rule0.json").write_text(json.dumps({"schema_version": "1.0"}), encoding="utf-8")
+            cfg = load_config(root, require_config=True)
+
+            def _base_runner(cmd, cwd, env, *, ancestor_ok=True, spec_ok=True, dirty=False, head_sha="new222"):
+                if cmd[:2] == ["git", "status"]:
+                    return CommandResult(0, stdout=" M rule0/train.py\n" if dirty else "")
+                if cmd[:3] == ["git", "symbolic-ref", "--short"]:
+                    return CommandResult(0, stdout="origin/main\n")
+                if cmd[:3] == ["git", "rev-parse", "--verify"] and cmd[3] == "origin/main":
+                    return CommandResult(0, stdout="old111\n")
+                if cmd[:3] == ["git", "show-ref", "--verify"]:
+                    return CommandResult(0)
+                if cmd[:3] == ["git", "rev-parse", "--verify"]:
+                    return CommandResult(0, stdout="new222\n")
+                if cmd[:3] == ["git", "rev-list", "--count"]:
+                    return CommandResult(0, stdout="0\n")
+                if cmd[:2] == ["git", "rev-parse"] and cmd[2] == "HEAD":
+                    return CommandResult(0, stdout=f"{head_sha}\n")
+                if cmd[:3] == ["git", "merge-base", "--is-ancestor"]:
+                    return CommandResult(0 if ancestor_ok else 1)
+                if len(cmd) >= 2 and Path(str(cmd[1])).name == "spec.py":
+                    return CommandResult(0 if spec_ok else 1, stdout="SPEC VIOLATION: pending fragment\n")
+                return CommandResult(0, stdout="")
+
+            # 1. Diverged origin/main (not ancestor) -> fails closed, directs to --merge-main, never pushes
+            div_calls: list[list[str]] = []
+
+            def diverged_runner(cmd, cwd, env):
+                div_calls.append(list(cmd))
+                return _base_runner(cmd, cwd, env, ancestor_ok=False)
+
+            with self.assertRaises(TrainSweepError) as ctx_div:
+                promote_main(base="integrate/train", repo_dir=root, config=cfg, runner=diverged_runner)
+            self.assertEqual(ctx_div.exception.details.get("stage"), "fast_forward_check")
+            self.assertIn("--merge-main", str(ctx_div.exception))
+            self.assertFalse(any(c[:2] == ["git", "push"] for c in div_calls))
+
+            # 2. Failed promotion gate -> fails closed, never pushes
+            gate_calls: list[list[str]] = []
+
+            def fail_gate_runner(cmd, cwd, env):
+                gate_calls.append(list(cmd))
+                return _base_runner(cmd, cwd, env, spec_ok=False)
+
+            with self.assertRaises(TrainSweepError) as ctx_gate:
+                promote_main(base="integrate/train", repo_dir=root, config=cfg, runner=fail_gate_runner)
+            self.assertEqual(ctx_gate.exception.details.get("stage"), "promotion_sdid_gate")
+            self.assertFalse(any(c[:2] == ["git", "push"] for c in gate_calls))
+
+            # 3. Dirty working tree -> fails closed before fetch/push
+            with self.assertRaises(TrainSweepError) as ctx_dirty:
+                promote_main(
+                    base="integrate/train",
+                    repo_dir=root,
+                    config=cfg,
+                    runner=lambda c, w, e: _base_runner(c, w, e, dirty=True),
+                )
+            self.assertIn("dirty", str(ctx_dirty.exception).lower())
+
+            # 4. HEAD != <base> SHA -> fails closed so promotion gate validates the exact promoted commit
+            with self.assertRaises(TrainSweepError) as ctx_head:
+                promote_main(
+                    base="integrate/train",
+                    repo_dir=root,
+                    config=cfg,
+                    runner=lambda c, w, e: _base_runner(c, w, e, head_sha="other999"),
+                )
+            self.assertEqual(ctx_head.exception.details.get("stage"), "head_alignment")
 
 
 if __name__ == "__main__":
