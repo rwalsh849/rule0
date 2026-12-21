@@ -914,13 +914,74 @@ def _resolve_ledger_paths(
     return resolved_files
 
 
+def _extract_canonical_ledger_status(
+    row: Mapping[str, Any],
+    *,
+    ctx: str,
+    valid_statuses: frozenset[str],
+) -> Tuple[Optional[str], Optional[str]]:
+    raw_status = row.get("status")
+    has_outcome = "outcome" in row and row["outcome"] is not None
+    raw_outcome = row.get("outcome")
+
+    if raw_status is None:
+        if has_outcome:
+            return None, (
+                f"[LedgerSchemaDrift] {ctx}: uses 'outcome': {raw_outcome!r} without canonical 'status' field; "
+                "migrate to canonical 'status'"
+            )
+        return None, (
+            f"[LedgerSchemaDrift] {ctx}: missing required canonical 'status' field "
+            f"(expected one of {sorted(valid_statuses)})"
+        )
+    if not isinstance(raw_status, str):
+        return None, f"[LedgerSchemaDrift] {ctx}: field 'status' must be a string, got {type(raw_status).__name__}"
+
+    status = raw_status.strip()
+    if not status:
+        if has_outcome:
+            return None, (
+                f"[LedgerSchemaDrift] {ctx}: uses 'outcome': {raw_outcome!r} with blank 'status' field; "
+                "migrate to canonical 'status'"
+            )
+        return None, (
+            f"[LedgerSchemaDrift] {ctx}: blank canonical 'status' field "
+            f"(expected one of {sorted(valid_statuses)})"
+        )
+    if status not in valid_statuses:
+        if status.lower() in valid_statuses:
+            return None, (
+                f"[LedgerSchemaDrift] {ctx}: non-canonical status casing {raw_status!r}; "
+                f"use lowercase 'status': {status.lower()!r}"
+            )
+        return None, (
+            f"[LedgerSchemaDrift] {ctx}: invalid canonical 'status' {raw_status!r} "
+            f"(expected one of {sorted(valid_statuses)})"
+        )
+
+    if has_outcome:
+        if not isinstance(raw_outcome, str):
+            return status, (
+                f"[LedgerSchemaDrift] {ctx}: field 'outcome' must be a string when present, "
+                f"got {type(raw_outcome).__name__}"
+            )
+        outcome = raw_outcome.strip()
+        if outcome and outcome.lower() in valid_statuses and outcome != status:
+            return status, (
+                f"[LedgerSchemaDrift] {ctx}: carries 'outcome': {raw_outcome!r} conflicting with canonical "
+                f"'status': {status!r}; align to canonical 'status' field"
+            )
+
+    return status, None
+
+
 def _load_ledger_outcomes(
     ledger_files: Sequence[Path],
     errors: List[str],
     *,
     check_prf1: bool = True,
 ) -> Dict[str, Set[str]]:
-    from rule0.ledger import check_metrics_prf1_consistency, load_ledger_entries
+    from rule0.ledger import VALID_RUN_STATUSES, check_metrics_prf1_consistency, load_ledger_entries
 
     outcomes: Dict[str, Set[str]] = {}
     for lp in ledger_files:
@@ -934,16 +995,23 @@ def _load_ledger_outcomes(
             continue
         for idx, row in enumerate(rows, start=1):
             rid = str(row["run_id"]).strip()
-            out_val = str(row.get("outcome") or row.get("status") or "").strip().lower()
+            row_label = f"{lp.name} Row {idx} ({rid})"
+            status_val, drift_err = _extract_canonical_ledger_status(
+                row,
+                ctx=row_label,
+                valid_statuses=VALID_RUN_STATUSES,
+            )
+            if drift_err is not None:
+                errors.append(drift_err)
             bucket = outcomes.setdefault(rid, set())
-            if out_val:
-                bucket.add(out_val)
+            if status_val:
+                bucket.add(status_val)
             if check_prf1:
                 errors.extend(
                     check_metrics_prf1_consistency(
                         row.get("metrics"),
                         run_id=rid,
-                        row_label=f"{lp.name} Row {idx} ({rid})",
+                        row_label=row_label,
                     )
                 )
     return outcomes
