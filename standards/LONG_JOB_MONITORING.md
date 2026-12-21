@@ -20,14 +20,16 @@ Whenever an agent launches a long-running local or cloud job (GPU training, clou
 
 ---
 
-## 3. Monitoring Protocol
+## 3. Active Periodic Monitoring
 
 1. **Immediate Post-Launch Health Check (`+3–5 min`):**
    - Use your harness's non-blocking timer/wakeup mechanism (never a blocking shell `sleep` loop where non-blocking scheduling exists) to verify:
      - The compute process/instance is still running,
      - A fresh heartbeat/telemetry artifact shows forward progress (`processed > 0` or active downloading/epoch progress),
      - Zero early exit tracebacks exist in logs.
-2. **Sustained Monitoring Until Completion:**
-   - Schedule periodic follow-up checks (`10–15 min` cadence checking PID liveness and log/heartbeat progress for **cloud jobs and detached local jobs**; reactive completion wakeups for shorter harness-managed local background tasks) until the job reaches a terminal state (`completed` or `failed`) and any ephemeral cloud instance terminates, or until the user explicitly tells you to stop monitoring.
+2. **Sustained Monitoring via Lightweight Watcher Delegation (`10–15 min` Cadence):**
+   - **No Recurring Timers on Heavy or Two-Model Main Sessions:** When subagent or background delegation is available, **NEVER** attach recurring `10–15 min` cron/timer wakeups directly to a heavy main session (`> 100k` context) or a two-model Plan–Execute session. Why: when a research, evaluation, or ops session accumulates `200k–500k` tokens (especially under short executor prompt-cache TTLs or Plan ↔ Execute model switches), every `10–15 min` scheduled wakeup triggers a `0%`-cache cold reload of the full conversation history just to run a 2-line liveness check — producing extreme uncached-input-to-output ratios (up to `~60:1`) and burning quota on idle polling.
+   - **Delegate to a Lightweight Single-Model Watcher (`< 20k` Context):** Delegate sustained periodic monitoring of **cloud jobs and detached local jobs** to a dedicated, lightweight, single-model watcher (e.g., a small lightweight/flash-tier subagent or detached local watcher process initialized with `< 20k` context: PID/job ID, log/heartbeat paths, and stall thresholds). The watcher polls PID/cloud status and log/heartbeat progress every `10–15 min` and notifies the parent session **once** upon terminal completion (`completed`), failure (`failed`), Spot/preemption interruption, or stall/anomaly. (For shorter harness-managed local background tasks, rely on reactive completion wakeups rather than periodic timers; in harnesses without subagent delegation, run sustained `10–15 min` polling from a dedicated fresh lightweight single-model session rather than an accumulated coding/research tab.)
+   - **Terminal Coverage:** Keep monitoring active until the job reaches a terminal state (`completed` or `failed`) and any ephemeral cloud instance terminates, or until the user explicitly tells you to stop monitoring.
 3. **Fail-Closed Crash & Preemption Triage:**
-   - On early termination, stall, or Spot/preemption interruption: fetch logs, heartbeat state, and provider termination reason, diagnose root cause, and either fix + re-validate or escalate with full evidence.
+   - Delegation never relaxes fail-closed triage: on early termination, stall, or Spot/preemption interruption, the watcher MUST capture and surface full logs, heartbeat state, and provider termination reason to the parent session so the agent diagnoses root cause and either fixes + re-validates or escalates with full evidence.
