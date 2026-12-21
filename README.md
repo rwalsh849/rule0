@@ -48,7 +48,7 @@ Any single CLI (`guard.py`, `spec.py`, `ledger.py`, `queue.py`) also runs standa
 Paste this prompt into your AI coding agent inside any new or existing ("brownfield") repository (pick Level 1, 2, or 3 — defaults to Level 1 unless you ask for more):
 
 ```markdown
-Attach https://github.com/rwalsh849/rule0.git as a Git submodule at `.rule0` pinned to `v0.16.6`,
+Attach https://github.com/rwalsh849/rule0.git as a Git submodule at `.rule0` pinned to `v0.16.7`,
 then follow `.rule0/skills/adopt-rule0/SKILL.md` at **Level 1** (or specify Level 2 / Level 3):
 1. Discover this repo's layout and generate a minimal `.agents/rule0.json` (only sections needed for
    the chosen level; plus `.agents/skills.json` and, if using Antigravity, `.agents/plugins.json`).
@@ -66,7 +66,7 @@ Stop and present the baseline report and verification output for review before c
 
 ```bash
 git submodule add https://github.com/rwalsh849/rule0.git .rule0
-git -C .rule0 checkout v0.16.6
+git -C .rule0 checkout v0.16.7
 python3 .rule0/rule0/guard.py --repo-root . --baseline-report --json
 sh .rule0/enforcement/git-hooks/install_hooks.sh
 ```
@@ -76,12 +76,12 @@ sh .rule0/enforcement/git-hooks/install_hooks.sh
 If your team prefers avoiding Git submodules, install the console scripts (`rule0-guard`, `rule0-test-audit`, `rule0-spec`, `rule0-ledger`, `rule0-split-audit`, `rule0-queue`, `rule0-train`, `rule0-worktree`, `rule0-bootstrap`) directly from the pinned tag:
 
 ```bash
-pip install "git+https://github.com/rwalsh849/rule0.git@v0.16.6"
+pip install "git+https://github.com/rwalsh849/rule0.git@v0.16.7"
 # or run ephemerally with uvx:
-uvx --from "git+https://github.com/rwalsh849/rule0.git@v0.16.6" rule0-guard --repo-root . --check
+uvx --from "git+https://github.com/rwalsh849/rule0.git@v0.16.7" rule0-guard --repo-root . --check
 ```
 
-*(Note: `pip` / `uvx` installs the pure-stdlib Python CLIs only; Markdown `standards/`, `skills/`, and portable Git hooks still come from mounting `.rule0/`. To call the hosted CI workflow without a submodule, pass `rule0_path: ""` and optionally `rule0_ref: v0.16.6`.)*
+*(Note: `pip` / `uvx` installs the pure-stdlib Python CLIs only; Markdown `standards/`, `skills/`, and portable Git hooks still come from mounting `.rule0/`. To call the hosted CI workflow without a submodule, pass `rule0_path: ""` and optionally `rule0_ref: v0.16.7`.)*
 
 *(Language scope: built-in AST rules in `rule0/guard.py` target Python source trees; polyglot repositories enforce language-native rules via `extra_check_commands` such as `tsc`/`eslint`/`clippy`, `spec.source_extensions`, and `rule0-test-audit --junit-xml`. In Antigravity, the optional `Stop` hook is a single-bounce nudge to avoid infinite loops — portable Git hooks and CI remain the airtight gates.)*
 

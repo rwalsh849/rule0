@@ -2,6 +2,17 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
+## 0.16.7 — Fix `[SpecForbiddenImport]` False Positives From Package `source_roots` & Stdlib Shadowing
+
+- **Guarded `source_roots` Import Probing (`rule0/_spec_analysis.py`, `spec/capabilities/CAP-003.md`, `tests/test_spec.py` — PR #66):**
+  - Added `_is_non_package_source_root()` so `audit_spec_graph_imports_impl()` only includes repo-confined directories with no `__init__.py` on themselves or any ancestor under `repo_root` as `sys.path` import roots (excluding Python packages such as `backend/app/`, `backend/pipeline/`, and `wiki_core/` while preserving PEP 517 `src/`-layout and standalone `backend/` roots).
+  - Updated `_module_to_candidate_relpaths()` to keep direct repo-root candidates unconditional while probing `source_roots`-prefixed candidates only for non-relative imports (`level == 0`), non-stdlib top-level module names (`parts[0] not in sys.stdlib_module_names`), and existing files on disk (`(repo_root / cand).is_file()`).
+  - Added 3 regression tests covering phantom non-existent paths, subpackage/ancestor + stdlib shadowing (plus virtual `sqlite3` boundary glob enforcement), and non-package `source_root` stdlib guards alongside PEP 517 `src/` and `backend/` fail-closed checks.
+
+### Upgrade Notes
+- **Drop-in backwards compatible** with `v0.16.6`.
+- **P0 bug fix:** Eliminates false-positive `[SpecForbiddenImport]` violations on stdlib, third-party, and internal imports in repositories whose `strict_src_dirs` / `scan_dirs` include Python package directories (reproduced at 2,882 false positives on `museumsearch` → `0`). Real forbidden imports — including repo-root, PEP 517 `src/`/`backend/`, relative, and virtual stdlib boundary (`sqlite3.py` / `torch.py`) imports — continue to fail closed.
+
 ## 0.16.6 — Detached Launch Standard for Long Local Jobs
 
 - **Detached Launch Policy for Long Local Jobs (`standards/LONG_JOB_MONITORING.md` — PR #65):**
