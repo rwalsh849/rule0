@@ -92,7 +92,9 @@
         "max_module_lines": { "type": ["integer", "null"], "minimum": 50, "default": null },
         "friction_telemetry": { "type": "boolean", "default": false },
         "friction_thrash_threshold": { "type": "integer", "minimum": 1, "default": 5 },
-        "friction_thrash_window_minutes": { "type": "integer", "minimum": 1, "default": 15 }
+        "friction_thrash_window_minutes": { "type": "integer", "minimum": 1, "default": 15 },
+        "context_compact_hint_tokens": { "type": "integer", "minimum": 0, "default": 200000 },
+        "context_cold_reload_hint_min_count": { "type": "integer", "minimum": 0, "default": 3 }
       }
     },
     "queue": {
