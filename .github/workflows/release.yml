@@ -188,6 +188,35 @@ jobs:
             sha256sum -c SHA256SUMS.txt
           )
 
+      - name: Smoke-test built wheel in isolated venv & clean temp repo
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${RUNNER_TEMP:-}" ]; then
+            echo "ERROR: RUNNER_TEMP must be set for isolated wheel smoke verification." >&2
+            exit 1
+          fi
+          rm -rf "$RUNNER_TEMP/wheel-smoke-venv" "$RUNNER_TEMP/wheel-smoke-repo"
+          trap 'rm -rf "$RUNNER_TEMP/wheel-smoke-venv" "$RUNNER_TEMP/wheel-smoke-repo"' EXIT
+          shopt -s nullglob
+          wheels=(dist/*.whl)
+          if [ "${#wheels[@]}" -ne 1 ]; then
+            echo "ERROR: Expected exactly 1 wheel in dist/, found ${#wheels[@]}" >&2
+            exit 1
+          fi
+          python3 -m venv "$RUNNER_TEMP/wheel-smoke-venv"
+          "$RUNNER_TEMP/wheel-smoke-venv/bin/python" -m pip install --no-cache-dir --no-deps --no-index dist/*.whl
+          mkdir -p "$RUNNER_TEMP/wheel-smoke-repo/src"
+          printf 'def ok() -> int:\n    return 1\n' > "$RUNNER_TEMP/wheel-smoke-repo/src/app.py"
+          git -C "$RUNNER_TEMP/wheel-smoke-repo" init -q
+          (
+            cd "$RUNNER_TEMP/wheel-smoke-repo"
+            unset PYTHONPATH
+            "$RUNNER_TEMP/wheel-smoke-venv/bin/rule0" --version
+            "$RUNNER_TEMP/wheel-smoke-venv/bin/rule0" init --level 1 --harness claude,cursor,codex,antigravity
+            "$RUNNER_TEMP/wheel-smoke-venv/bin/rule0" check --no-cache
+          )
+
       - name: Upload attested Python distributions for downstream PyPI job
         uses: actions/upload-artifact@v4
         with:
