@@ -28,13 +28,13 @@
 | ID | Title | Status | Owner Node | Tier | Schemas | Decisions | Contracts |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | `CAP-001` | Fail-Closed Config & Manifest Validation | `active` | `config_core` | `core` | spec/schemas/rule0_config.schema.json | DEC-001, DEC-002, DEC-004, DEC-006 | spec/contracts/CONTRACT-001-plugin-security.md |
-| `CAP-002` | Rule 0 AST/Diff Guard, Air-Gap & Non-Intrusive Advisor | `active` | `guard_engine` | `service` | spec/schemas/rule0_config.schema.json | DEC-001, DEC-002, DEC-003, DEC-004, DEC-005, DEC-006 | spec/contracts/CONTRACT-001-plugin-security.md, spec/contracts/CONTRACT-002-release-and-upgrade.md |
+| `CAP-002` | Rule 0 AST/Diff Guard, Air-Gap & Non-Intrusive Advisor | `active` | `guard_engine` | `service` | spec/schemas/rule0_config.schema.json | DEC-001, DEC-002, DEC-003, DEC-004, DEC-005, DEC-006, DEC-010 | spec/contracts/CONTRACT-001-plugin-security.md, spec/contracts/CONTRACT-002-release-and-upgrade.md |
 | `CAP-003` | Clean-Room SDID Validator, Compiler & Surgical Context Retrieval | `active` | `spec_engine` | `domain` | spec/schemas/rule0_config.schema.json | DEC-001, DEC-002, DEC-004, DEC-005, DEC-007, DEC-008, DEC-009 | - |
 | `CAP-004` | Append-Only Experiment Ledger & Integrity-Checked Checkpoint Vault | `active` | `ledger_engine` | `data` | - | DEC-001, DEC-004 | - |
 | `CAP-005` | Pluggable Multi-Worker Issue Tracker & Work Queue | `active` | `queue_tracker` | `service` | spec/schemas/issue_record.schema.json, spec/schemas/rule0_config.schema.json | DEC-001, DEC-004, DEC-006 | spec/contracts/CONTRACT-001-plugin-security.md |
 | `CAP-006` | Rolling `--no-ff` Integration Train Orchestrator | `active` | `train_engine` | `service` | spec/schemas/rule0_config.schema.json | DEC-001, DEC-004 | - |
 | `CAP-007` | Safe Worktree Lifecycle & Session Bootstrap | `active` | `worktree_runtime` | `runtime` | spec/schemas/rule0_config.schema.json | DEC-001, DEC-004, DEC-006 | spec/contracts/CONTRACT-002-release-and-upgrade.md |
-| `CAP-008` | Unified Top-Level CLI & Option A Asset Materialization | `active` | `cli_entrypoint` | `interface` | spec/schemas/rule0_config.schema.json | DEC-001, DEC-006 | spec/contracts/CONTRACT-002-release-and-upgrade.md |
+| `CAP-008` | Unified Top-Level CLI & Option A Asset Materialization | `active` | `cli_entrypoint` | `interface` | spec/schemas/rule0_config.schema.json | DEC-001, DEC-006, DEC-010 | spec/contracts/CONTRACT-002-release-and-upgrade.md |
 
 ## Decisions & Reopen Triggers
 
@@ -49,6 +49,7 @@
 | `DEC-007` | Tamper-Evident SDID Compliance Snapshots & Tag-Verified Spec Versioning | `provisional` | CAP-003 | doc:spec/capabilities/CAP-003.md, doc:spec/contracts/CONTRACT-002-release-and-upgrade.md, doc:standards/SDID.md, issue:127, test:tests/test_ledger.py, test:tests/test_spec.py | An external regulatory standard requires a signed attestation envelope (e.g., Sigstore/SLSA/in-toto) beyond Git tags and SHA-256 manifests; Multi-repository federated specs require cross-repo composite spec_tree_sha256 digests |
 | `DEC-008` | Clean-Room Multi-Language Specification Contracts & Conformance Suite | `provisional` | CAP-003 | doc:spec/capabilities/CAP-003.md, doc:spec/decisions/DEC-005.md, doc:standards/SDID.md, issue:131 | Native language plugins (TypeScript/ESLint, Rust/Clippy/dylint, Go/go/analysis) require additional AST rule categories beyond the core Rule 0 invariant catalog; A new agent harness hook wire protocol emerges beyond Antigravity and Claude Code requiring additional contract schemas |
 | `DEC-009` | Three-Way Design-Test-Code Parity — Test-Node AST Traceability, Negative Invariant Checks & Mutation Audit | `provisional` | CAP-003 | doc:skills/spec-distill-and-audit/SKILL.md, doc:spec/capabilities/CAP-003.md, doc:spec/decisions/DEC-008.md, doc:standards/SDID.md, issue:131, issue:133 | Non-Python test runners (TypeScript/Vitest, Go testing, Rust cargo test) require structured test-node resolvers beyond Python AST; AST negative-assertion heuristics produce >5% false positives on valid adversarial tests requiring explicit opt-in assertion markers |
+| `DEC-010` | Opt-In Local Friction Telemetry, Developer Stats & Thrash Circuit-Breaker Advisory | `provisional` | CAP-002, CAP-008 | doc:spec/capabilities/CAP-002.md, doc:spec/capabilities/CAP-008.md, doc:spec/decisions/DEC-003.md, doc:standards/RULE0.md, issue:135 | Multi-worktree concurrent hook writes show JSONL line-interleaving contention requiring OS file locking or per-PID log sharding; Empirical usage shows the default thrash window (5 blocks in 15m) triggers >10% false advisories during normal brownfield refactoring |
 
 ## Pending Decisions & Open Questions
 
@@ -88,6 +89,10 @@
 | `DEC-009` | `provisional` | Never allow status: mitigated hazards or provisional -> accepted ADRs with non-empty anti_specs to pass parity without negative/failure-mode test coverage |
 | `DEC-009` | `provisional` | Never duplicate executable spec/conformance/ fixtures outside DEC-008 |
 | `DEC-009` | `provisional` | Never treat file-level test existence alone as proof that a specific invariant or HAZ-* regression test still exists |
+| `DEC-010` | `provisional` | Never introduce a spec_engine -> guard_engine import to emit friction events |
+| `DEC-010` | `provisional` | Never log raw shell commands, file contents, source diffs, or credentials inside friction telemetry records |
+| `DEC-010` | `provisional` | Never present friction counts as an agent optimization score that encourages silencing checks or weakening tests (Goodhart's Law) |
+| `DEC-010` | `provisional` | Never send remote telemetry, crash reports, or usage analytics outside the local repository |
 
 ## Historical PR / Issue Reconstruction Traceability
 
@@ -100,6 +105,7 @@
 | `issue` | `13` | CAP-004 | - |
 | `issue` | `131` | CAP-003 | DEC-008 |
 | `issue` | `133` | CAP-003 | DEC-009 |
+| `issue` | `135` | CAP-002, CAP-008 | DEC-010 |
 | `issue` | `16` | CAP-005 | DEC-004 |
 | `issue` | `17` | CAP-005 | - |
 | `issue` | `18` | CAP-003 | DEC-004 |
