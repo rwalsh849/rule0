@@ -119,6 +119,16 @@
       "anti_spec": "Never rely on a hand-maintained spec_version without fail-closed verification of spec_tree_sha256 against the corresponding spec-v* Git tag",
       "decision_id": "DEC-007",
       "status": "provisional"
+    },
+    {
+      "anti_spec": "Never hardcode fragile regex parsers in rule0/ to approximate non-Python ASTs",
+      "decision_id": "DEC-008",
+      "status": "provisional"
+    },
+    {
+      "anti_spec": "Never require reading rule0/*.py source code to implement or pass spec/conformance/ fixtures",
+      "decision_id": "DEC-008",
+      "status": "provisional"
     }
   ],
   "capabilities": [
@@ -193,7 +203,8 @@
         "DEC-002",
         "DEC-004",
         "DEC-005",
-        "DEC-007"
+        "DEC-007",
+        "DEC-008"
       ],
       "id": "CAP-003",
       "owner_node": "spec_engine",
@@ -204,7 +215,9 @@
       "source_issues": [
         "111",
         "112",
+        "121",
         "127",
+        "131",
         "18",
         "34",
         "38",
@@ -348,7 +361,7 @@
     "spec/contracts/CONTRACT-002-release-and-upgrade.md"
   ],
   "coverage": {
-    "issue_count": 18,
+    "issue_count": 20,
     "issues": {
       "111": {
         "capabilities": [
@@ -357,6 +370,12 @@
         "decisions": []
       },
       "112": {
+        "capabilities": [
+          "CAP-003"
+        ],
+        "decisions": []
+      },
+      "121": {
         "capabilities": [
           "CAP-003"
         ],
@@ -375,6 +394,14 @@
           "CAP-004"
         ],
         "decisions": []
+      },
+      "131": {
+        "capabilities": [
+          "CAP-003"
+        ],
+        "decisions": [
+          "DEC-008"
+        ]
       },
       "16": {
         "capabilities": [
@@ -561,8 +588,10 @@
     "source_issues": [
       "111",
       "112",
+      "121",
       "127",
       "13",
+      "131",
       "16",
       "17",
       "18",
@@ -821,6 +850,33 @@
       "source_prs": [],
       "status": "provisional",
       "title": "Tamper-Evident SDID Compliance Snapshots & Tag-Verified Spec Versioning"
+    },
+    {
+      "anti_specs": [
+        "Never hardcode fragile regex parsers in rule0/ to approximate non-Python ASTs",
+        "Never require reading rule0/*.py source code to implement or pass spec/conformance/ fixtures"
+      ],
+      "capabilities": [
+        "CAP-003"
+      ],
+      "evidence_refs": [
+        "doc:spec/capabilities/CAP-003.md",
+        "doc:spec/decisions/DEC-005.md",
+        "doc:standards/SDID.md",
+        "issue:131"
+      ],
+      "id": "DEC-008",
+      "path": "spec/decisions/DEC-008.md",
+      "reopen_triggers": [
+        "Native language plugins (TypeScript/ESLint, Rust/Clippy/dylint, Go/go/analysis) require additional AST rule categories beyond the core Rule 0 invariant catalog",
+        "A new agent harness hook wire protocol emerges beyond Antigravity and Claude Code requiring additional contract schemas"
+      ],
+      "source_issues": [
+        "131"
+      ],
+      "source_prs": [],
+      "status": "provisional",
+      "title": "Clean-Room Multi-Language Specification Contracts & Conformance Suite"
     }
   ],
   "nodes": [

@@ -805,6 +805,12 @@ class TestPrIntegrationPushGuard(unittest.TestCase):
                     "git push origin main",
                     "git push --repo=origin HEAD:main",
                     "git push --mirror origin",
+                    "git push origin --all",
+                    "git push --all origin",
+                    "git push --all",
+                    "git push origin --branches",
+                    "git push --branches origin",
+                    "git push --branches",
                     "git checkout -b batch/weekly && git push origin HEAD:main",
                 ):
                     deny = check_pr_integration_command_guard(blocked_cmd, root)
@@ -967,8 +973,14 @@ class TestPrIntegrationPushGuard(unittest.TestCase):
             _git(root, "add", ".")
             _git(root, "commit", "-m", "chore: initial commit")
 
-            # 1. Level 1/2 minimal config with no integrate/train ref allows raw main pushes
-            for allowed_cmd in ("git push", "git push origin main", "git push origin HEAD:main"):
+            # 1. Level 1/2 minimal config with no integrate/train ref allows raw main pushes (including --all/--branches)
+            for allowed_cmd in (
+                "git push",
+                "git push origin main",
+                "git push origin HEAD:main",
+                "git push origin --all",
+                "git push origin --branches",
+            ):
                 self.assertIsNone(
                     check_pr_integration_command_guard(allowed_cmd, root),
                     msg=f"Level 1 repo without integrate/train should allow: {allowed_cmd}",
@@ -1000,7 +1012,13 @@ class TestPrIntegrationPushGuard(unittest.TestCase):
 
             # 2. Local refs/heads/integrate/train activates train-mode raw-push block
             _git(root, "branch", "integrate/train")
-            for blocked_cmd in ("git push", "git push origin main", "git push origin HEAD:main"):
+            for blocked_cmd in (
+                "git push",
+                "git push origin main",
+                "git push origin HEAD:main",
+                "git push origin --all",
+                "git push origin --branches",
+            ):
                 deny = check_pr_integration_command_guard(blocked_cmd, root)
                 self.assertIsNotNone(deny, msg=f"Expected deny when refs/heads/integrate/train exists: {blocked_cmd}")
                 assert deny is not None
