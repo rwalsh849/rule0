@@ -327,6 +327,64 @@ class TestTestAudit(unittest.TestCase):
             self.assertIn("ERROR: Test directory does not exist", err_buf2.getvalue())
             self.assertNotIn("Traceback", err_buf2.getvalue())
 
+    def test_static_scan_catches_aliased_sleep_imports_and_asyncio_delay_kwarg(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            tdir = root / "tests"
+            tdir.mkdir()
+            (tdir / "test_aliased_sleeps.py").write_text(
+                "import asyncio\n"
+                "import asyncio as aio\n"
+                "import time as t\n"
+                "from asyncio import sleep as async_sleep\n"
+                "from time import sleep as s\n"
+                "\n"
+                "def test_sync_sleep_aliases():\n"
+                "    t.sleep(1)\n"
+                "    s(0.5)\n"
+                "    ready = False\n"
+                "    while not ready:\n"
+                "        s(0.05)\n"
+                "\n"
+                "async def test_async_sleep_aliases_and_delay_kwarg():\n"
+                "    await aio.sleep(1)\n"
+                "    await asyncio.sleep(delay=0.5)\n"
+                "    await aio.sleep(result='ok', delay=0.4)\n"
+                "    await async_sleep(delay=0.3)\n"
+                "    await asyncio.sleep(delay=0.05)\n"
+                "    done = False\n"
+                "    while not done:\n"
+                "        await aio.sleep(delay=0.05)\n",
+                encoding="utf-8",
+            )
+            (tdir / "test_unrelated_sleep_helpers.py").write_text(
+                "class _FakeClock:\n"
+                "    def sleep(self, secs: float) -> None:\n"
+                "        pass\n"
+                "\n"
+                "def sleep(secs: float) -> None:\n"
+                "    pass\n"
+                "\n"
+                "def test_unrelated_sleep_not_flagged():\n"
+                "    clock = _FakeClock()\n"
+                "    clock.sleep(5)\n"
+                "    sleep(5)\n",
+                encoding="utf-8",
+            )
+            viols = audit_test_files_static(root, test_dirs=("tests",), max_sleep_seconds=0.2)
+            sleep_viols = [v for v in viols if "[TestSleepCall]" in v]
+            poll_viols = [v for v in viols if "[TestWaitPollingLoop]" in v]
+
+            self.assertTrue(any("`t.sleep(1.0)`" in v for v in sleep_viols), sleep_viols)
+            self.assertTrue(any("`s(0.5)`" in v for v in sleep_viols), sleep_viols)
+            self.assertTrue(any("`aio.sleep(1.0)`" in v for v in sleep_viols), sleep_viols)
+            self.assertTrue(any("`asyncio.sleep(0.5)`" in v for v in sleep_viols), sleep_viols)
+            self.assertTrue(any("`aio.sleep(0.4)`" in v for v in sleep_viols), sleep_viols)
+            self.assertTrue(any("`async_sleep(0.3)`" in v for v in sleep_viols), sleep_viols)
+            self.assertEqual(len(sleep_viols), 6, sleep_viols)
+            self.assertEqual(len(poll_viols), 2, poll_viols)
+            self.assertFalse(any("test_unrelated_sleep_helpers.py" in v for v in viols), viols)
+
 
 if __name__ == "__main__":
     unittest.main()
