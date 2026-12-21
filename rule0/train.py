@@ -375,6 +375,8 @@ def _run_validation_suite(
     tests: Sequence[str],
     xdist_workers: int,
     skip_full_tests: bool,
+    *,
+    skip_pending_check: bool = False,
 ) -> Tuple[bool, Dict[str, Any]]:
     tcfg = cfg.train
     existing_targets = [t for t in tcfg.compileall_targets if (repo_dir / t).exists()]
@@ -396,6 +398,24 @@ def _run_validation_suite(
             _format_cmd_failure(rule0_cmd, rule0_res),
             details={"stage": "rule0", "rule0_ok": False},
         )
+
+    if cfg.spec.enforce_promotion_sdid_gate and not skip_pending_check:
+        spec_script = _resolve_helper_script(repo_dir, None, "spec.py")
+        if not spec_script.is_file():
+            raise TrainSweepError(
+                f"SDID spec script not found: {spec_script}",
+                details={"stage": "pending_fragments", "rule0_ok": True},
+            )
+        pending_cmd: List[str] = [python_exe, str(spec_script), "--repo-root", str(repo_dir)]
+        if cfg.config_path is not None:
+            pending_cmd.extend(["--config", str(cfg.config_path)])
+        pending_cmd.append("--check-pending-fragments")
+        pending_res = runner(pending_cmd, repo_dir, None)
+        if pending_res.returncode != 0:
+            raise TrainSweepError(
+                _format_cmd_failure(pending_cmd, pending_res),
+                details={"stage": "pending_fragments", "rule0_ok": True},
+            )
 
     for cmd_tokens in tcfg.extra_validation_commands:
         _run_checked(
@@ -474,15 +494,18 @@ def run_promotion_sdid_gate(
     spec_cmd: List[str] = [py, str(spec_script), "--repo-root", str(resolved_repo)]
     if cfg.config_path is not None:
         spec_cmd.extend(["--config", str(cfg.config_path)])
-    spec_cmd.extend(["--check", "--check-index-fresh", "--check-graph-imports"])
-    if cfg.spec.enforce_declared_depends_on:
-        spec_cmd.append("--strict-undeclared-deps")
-    spec_cmd.append("--check-module-coverage")
-    if cfg.spec.enforce_unique_module_ownership:
+    spec_cmd.extend(
+        [
+            "--check",
+            "--check-index-fresh",
+            "--check-graph-imports",
+            "--strict-undeclared-deps",
+            "--check-module-coverage",
+        ]
+    )
+    if cfg.spec.enforce_unique_module_ownership or cfg.spec.enforce_promotion_sdid_gate:
         spec_cmd.append("--disallow-ambiguous-ownership")
-    if cfg.spec.enforce_polyglot_roots:
-        spec_cmd.append("--check-polyglot-roots")
-    spec_cmd.append("--fail-on-pending-fragments")
+    spec_cmd.extend(["--check-polyglot-roots", "--check-pending-fragments", "--fail-on-pending-fragments"])
     if check_api_drift:
         spec_cmd.extend(["--check-api-drift", "--base-ref", eff_base_ref])
 
@@ -490,7 +513,8 @@ def run_promotion_sdid_gate(
     if spec_res.returncode != 0:
         remediation = (
             f"Promotion SDID gate refused promotion. If unmerged fragments remain in {cfg.spec.pending_dir!r}, "
-            f"run `{py} {spec_script} --repo-root . --defrag` (and fold any prose fragments) before promoting."
+            f"run `{py} {spec_script} --repo-root . --defrag --base-ref {eff_base_ref}` "
+            "(and fold any prose fragments) before promoting."
         )
         raise TrainSweepError(
             f"{_format_cmd_failure(spec_cmd, spec_res)}\n{remediation}",
@@ -524,6 +548,7 @@ def run_sweep(
     merge_main: bool = False,
     check_promotion_gate: bool = False,
     check_api_drift: bool = False,
+    base_ref: Optional[str] = None,
     drift_cap_prs: Optional[int] = None,
     repo_dir: Optional[Path] = None,
     config: Optional[ProjectConfig] = None,
@@ -578,6 +603,7 @@ def run_sweep(
             "drift_cap_reached": projected >= int(eff_drift),
             "origin_main_ahead": int(sync_info["origin_main_ahead"]),
             "rule0_ok": None,
+            "promotion_sdid_gate_required": bool(cfg.spec.enforce_promotion_sdid_gate and not check_promotion_gate),
             "pushed": False,
             "planned_push": bool(push),
             "planned_mark_integrated": clean_issues,
@@ -586,7 +612,7 @@ def run_sweep(
     merged_prs: List[int] = []
     train_sha = pre_sweep_sha
     promotion_sdid_gate: Optional[Dict[str, Any]] = None
-    run_sdid_gate = bool(check_promotion_gate or (merge_main and cfg.spec.enforce_promotion_sdid_gate))
+    run_sdid_gate = bool(check_promotion_gate)
     try:
         for pr in clean_prs:
             train_sha = _retarget_and_merge_pr(
@@ -601,13 +627,20 @@ def run_sweep(
             )
             merged_prs.append(pr)
         rule0_ok, pytest_summary = _run_validation_suite(
-            runner, resolved_repo, py, cfg, tests, int(eff_xdist), skip_full_tests
+            runner,
+            resolved_repo,
+            py,
+            cfg,
+            tests,
+            int(eff_xdist),
+            skip_full_tests,
+            skip_pending_check=run_sdid_gate,
         )
         if run_sdid_gate:
             promotion_sdid_gate = run_promotion_sdid_gate(
                 repo_dir=resolved_repo,
                 config=cfg,
-                base_ref=str(sync_info["default_ref"]),
+                base_ref=base_ref or str(sync_info["default_ref"]),
                 check_api_drift=check_api_drift,
                 python_exe=py,
                 runner=runner,
@@ -673,6 +706,7 @@ def run_sweep(
         "rule0_ok": rule0_ok,
         "pytest_summary": pytest_summary,
         "promotion_sdid_gate": promotion_sdid_gate,
+        "promotion_sdid_gate_required": bool(cfg.spec.enforce_promotion_sdid_gate and not run_sdid_gate),
         "pushed": pushed,
         "marked_issues": marked_issues,
         "unlocked_issues": unlocked_issues,
@@ -689,9 +723,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--skip-retarget", action="store_true")
     parser.add_argument("--push", action="store_true")
     parser.add_argument("--mark-integrated", nargs="*", type=str, default=[])
-    parser.add_argument("--merge-main", action="store_true")
-    parser.add_argument("--check-promotion-gate", action="store_true", help="Run fail-closed SDID promotion gate checks before promoting to the default branch")
-    parser.add_argument("--check-api-drift", action="store_true", help="With --merge-main or --check-promotion-gate, also enforce spec.py --check-api-drift against the default branch")
+    parser.add_argument("--merge-main", action="store_true", help="Sync origin/<default_branch> into <base> via --no-ff merge when ahead mid-sprint")
+    parser.add_argument("--check-promotion-gate", action="store_true", help="Run fail-closed SDID promotion gate checks before promoting <base> to the default branch")
+    parser.add_argument("--check-api-drift", action="store_true", help="With --check-promotion-gate, also enforce spec.py --check-api-drift against --base-ref (or origin/<default_branch>)")
+    parser.add_argument("--base-ref", default=None, help="Optional base git ref for --check-promotion-gate / --check-api-drift (default: origin/<default_branch>)")
     parser.add_argument("--drift-cap-prs", type=int, default=None)
     parser.add_argument("--repo-dir", default=".")
     parser.add_argument("--config", default=None)
@@ -704,8 +739,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parser.parse_args(argv)
     if not args.prs and not args.check_promotion_gate:
         parser.error("--prs is required unless --check-promotion-gate is specified")
-    if args.check_api_drift and not (args.merge_main or args.check_promotion_gate):
-        parser.error("--check-api-drift requires --merge-main or --check-promotion-gate")
+    if args.check_api_drift and not args.check_promotion_gate:
+        parser.error("--check-api-drift requires --check-promotion-gate")
+    if args.base_ref and not args.check_promotion_gate:
+        parser.error("--base-ref requires --check-promotion-gate")
     try:
         repo_path = Path(args.repo_dir).resolve()
         cfg = load_config(repo_path, config_path=Path(args.config) if args.config else None)
@@ -713,6 +750,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             summary = run_promotion_sdid_gate(
                 repo_dir=repo_path,
                 config=cfg,
+                base_ref=args.base_ref,
                 check_api_drift=args.check_api_drift,
             )
         else:
@@ -729,6 +767,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 merge_main=args.merge_main,
                 check_promotion_gate=args.check_promotion_gate,
                 check_api_drift=args.check_api_drift,
+                base_ref=args.base_ref,
                 drift_cap_prs=args.drift_cap_prs,
                 repo_dir=repo_path,
                 config=cfg,
