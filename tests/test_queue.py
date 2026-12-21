@@ -1992,10 +1992,34 @@ class TestSpecFirstQueueEnforcement(unittest.TestCase):
             spec_first_tiers=("core", "service"),
             tracker=tr,
         )
-        # Non-normative research path (unmapped in system_graph.json) passes even when spec_first_tiers=()
+        # Unmapped source path under scan_dirs fails closed by default (DEC-015), and passes when explicitly ignored
+        with self.assertRaises(WorkQueueError) as ctx_unmapped_research:
+            create_issue(
+                "local",
+                self.single_cfg,
+                "",
+                title="Run offline ablation script",
+                body="Research exploration",
+                mode="greenlit-cloud",
+                files=["scripts/research_ablation.py"],
+                repo_dir=self.repo_root,
+                default_branch="main",
+                workflow_mode="spec_first",
+                spec_first_tiers=(),
+                tracker=tr,
+            )
+        self.assertIn("[SpecFirstMissingRef]", str(ctx_unmapped_research.exception))
+
+        single_cfg_ignore_scripts = dataclasses.replace(
+            self.single_cfg,
+            spec=dataclasses.replace(
+                self.single_cfg.spec,
+                module_coverage_ignore_globs=("**/__init__.py", "scripts/**"),
+            ),
+        )
         i_research = create_issue(
             "local",
-            self.single_cfg,
+            single_cfg_ignore_scripts,
             "",
             title="Run offline ablation script",
             body="Research exploration",
@@ -2025,13 +2049,18 @@ class TestSpecFirstQueueEnforcement(unittest.TestCase):
         spec_fields["workflow_mode"] = "spec_first"
         spec_fields["spec_first_tiers"] = ("core", "service")
         cfg_with_spec_first = dataclasses.replace(self.single_cfg, spec=types.SimpleNamespace(**spec_fields))
+        spec_fields_ignore_scripts = dict(spec_fields, module_coverage_ignore_globs=("**/__init__.py", "scripts/**"))
+        cfg_with_spec_first_ignore_scripts = dataclasses.replace(
+            self.single_cfg,
+            spec=types.SimpleNamespace(**spec_fields_ignore_scripts),
+        )
 
         for issue_id, cfg_obj, br_name in (
             (i_cap["id"], cfg_with_spec_first, "feat/cap1"),
             (i_contract_haz["id"], self.mono_cfg, "feat/wire"),
             (i_exempt_tier["id"], cfg_with_spec_first, "feat/eval"),
             (i_exempt_area["id"], self.mono_cfg, "feat/ui"),
-            (i_research["id"], cfg_with_spec_first, "feat/research"),
+            (i_research["id"], cfg_with_spec_first_ignore_scripts, "feat/research"),
         ):
             kw = (
                 {"workflow_mode": "spec_first", "spec_first_tiers": ("core", "service")}

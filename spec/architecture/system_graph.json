@@ -102,7 +102,7 @@
         "worktree_runtime"
       ],
       "capabilities": ["CAP-005"],
-      "module_globs": ["rule0/tracker.py", "rule0/queue.py"]
+      "module_globs": ["rule0/tracker.py", "rule0/queue.py", "rule0/_queue_*.py"]
     },
     {
       "id": "train_engine",
