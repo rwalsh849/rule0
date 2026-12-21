@@ -1,0 +1,115 @@
+{
+  "schema_version": "1.0",
+  "suite": "ledger_schema_drift",
+  "description": "Declarative conformance cases for canonical experiment ledger row status validation (spec/schemas/ledger_row.schema.json).",
+  "cases": [
+    {
+      "id": "led-valid-promoted",
+      "description": "Canonical lowercase status 'promoted' passes with zero drift issues.",
+      "input": { "run_id": "run-001", "status": "promoted" },
+      "expected": { "canonical_status": "promoted", "issue_count": 0 }
+    },
+    {
+      "id": "led-valid-rejected-dead-end",
+      "description": "Canonical lowercase status 'rejected_dead_end' passes.",
+      "input": { "run_id": "run-002", "status": "rejected_dead_end" },
+      "expected": { "canonical_status": "rejected_dead_end", "issue_count": 0 }
+    },
+    {
+      "id": "led-valid-matching-legacy-outcome",
+      "description": "Matching legacy 'outcome' alongside canonical 'status' passes.",
+      "input": { "run_id": "run-003", "status": "baseline", "outcome": "baseline" },
+      "expected": { "canonical_status": "baseline", "issue_count": 0 }
+    },
+    {
+      "id": "led-invalid-outcome-only",
+      "description": "Legacy 'outcome' field without canonical 'status' fails closed.",
+      "input": { "run_id": "run-004", "outcome": "promoted" },
+      "expected": {
+        "canonical_status": null,
+        "issue_count": 1,
+        "error_contains": "[LedgerSchemaDrift]"
+      }
+    },
+    {
+      "id": "led-invalid-missing-status",
+      "description": "Row missing both 'status' and 'outcome' fails closed.",
+      "input": { "run_id": "run-005" },
+      "expected": {
+        "canonical_status": null,
+        "issue_count": 1,
+        "error_contains": "missing required canonical 'status'"
+      }
+    },
+    {
+      "id": "led-invalid-blank-status",
+      "description": "Blank whitespace-only 'status' fails closed.",
+      "input": { "run_id": "run-006", "status": "   " },
+      "expected": {
+        "canonical_status": null,
+        "issue_count": 1,
+        "error_contains": "blank canonical 'status'"
+      }
+    },
+    {
+      "id": "led-invalid-non-string-status",
+      "description": "Non-string 'status' value fails closed.",
+      "input": { "run_id": "run-007", "status": 123 },
+      "expected": {
+        "canonical_status": null,
+        "issue_count": 1,
+        "error_contains": "must be a string"
+      }
+    },
+    {
+      "id": "led-invalid-uppercase-status",
+      "description": "Non-canonical uppercase casing for valid status fails closed.",
+      "input": { "run_id": "run-008", "status": "PROMOTED" },
+      "expected": {
+        "canonical_status": null,
+        "issue_count": 1,
+        "error_contains": "non-canonical status casing"
+      }
+    },
+    {
+      "id": "led-invalid-unknown-status-enum",
+      "description": "Status outside VALID_RUN_STATUSES fails closed.",
+      "input": { "run_id": "run-009", "status": "winner" },
+      "expected": {
+        "canonical_status": null,
+        "issue_count": 1,
+        "error_contains": "invalid canonical 'status'"
+      }
+    },
+    {
+      "id": "led-invalid-conflicting-outcome",
+      "description": "Conflicting 'outcome' retains valid canonical status while failing closed with [LedgerSchemaDrift].",
+      "input": { "run_id": "run-010", "status": "ablation", "outcome": "promoted" },
+      "expected": {
+        "canonical_status": "ablation",
+        "issue_count": 1,
+        "error_contains": "conflicting with canonical"
+      }
+    },
+    {
+      "id": "led-invalid-non-string-outcome",
+      "description": "Non-string 'outcome' alongside valid 'status' fails closed while returning canonical status.",
+      "input": { "run_id": "run-011", "status": "pareto_tradeoff", "outcome": 42 },
+      "expected": {
+        "canonical_status": "pareto_tradeoff",
+        "issue_count": 1,
+        "error_contains": "must be a string when present"
+      }
+    },
+    {
+      "id": "led-invalid-non-object-row",
+      "description": "Non-mapping ledger row fails closed.",
+      "input": ["not", "an", "object"],
+      "expected": {
+        "canonical_status": null,
+        "issue_count": 1,
+        "error_contains": "must be a JSON object/mapping"
+      }
+    }
+  ]
+}

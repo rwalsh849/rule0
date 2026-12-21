@@ -1,0 +1,92 @@
+{
+  "title": "Experiment Ledger Row Record (ledger.jsonl)",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["run_id", "status"],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "enum": ["1.0"],
+      "description": "Strict ledger row schema version emitted by upsert_experiment_run."
+    },
+    "run_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Unique non-empty experiment run identifier within the ledger file."
+    },
+    "timestamp_utc": {
+      "type": "string",
+      "description": "ISO-8601 UTC timestamp string (YYYY-MM-DDTHH:MM:SSZ)."
+    },
+    "suite": {
+      "type": "string",
+      "description": "Logical experiment suite name (defaults to ledger parent directory name)."
+    },
+    "title": {
+      "type": "string",
+      "description": "Human-readable experiment summary."
+    },
+    "status": {
+      "type": "string",
+      "enum": ["promoted", "baseline", "pareto_tradeoff", "ablation", "rejected_dead_end"],
+      "description": "Canonical lowercase run status; legacy 'outcome'-only or mismatched values fail closed with [LedgerSchemaDrift]."
+    },
+    "outcome": {
+      "type": ["string", "null"],
+      "description": "Deprecated legacy metadata field; if non-null, must be a string and must not conflict with canonical 'status'."
+    },
+    "git_commit_sha": {
+      "type": "string",
+      "description": "Git HEAD commit SHA recorded for provenance (empty if unavailable)."
+    },
+    "git_branch": {
+      "type": "string",
+      "description": "Git branch name recorded for provenance."
+    },
+    "git_tree_dirty": {
+      "type": "boolean",
+      "description": "Whether watched paths had uncommitted or untracked changes when the run executed."
+    },
+    "code_diff_sha256": {
+      "type": "string",
+      "description": "SHA-256 digest of watched-path diff/untracked state when git_tree_dirty is true."
+    },
+    "params": {
+      "type": "object",
+      "description": "Hyperparameters and run configuration (finite JSON values only)."
+    },
+    "metrics": {
+      "type": "object",
+      "description": "Finite numeric/structured metrics; matching <prefix>{precision,recall,f1}<suffix> triples are verified against their harmonic mean."
+    },
+    "model_artifact_sha256s": {
+      "type": "object",
+      "additionalProperties": { "type": "string" },
+      "description": "Map of artifact basename to lowercase hex SHA-256 digest."
+    },
+    "split_audit": {
+      "type": "object",
+      "description": "Optional embedded split_audit provenance block conforming to spec/schemas/split_audit.schema.json."
+    },
+    "phase": {
+      "type": "string",
+      "description": "Optional scoping label used by ledger.split_audit_required_phases / split_audit_exempt_phases."
+    },
+    "run_kind": {
+      "type": "string",
+      "description": "Optional scoping label used by ledger.split_audit_required_run_kinds / split_audit_exempt_run_kinds."
+    },
+    "hypothesis": {
+      "type": "string",
+      "description": "Optional experiment hypothesis."
+    },
+    "finding": {
+      "type": "string",
+      "description": "Optional summary of empirical outcome."
+    },
+    "notes": {
+      "type": "string",
+      "description": "Optional free-form operator notes."
+    }
+  }
+}

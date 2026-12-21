@@ -1,0 +1,33 @@
+{
+  "title": "SDID No-Spec-Change Acknowledgement Manifest (spec/.sdid_ack.json)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["diff_sha256", "no_spec_change"],
+  "properties": {
+    "diff_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Exact lowercase SHA-256 of non-spec <merge-base>..HEAD git diff excluding spec_dir, pending_dir, and .sdid_ack.json."
+    },
+    "no_spec_change": {
+      "type": ["string", "boolean"],
+      "description": "Non-empty rationale string, or true paired with a non-empty 'rationale' string."
+    },
+    "rationale": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Non-empty rationale string (required when no_spec_change is true; also emitted by --defrag)."
+    },
+    "source_fragments": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "description": "Repo-relative paths of pending no_spec_change fragments consolidated by --defrag."
+    },
+    "nodes": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "minLength": 1 },
+      "description": "Optional non-empty allowlist of system_graph.json node IDs covered by this acknowledgement."
+    }
+  }
+}

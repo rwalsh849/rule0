@@ -1,0 +1,125 @@
+{
+  "schema_version": "1.0",
+  "suite": "dockerignore_airgap",
+  "description": "Declarative conformance cases for .dockerignore dev-governance air-gap verification.",
+  "cases": [
+    {
+      "id": "di-no-dockerfile",
+      "description": "Repo without any Dockerfile passes with zero violations.",
+      "input": {
+        "files": {
+          "src/app.py": "print('ok')\n"
+        },
+        "forbidden_prefixes": [".rule0/", ".agents/", "docs/agents/"]
+      },
+      "expected": {
+        "violation_count": 0,
+        "error_contains": []
+      }
+    },
+    {
+      "id": "di-valid-root-exclusions",
+      "description": "Root .dockerignore excluding all forbidden dev-governance paths passes.",
+      "input": {
+        "files": {
+          "Dockerfile": "FROM python:3.12-slim\nCOPY . /app\n",
+          ".dockerignore": ".rule0/\n.agents/\ndocs/agents/\n"
+        },
+        "forbidden_prefixes": [".rule0/", ".agents/", "docs/agents/"]
+      },
+      "expected": {
+        "violation_count": 0,
+        "error_contains": []
+      }
+    },
+    {
+      "id": "di-valid-wildcard-and-parent",
+      "description": "Parent directory exclusion (docs) and globstar (**/.agents/**) satisfy air-gap rules.",
+      "input": {
+        "files": {
+          "Dockerfile": "FROM python:3.12-slim\nCOPY . /app\n",
+          ".dockerignore": "**/.rule0/**\n.agents/**\ndocs/\n"
+        },
+        "forbidden_prefixes": [".rule0/", ".agents/", "docs/agents/"]
+      },
+      "expected": {
+        "violation_count": 0,
+        "error_contains": []
+      }
+    },
+    {
+      "id": "di-missing-dockerignore",
+      "description": "Dockerfile present with no .dockerignore fails closed.",
+      "input": {
+        "files": {
+          "Dockerfile": "FROM python:3.12-slim\nCOPY . /app\n"
+        },
+        "forbidden_prefixes": [".rule0/", ".agents/", "docs/agents/"]
+      },
+      "expected": {
+        "violation_count": 1,
+        "error_contains": ["[DockerignoreAirgap]", "without .dockerignore"]
+      }
+    },
+    {
+      "id": "di-missing-one-prefix",
+      "description": ".dockerignore omitting docs/agents fails closed.",
+      "input": {
+        "files": {
+          "Dockerfile": "FROM python:3.12-slim\n",
+          ".dockerignore": ".rule0\n.agents\n"
+        },
+        "forbidden_prefixes": [".rule0/", ".agents/", "docs/agents/"]
+      },
+      "expected": {
+        "violation_count": 1,
+        "error_contains": ["[DockerignoreAirgap]", "docs/agents"]
+      }
+    },
+    {
+      "id": "di-negation-reinclusion",
+      "description": "Re-including an excluded forbidden directory via '!' negation fails closed.",
+      "input": {
+        "files": {
+          "Dockerfile": "FROM python:3.12-slim\n",
+          ".dockerignore": ".rule0/\n.agents/\ndocs/agents/\n!.agents/\n"
+        },
+        "forbidden_prefixes": [".rule0/", ".agents/", "docs/agents/"]
+      },
+      "expected": {
+        "violation_count": 1,
+        "error_contains": ["[DockerignoreAirgap]", ".agents", "negation"]
+      }
+    },
+    {
+      "id": "di-negation-subpath-reinclusion",
+      "description": "Allowlist negation '!**' after '*' re-includes forbidden paths unless re-excluded.",
+      "input": {
+        "files": {
+          "Dockerfile": "FROM python:3.12-slim\n",
+          ".dockerignore": "*\n!.\n.rule0/\n"
+        },
+        "forbidden_prefixes": [".rule0/", ".agents/", "docs/agents/"]
+      },
+      "expected": {
+        "violation_count": 2,
+        "error_contains": ["[DockerignoreAirgap]", ".agents", "docs/agents"]
+      }
+    },
+    {
+      "id": "di-nested-dockerfile-local-override",
+      "description": "Local Dockerfile.prod.dockerignore overrides root .dockerignore for that Dockerfile.",
+      "input": {
+        "files": {
+          "deploy/Dockerfile.prod": "FROM python:3.12-slim\n",
+          "deploy/Dockerfile.prod.dockerignore": ".rule0/\n.agents/\n"
+        },
+        "forbidden_prefixes": [".rule0/", ".agents/", "docs/agents/"]
+      },
+      "expected": {
+        "violation_count": 1,
+        "error_contains": ["[DockerignoreAirgap]", "deploy/Dockerfile.prod.dockerignore", "docs/agents"]
+      }
+    }
+  ]
+}

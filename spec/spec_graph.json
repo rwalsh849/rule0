@@ -123,12 +123,12 @@
     {
       "anti_spec": "Never hardcode fragile regex parsers in rule0/ to approximate non-Python ASTs",
       "decision_id": "DEC-008",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never require reading rule0/*.py source code to implement or pass spec/conformance/ fixtures",
       "decision_id": "DEC-008",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never allow status: mitigated hazards or provisional -> accepted ADRs with non-empty anti_specs to pass parity without negative/failure-mode test coverage",
@@ -220,7 +220,9 @@
     {
       "contracts": [
         "spec/contracts/CONTRACT-001-plugin-security.md",
-        "spec/contracts/CONTRACT-002-release-and-upgrade.md"
+        "spec/contracts/CONTRACT-002-release-and-upgrade.md",
+        "spec/contracts/CONTRACT-003-ast-invariants.md",
+        "spec/contracts/CONTRACT-004-hook-protocols.md"
       ],
       "decisions": [
         "DEC-001",
@@ -256,7 +258,9 @@
       "title": "Rule 0 AST/Diff Guard, Air-Gap & Non-Intrusive Advisor"
     },
     {
-      "contracts": [],
+      "contracts": [
+        "spec/contracts/CONTRACT-005-sdid-frontmatter-and-defrag.md"
+      ],
       "decisions": [
         "DEC-001",
         "DEC-002",
@@ -270,7 +274,9 @@
       "owner_node": "spec_engine",
       "path": "spec/capabilities/CAP-003.md",
       "schemas": [
-        "spec/schemas/rule0_config.schema.json"
+        "spec/schemas/rule0_config.schema.json",
+        "spec/schemas/sdid_ack.schema.json",
+        "spec/schemas/spec_graph.schema.json"
       ],
       "source_issues": [
         "111",
@@ -309,7 +315,11 @@
       "id": "CAP-004",
       "owner_node": "ledger_engine",
       "path": "spec/capabilities/CAP-004.md",
-      "schemas": [],
+      "schemas": [
+        "spec/schemas/ledger_row.schema.json",
+        "spec/schemas/locked_checkpoints.schema.json",
+        "spec/schemas/split_audit.schema.json"
+      ],
       "source_issues": [
         "124",
         "13",
@@ -423,7 +433,10 @@
   ],
   "contracts": [
     "spec/contracts/CONTRACT-001-plugin-security.md",
-    "spec/contracts/CONTRACT-002-release-and-upgrade.md"
+    "spec/contracts/CONTRACT-002-release-and-upgrade.md",
+    "spec/contracts/CONTRACT-003-ast-invariants.md",
+    "spec/contracts/CONTRACT-004-hook-protocols.md",
+    "spec/contracts/CONTRACT-005-sdid-frontmatter-and-defrag.md"
   ],
   "coverage": {
     "issue_count": 23,
@@ -955,9 +968,13 @@
       ],
       "evidence_refs": [
         "doc:spec/capabilities/CAP-003.md",
+        "doc:spec/contracts/CONTRACT-003-ast-invariants.md",
+        "doc:spec/contracts/CONTRACT-004-hook-protocols.md",
+        "doc:spec/contracts/CONTRACT-005-sdid-frontmatter-and-defrag.md",
         "doc:spec/decisions/DEC-005.md",
         "doc:standards/SDID.md",
-        "issue:131"
+        "issue:131",
+        "test:tests/test_conformance.py"
       ],
       "id": "DEC-008",
       "path": "spec/decisions/DEC-008.md",
@@ -969,8 +986,11 @@
         "131"
       ],
       "source_prs": [],
-      "status": "provisional",
-      "title": "Clean-Room Multi-Language Specification Contracts & Conformance Suite"
+      "status": "accepted",
+      "title": "Clean-Room Multi-Language Specification Contracts & Conformance Suite",
+      "verification_tests": [
+        "tests/test_conformance.py"
+      ]
     },
     {
       "anti_specs": [
@@ -1266,6 +1286,43 @@
       "type": "object"
     },
     {
+      "path": "spec/schemas/ledger_row.schema.json",
+      "properties": [
+        "code_diff_sha256",
+        "finding",
+        "git_branch",
+        "git_commit_sha",
+        "git_tree_dirty",
+        "hypothesis",
+        "metrics",
+        "model_artifact_sha256s",
+        "notes",
+        "outcome",
+        "params",
+        "phase",
+        "run_id",
+        "run_kind",
+        "schema_version",
+        "split_audit",
+        "status",
+        "suite",
+        "timestamp_utc",
+        "title"
+      ],
+      "title": "Experiment Ledger Row Record (ledger.jsonl)",
+      "type": "object"
+    },
+    {
+      "path": "spec/schemas/locked_checkpoints.schema.json",
+      "properties": [
+        "locks",
+        "schema_version",
+        "suite"
+      ],
+      "title": "Locked Checkpoint Vault Manifest (locked_checkpoints.json)",
+      "type": "object"
+    },
+    {
       "path": "spec/schemas/rule0_config.schema.json",
       "properties": [
         "github_repo",
@@ -1281,6 +1338,58 @@
         "worktree"
       ],
       "title": "Rule 0 Project Configuration Manifest (.agents/rule0.json)",
+      "type": "object"
+    },
+    {
+      "path": "spec/schemas/sdid_ack.schema.json",
+      "properties": [
+        "diff_sha256",
+        "no_spec_change",
+        "nodes",
+        "rationale",
+        "source_fragments"
+      ],
+      "title": "SDID No-Spec-Change Acknowledgement Manifest (spec/.sdid_ack.json)",
+      "type": "object"
+    },
+    {
+      "path": "spec/schemas/spec_graph.schema.json",
+      "properties": [
+        "anti_specs",
+        "capabilities",
+        "contracts",
+        "coverage",
+        "decisions",
+        "hazards",
+        "nodes",
+        "pending_decisions",
+        "schema_version",
+        "schemas",
+        "spec_dir"
+      ],
+      "title": "Compiled SDID Spec Graph Index (spec/spec_graph.json)",
+      "type": "object"
+    },
+    {
+      "path": "spec/schemas/split_audit.schema.json",
+      "properties": [
+        "audit_sha256",
+        "content_hash_overlaps",
+        "eval_count",
+        "eval_groups",
+        "eval_split_manifest_sha256",
+        "group_overlaps",
+        "hash_algorithm",
+        "issues",
+        "overlap_samples",
+        "perceptual_overlaps",
+        "schema_version",
+        "train_count",
+        "train_groups",
+        "train_split_manifest_sha256",
+        "zero_leakage_verified"
+      ],
+      "title": "Split-Leakage Audit Provenance Block (split_audit)",
       "type": "object"
     },
     {

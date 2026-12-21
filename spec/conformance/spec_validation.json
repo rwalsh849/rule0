@@ -1,0 +1,199 @@
+{
+  "schema_version": "1.0",
+  "suite": "spec_validation",
+  "description": "Declarative conformance cases for strict YAML-subset frontmatter parsing, system_graph.json validation, and pending-fragment --defrag folding & removal (CONTRACT-005).",
+  "cases": [
+    {
+      "id": "yaml-valid-scalars-and-lists",
+      "description": "Parses scalars, inline lists, block lists, comments, and quoted escapes cleanly.",
+      "kind": "frontmatter",
+      "input": {
+        "markdown": "---\nid: DEC-001\ncount: 42\nratio: 0.75\nenabled: true\nnote: \"line1\\nline2\"\nquote: 'it''s ok'\ntags: [alpha, beta]\nitems:\n  - first # trailing comment\n  - second\n---\n\n## Context\nHello world.\n"
+      },
+      "expected": {
+        "ok": true,
+        "frontmatter": {
+          "id": "DEC-001",
+          "count": 42,
+          "ratio": 0.75,
+          "enabled": true,
+          "note": "line1\nline2",
+          "quote": "it's ok",
+          "tags": ["alpha", "beta"],
+          "items": ["first", "second"]
+        },
+        "headings": ["## Context"]
+      }
+    },
+    {
+      "id": "yaml-invalid-missing-opening-delimiter",
+      "description": "Frontmatter missing opening '---' on line 1 fails closed.",
+      "kind": "frontmatter",
+      "input": { "markdown": "id: DEC-001\n---\nbody\n" },
+      "expected": { "ok": false, "error_contains": "Missing opening '---'" }
+    },
+    {
+      "id": "yaml-invalid-unclosed-frontmatter",
+      "description": "Frontmatter missing closing '---' fails closed.",
+      "kind": "frontmatter",
+      "input": { "markdown": "---\nid: DEC-001\nbody without closer\n" },
+      "expected": { "ok": false, "error_contains": "Unclosed YAML frontmatter" }
+    },
+    {
+      "id": "yaml-invalid-tab-indentation",
+      "description": "Tab character in leading indentation fails closed.",
+      "kind": "frontmatter",
+      "input": { "markdown": "---\nitems:\n\t- bad\n---\n" },
+      "expected": { "ok": false, "error_contains": "Tab indentation is forbidden" }
+    },
+    {
+      "id": "yaml-invalid-duplicate-key",
+      "description": "Duplicate top-level key fails closed.",
+      "kind": "frontmatter",
+      "input": { "markdown": "---\nid: DEC-001\nid: DEC-002\n---\n" },
+      "expected": { "ok": false, "error_contains": "Duplicate frontmatter key" }
+    },
+    {
+      "id": "yaml-invalid-non-finite-nan",
+      "description": "Non-finite NaN literal fails closed.",
+      "kind": "frontmatter",
+      "input": { "markdown": "---\nscore: NaN\n---\n" },
+      "expected": { "ok": false, "error_contains": "Non-finite numeric literal" }
+    },
+    {
+      "id": "yaml-invalid-non-finite-inf",
+      "description": "Non-finite +inf literal fails closed.",
+      "kind": "frontmatter",
+      "input": { "markdown": "---\nscore: +inf\n---\n" },
+      "expected": { "ok": false, "error_contains": "Non-finite numeric literal" }
+    },
+    {
+      "id": "yaml-invalid-inline-list-trailing-comma",
+      "description": "Trailing comma in inline list fails closed.",
+      "kind": "frontmatter",
+      "input": { "markdown": "---\ntags: [a, b,]\n---\n" },
+      "expected": { "ok": false, "error_contains": "Trailing comma" }
+    },
+    {
+      "id": "yaml-invalid-inline-list-nested",
+      "description": "Nested collection inside inline list fails closed.",
+      "kind": "frontmatter",
+      "input": { "markdown": "---\ntags: [a, [b]]\n---\n" },
+      "expected": { "ok": false, "error_contains": "Nested collections" }
+    },
+    {
+      "id": "yaml-invalid-mixed-scalar-and-mapping-list",
+      "description": "Mixing scalar and mapping list items under one key fails closed.",
+      "kind": "frontmatter",
+      "input": { "markdown": "---\nitems:\n  - plain\n  - key: val\n---\n" },
+      "expected": { "ok": false, "error_contains": "Cannot mix scalar and mapping" }
+    },
+    {
+      "id": "spec-graph-invalid-cycle",
+      "description": "Cyclic depends_on in system_graph.json fails closed.",
+      "kind": "system_graph",
+      "input": {
+        "nodes": [
+          {
+            "id": "alpha",
+            "name": "Alpha",
+            "tier": "core",
+            "purpose": "Node A",
+            "depends_on": ["beta"],
+            "forbidden_deps": [],
+            "capabilities": ["CAP-001"]
+          },
+          {
+            "id": "beta",
+            "name": "Beta",
+            "tier": "domain",
+            "purpose": "Node B",
+            "depends_on": ["alpha"],
+            "forbidden_deps": [],
+            "capabilities": []
+          }
+        ]
+      },
+      "expected": { "ok": false, "error_contains": "cycle" }
+    },
+    {
+      "id": "spec-graph-invalid-tier",
+      "description": "Unknown node tier outside the allowed enum fails closed.",
+      "kind": "system_graph",
+      "input": {
+        "nodes": [
+          {
+            "id": "alpha",
+            "name": "Alpha",
+            "tier": "invalid_tier",
+            "purpose": "Node A",
+            "depends_on": [],
+            "forbidden_deps": [],
+            "capabilities": ["CAP-001"]
+          }
+        ]
+      },
+      "expected": { "ok": false, "error_contains": "tier" }
+    },
+    {
+      "id": "defrag-fold-append-and-remove",
+      "description": "Purely-structured pending delta removes an old reopen_trigger and appends a new one deterministically.",
+      "kind": "defrag",
+      "input": {
+        "initial_decision_reopen_triggers": ["Old trigger"],
+        "fragment_name": "001-update-dec.md",
+        "fragment_frontmatter": {
+          "kind": "delta",
+          "targets": ["DEC-001"],
+          "source_pr": 12,
+          "resolve_reopen_triggers": ["Old trigger"],
+          "reopen_triggers": ["New trigger"],
+          "source_prs": [12]
+        }
+      },
+      "expected": {
+        "ok": true,
+        "folded_fragments": ["spec/pending/001-update-dec.md"],
+        "final_reopen_triggers": ["New trigger"],
+        "final_source_prs": ["12"],
+        "fragment_deleted": true
+      }
+    },
+    {
+      "id": "defrag-fail-removing-last-required-trigger",
+      "description": "Removing the sole reopen_trigger from a DEC-* without appending a replacement fails closed.",
+      "kind": "defrag",
+      "input": {
+        "initial_decision_reopen_triggers": ["Only trigger"],
+        "fragment_name": "002-empty-trigger.md",
+        "fragment_frontmatter": {
+          "kind": "delta",
+          "targets": ["DEC-001"],
+          "resolve_reopen_triggers": ["Only trigger"]
+        }
+      },
+      "expected": {
+        "ok": false,
+        "error_contains": "required non-empty field 'reopen_triggers'"
+      }
+    },
+    {
+      "id": "defrag-fail-missing-removal-target",
+      "description": "Removing a reopen_trigger that does not exist in target DEC-* fails closed.",
+      "kind": "defrag",
+      "input": {
+        "initial_decision_reopen_triggers": ["Existing trigger"],
+        "fragment_name": "003-missing-trigger.md",
+        "fragment_frontmatter": {
+          "kind": "delta",
+          "targets": ["DEC-001"],
+          "resolve_reopen_triggers": ["Nonexistent trigger"]
+        }
+      },
+      "expected": {
+        "ok": false,
+        "error_contains": "does not exist in target DEC-001"
+      }
+    }
+  ]
+}
