@@ -279,13 +279,42 @@ def _render_managed_hook(hook_name: str) -> str:
         raise ValueError(f"Unsupported managed hook name: {hook_name}")
     return (
         "#!/usr/bin/env sh\n"
-        f"{MANAGED_HOOK_MARKER} v1\n"
+        f"{MANAGED_HOOK_MARKER} v2\n"
         "# Installed by `rule0 init` and refreshed by `rule0 sync`.\n"
         "set -eu\n\n"
         'REPO_ROOT="$(git rev-parse --show-toplevel)"\n'
         "if command -v rule0 >/dev/null 2>&1; then\n"
         f"  exec rule0 guard {guard_args}\n"
-        "fi\n"
+        "fi\n\n"
+        "for cand in \\\n"
+        '  "$REPO_ROOT/.venv/bin/rule0" \\\n'
+        '  "$REPO_ROOT/.venv/Scripts/rule0.exe" \\\n'
+        '  "$REPO_ROOT/.local_env/venv/bin/rule0" \\\n'
+        '  "$REPO_ROOT/.local_env/venv/Scripts/rule0.exe" \\\n'
+        '  "$REPO_ROOT/backend/.venv/bin/rule0" \\\n'
+        '  "$REPO_ROOT/backend/.venv/Scripts/rule0.exe" \\\n'
+        '  "${HOME:+$HOME/.local/bin/rule0}" \\\n'
+        '  "/opt/homebrew/bin/rule0" \\\n'
+        '  "/usr/local/bin/rule0"\n'
+        "do\n"
+        '  if [ -n "$cand" ] && [ -f "$cand" ] && [ -x "$cand" ]; then\n'
+        f'    exec "$cand" guard {guard_args}\n'
+        "  fi\n"
+        "done\n\n"
+        "for py_cand in \\\n"
+        '  "$REPO_ROOT/.venv/bin/python" \\\n'
+        '  "$REPO_ROOT/.venv/Scripts/python.exe" \\\n'
+        '  "$REPO_ROOT/.local_env/venv/bin/python" \\\n'
+        '  "$REPO_ROOT/.local_env/venv/Scripts/python.exe" \\\n'
+        '  "$REPO_ROOT/backend/.venv/bin/python" \\\n'
+        '  "$REPO_ROOT/backend/.venv/Scripts/python.exe" \\\n'
+        '  "/opt/homebrew/bin/python3" \\\n'
+        '  "/usr/local/bin/python3"\n'
+        "do\n"
+        '  if [ -f "$py_cand" ] && [ -x "$py_cand" ]; then\n'
+        f'    exec "$py_cand" -m rule0.cli guard {guard_args}\n'
+        "  fi\n"
+        "done\n\n"
         'PY_BIN="python3"\n'
         'if ! command -v "$PY_BIN" >/dev/null 2>&1; then\n'
         '  PY_BIN="python"\n'
@@ -372,10 +401,19 @@ def _discover_starter_scan_dirs(repo_root: Path) -> Tuple[List[str], List[str]]:
         scan_dirs = [d for d in ("src", "scripts") if (repo_root / d).is_dir()]
         return scan_dirs, ["src"]
 
-    probe = guard.build_brownfield_baseline_report(repo_root, config=ProjectConfig(repo_name=repo_root.name))
+    probe = guard.build_brownfield_baseline_report(
+        repo_root,
+        config=ProjectConfig(
+            repo_name=repo_root.name,
+            rule0=Rule0Config(scan_dirs=(), strict_src_dirs=()),
+        ),
+    )
     suggested = [str(d) for d in (probe.get("suggested_scan_dirs") or ()) if isinstance(d, str) and d.strip()]
     if suggested:
-        return suggested, [suggested[0]]
+        if "." in suggested and any(d not in (".", "scripts") for d in suggested):
+            suggested = [d for d in suggested if d != "."]
+        strict_dirs = [d for d in suggested if d != "scripts"] or [suggested[0]]
+        return suggested, strict_dirs
     if (repo_root / "scripts").is_dir():
         return ["scripts"], ["scripts"]
     return ["src", "scripts"], ["src"]
