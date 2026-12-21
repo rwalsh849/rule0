@@ -144,6 +144,26 @@
       "anti_spec": "Never treat file-level test existence alone as proof that a specific invariant or HAZ-* regression test still exists",
       "decision_id": "DEC-009",
       "status": "provisional"
+    },
+    {
+      "anti_spec": "Never introduce a spec_engine -> guard_engine import to emit friction events",
+      "decision_id": "DEC-010",
+      "status": "provisional"
+    },
+    {
+      "anti_spec": "Never log raw shell commands, file contents, source diffs, or credentials inside friction telemetry records",
+      "decision_id": "DEC-010",
+      "status": "provisional"
+    },
+    {
+      "anti_spec": "Never present friction counts as an agent optimization score that encourages silencing checks or weakening tests (Goodhart's Law)",
+      "decision_id": "DEC-010",
+      "status": "provisional"
+    },
+    {
+      "anti_spec": "Never send remote telemetry, crash reports, or usage analytics outside the local repository",
+      "decision_id": "DEC-010",
+      "status": "provisional"
     }
   ],
   "capabilities": [
@@ -186,7 +206,8 @@
         "DEC-003",
         "DEC-004",
         "DEC-005",
-        "DEC-006"
+        "DEC-006",
+        "DEC-010"
       ],
       "id": "CAP-002",
       "owner_node": "guard_engine",
@@ -195,6 +216,7 @@
         "spec/schemas/rule0_config.schema.json"
       ],
       "source_issues": [
+        "135",
         "35",
         "38",
         "39",
@@ -355,7 +377,8 @@
       ],
       "decisions": [
         "DEC-001",
-        "DEC-006"
+        "DEC-006",
+        "DEC-010"
       ],
       "id": "CAP-008",
       "owner_node": "cli_entrypoint",
@@ -364,6 +387,7 @@
         "spec/schemas/rule0_config.schema.json"
       ],
       "source_issues": [
+        "135",
         "68",
         "72"
       ],
@@ -378,7 +402,7 @@
     "spec/contracts/CONTRACT-002-release-and-upgrade.md"
   ],
   "coverage": {
-    "issue_count": 21,
+    "issue_count": 22,
     "issues": {
       "111": {
         "capabilities": [
@@ -426,6 +450,15 @@
         ],
         "decisions": [
           "DEC-009"
+        ]
+      },
+      "135": {
+        "capabilities": [
+          "CAP-002",
+          "CAP-008"
+        ],
+        "decisions": [
+          "DEC-010"
         ]
       },
       "16": {
@@ -618,6 +651,7 @@
       "13",
       "131",
       "133",
+      "135",
       "16",
       "17",
       "18",
@@ -933,6 +967,37 @@
       "source_prs": [],
       "status": "provisional",
       "title": "Three-Way Design-Test-Code Parity — Test-Node AST Traceability, Negative Invariant Checks & Mutation Audit"
+    },
+    {
+      "anti_specs": [
+        "Never send remote telemetry, crash reports, or usage analytics outside the local repository",
+        "Never log raw shell commands, file contents, source diffs, or credentials inside friction telemetry records",
+        "Never present friction counts as an agent optimization score that encourages silencing checks or weakening tests (Goodhart's Law)",
+        "Never introduce a spec_engine -> guard_engine import to emit friction events"
+      ],
+      "capabilities": [
+        "CAP-002",
+        "CAP-008"
+      ],
+      "evidence_refs": [
+        "doc:spec/capabilities/CAP-002.md",
+        "doc:spec/capabilities/CAP-008.md",
+        "doc:spec/decisions/DEC-003.md",
+        "doc:standards/RULE0.md",
+        "issue:135"
+      ],
+      "id": "DEC-010",
+      "path": "spec/decisions/DEC-010.md",
+      "reopen_triggers": [
+        "Multi-worktree concurrent hook writes show JSONL line-interleaving contention requiring OS file locking or per-PID log sharding",
+        "Empirical usage shows the default thrash window (5 blocks in 15m) triggers >10% false advisories during normal brownfield refactoring"
+      ],
+      "source_issues": [
+        "135"
+      ],
+      "source_prs": [],
+      "status": "provisional",
+      "title": "Opt-In Local Friction Telemetry, Developer Stats & Thrash Circuit-Breaker Advisory"
     }
   ],
   "nodes": [
