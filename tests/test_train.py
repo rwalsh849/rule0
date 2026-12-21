@@ -10,7 +10,7 @@ import tempfile
 import unittest
 
 from rule0.config import load_config
-from rule0.train import CommandResult, TrainSweepError, build_parser, run_sweep
+from rule0.train import CommandResult, TrainSweepError, build_parser, run_promotion_sdid_gate, run_sweep
 
 
 class TestTrainSweep(unittest.TestCase):
@@ -328,6 +328,219 @@ class TestTrainSweep(unittest.TestCase):
                     config=cfg,
                     runner=runner,
                 )
+
+    def test_promotion_sdid_gate_argv_seam_rollback_and_cli_validation(self) -> None:
+        from rule0.spec import build_parser as build_spec_parser
+
+        # Parser validation: --check-promotion-gate works without --prs; --check-api-drift requires promotion flag
+        t_parser = build_parser()
+        parsed_gate = t_parser.parse_args(["--check-promotion-gate", "--check-api-drift"])
+        self.assertTrue(parsed_gate.check_promotion_gate)
+        self.assertTrue(parsed_gate.check_api_drift)
+        self.assertIsNone(parsed_gate.prs)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            (root / ".agents").mkdir()
+            cfg_path = root / ".agents" / "rule0.json"
+            cfg_path.write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "train": {"test_command": ["echo", "ok"]},
+                        "spec": {
+                            "spec_dir": "spec",
+                            "pending_dir": "spec/pending",
+                            "enforce_promotion_sdid_gate": True,
+                            "enforce_declared_depends_on": True,
+                            "enforce_unique_module_ownership": True,
+                            "enforce_polyglot_roots": True,
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            cfg = load_config(root, config_path=cfg_path, require_config=True)
+
+            # 1. Passing sweep with --merge-main emits valid spec.py promotion gate argv
+            captured: list[list[str]] = []
+
+            def ok_runner(cmd, cwd, env):
+                captured.append(list(cmd))
+                if cmd[:2] == ["git", "status"]:
+                    return CommandResult(0, stdout="")
+                if cmd[:3] == ["git", "symbolic-ref", "--short"]:
+                    return CommandResult(0, stdout="origin/main\n")
+                if cmd[:3] == ["git", "rev-parse", "--verify"] and cmd[3] == "origin/integrate/train":
+                    return CommandResult(0, stdout="base111\n")
+                if cmd[:3] == ["git", "rev-list", "--count"]:
+                    return CommandResult(0, stdout="0\n")
+                if cmd[:2] == ["git", "show-ref"]:
+                    return CommandResult(1)
+                if cmd[:2] == ["git", "log"]:
+                    return CommandResult(0, stdout="")
+                if cmd[:2] == ["git", "rev-parse"] and cmd[2] == "HEAD":
+                    return CommandResult(0, stdout="merged222\n")
+                return CommandResult(0, stdout="ok")
+
+            res = run_sweep(
+                prs=[95],
+                base="integrate/train",
+                merge_main=True,
+                check_api_drift=True,
+                skip_retarget=True,
+                repo_dir=root,
+                config=cfg,
+                runner=ok_runner,
+            )
+            self.assertEqual(res["status"], "swept")
+            self.assertTrue(res["promotion_sdid_gate"]["promotion_sdid_ok"])
+            spec_cmds = [c for c in captured if len(c) >= 2 and Path(str(c[1])).name == "spec.py"]
+            self.assertEqual(len(spec_cmds), 1, captured)
+            spec_args = spec_cmds[0][2:]
+            for flag in (
+                "--check",
+                "--check-index-fresh",
+                "--check-graph-imports",
+                "--strict-undeclared-deps",
+                "--check-module-coverage",
+                "--disallow-ambiguous-ownership",
+                "--check-polyglot-roots",
+                "--fail-on-pending-fragments",
+                "--check-api-drift",
+                "--base-ref",
+                "origin/main",
+            ):
+                self.assertIn(flag, spec_args)
+            parsed_spec = build_spec_parser().parse_args(spec_args)
+            self.assertTrue(parsed_spec.fail_on_pending_fragments)
+            self.assertTrue(parsed_spec.strict_undeclared_deps)
+            self.assertTrue(parsed_spec.check_polyglot_roots)
+            self.assertEqual(parsed_spec.base_ref, "origin/main")
+
+            # 2. Failing promotion SDID gate refuses promotion, prints --defrag remediation, and rolls back
+            fail_calls: list[list[str]] = []
+
+            def fail_spec_runner(cmd, cwd, env):
+                fail_calls.append(list(cmd))
+                if len(cmd) >= 2 and Path(str(cmd[1])).name == "spec.py":
+                    return CommandResult(1, stdout="SPEC VIOLATION: [SpecPendingFragments] 1 unmerged fragment\n")
+                return ok_runner(cmd, cwd, env)
+
+            with self.assertRaises(TrainSweepError) as ctx:
+                run_sweep(
+                    prs=[95],
+                    base="integrate/train",
+                    merge_main=True,
+                    skip_retarget=True,
+                    repo_dir=root,
+                    config=cfg,
+                    runner=fail_spec_runner,
+                )
+            self.assertEqual(ctx.exception.details["stage"], "promotion_sdid_gate")
+            self.assertEqual(ctx.exception.details["rolled_back_to"], "base111")
+            self.assertIn("--defrag", str(ctx.exception))
+            self.assertTrue(any(c == ["git", "reset", "--hard", "base111"] for c in fail_calls))
+
+    def test_promotion_sdid_gate_real_spec_blocks_pending_undeclared_polyglot_and_passes_clean(self) -> None:
+        from rule0.spec import compile_index, defrag_pending_fragments
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            (root / ".agents").mkdir()
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "rule0": {"scan_dirs": ["src"], "strict_src_dirs": ["src"]},
+                        "spec": {
+                            "spec_dir": "spec",
+                            "pending_dir": "spec/pending",
+                            "enforce_promotion_sdid_gate": True,
+                            "enforce_declared_depends_on": True,
+                            "enforce_polyglot_roots": True,
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            for d in ("spec/architecture", "spec/schemas", "spec/capabilities", "spec/decisions", "spec/contracts", "src/core", "src/edge"):
+                (root / d).mkdir(parents=True, exist_ok=True)
+            for pkg in ("src", "src/core", "src/edge"):
+                (root / pkg / "__init__.py").write_text("", encoding="utf-8")
+            (root / "spec" / "architecture" / "system_graph.json").write_text(
+                json.dumps(
+                    {
+                        "nodes": [
+                            {
+                                "id": "core_kernel",
+                                "name": "Core",
+                                "tier": "core",
+                                "purpose": "Core",
+                                "depends_on": [],
+                                "forbidden_deps": [],
+                                "capabilities": ["CAP-001"],
+                                "module_globs": ["src/core/*.py"],
+                            },
+                            {
+                                "id": "edge_adapter",
+                                "name": "Edge",
+                                "tier": "adapter",
+                                "purpose": "Edge",
+                                "depends_on": [],
+                                "forbidden_deps": [],
+                                "capabilities": [],
+                                "module_globs": ["src/edge/*.py"],
+                            },
+                        ]
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            (root / "spec" / "capabilities" / "CAP-001.md").write_text(
+                "---\nid: CAP-001\ntitle: Core\nstatus: active\nowner_node: core_kernel\ntier: core\n"
+                "schemas: []\ndecisions: [DEC-001]\ncontracts: []\nsource_issues: []\nsource_prs: []\n---\n"
+                "## Purpose & Behavior\nCore.\n## Fail-Closed Invariants\nStrict.\n## Abstract Operator Affordances\nCLI.\n",
+                encoding="utf-8",
+            )
+            (root / "spec" / "decisions" / "DEC-001.md").write_text(
+                "---\nid: DEC-001\ntitle: Core ADR\nstatus: accepted\nevidence_refs: [pr:1]\n"
+                'reopen_triggers: ["Change"]\nanti_specs: []\ncapabilities: [CAP-001]\nsource_issues: []\nsource_prs: [1]\n---\n'
+                "## Context & Evidence\nCtx.\n## Decision\nDec.\n## Anti-Specs (Do Not Rebuild)\nNone.\n",
+                encoding="utf-8",
+            )
+            (root / "src" / "core" / "engine.py").write_text("VAL = 1\n", encoding="utf-8")
+            # Undeclared cross-node import
+            (root / "src" / "edge" / "client.py").write_text("from src.core import engine\n", encoding="utf-8")
+            # Unmapped polyglot root
+            (root / "rust_sidecar" / "src").mkdir(parents=True)
+            (root / "rust_sidecar" / "Cargo.toml").write_text('[package]\nname = "s"\n', encoding="utf-8")
+            (root / "rust_sidecar" / "src" / "lib.rs").write_text("pub fn f() {}\n", encoding="utf-8")
+            # Unmerged pending fragment
+            (root / "spec" / "pending").mkdir(parents=True)
+            (root / "spec" / "pending" / "pr-95.md").write_text(
+                "---\nkind: delta\ntargets: [DEC-001]\nsource_pr: 95\nsource_prs: [95]\n---\n",
+                encoding="utf-8",
+            )
+            self.assertTrue(compile_index(root)["ok"])
+            cfg = load_config(root, require_config=True)
+
+            # Fails closed reporting pending fragments, undeclared import, and polyglot root
+            with self.assertRaises(TrainSweepError) as ctx:
+                run_promotion_sdid_gate(repo_dir=root, config=cfg, base_ref="origin/main")
+            err_msg = str(ctx.exception)
+            self.assertIn("[SpecPendingFragments]", err_msg)
+            self.assertIn("[SpecUndeclaredImport]", err_msg)
+            self.assertIn("[SpecUnmappedSourceRoot]", err_msg)
+            self.assertIn("--defrag", err_msg)
+
+            # Fix undeclared import, remove unmapped polyglot root, and run --defrag -> promotion gate passes
+            (root / "src" / "edge" / "client.py").write_text("OK = 1\n", encoding="utf-8")
+            (root / "rust_sidecar" / "src" / "lib.rs").unlink()
+            self.assertTrue(defrag_pending_fragments(root)["ok"])
+            gate_ok = run_promotion_sdid_gate(repo_dir=root, config=cfg, base_ref="origin/main")
+            self.assertTrue(gate_ok["promotion_sdid_ok"])
 
 
 if __name__ == "__main__":

@@ -249,10 +249,14 @@ class SpecConfig:
     """Declarative Spec-Driven Iterative Development (SDID) settings."""
 
     spec_dir: str = "spec"
+    pending_dir: str = "spec/pending"
     ledger_paths: Tuple[str, ...] = ()
     enforce_graph_imports: bool = False
+    enforce_declared_depends_on: bool = False
     enforce_module_coverage: bool = False
     enforce_unique_module_ownership: bool = False
+    enforce_polyglot_roots: bool = False
+    enforce_promotion_sdid_gate: bool = False
     module_coverage_ignore_globs: Tuple[str, ...] = DEFAULT_MODULE_COVERAGE_IGNORE_GLOBS
     require_spec_touch_on_new_module: bool = False
     source_extensions: Tuple[str, ...] = DEFAULT_SPEC_SOURCE_EXTENSIONS
@@ -417,10 +421,14 @@ _KNOWN_LEDGER_KEYS = frozenset(
 _KNOWN_SPEC_KEYS = frozenset(
     {
         "spec_dir",
+        "pending_dir",
         "ledger_paths",
         "enforce_graph_imports",
+        "enforce_declared_depends_on",
         "enforce_module_coverage",
         "enforce_unique_module_ownership",
+        "enforce_polyglot_roots",
+        "enforce_promotion_sdid_gate",
         "module_coverage_ignore_globs",
         "require_spec_touch_on_new_module",
         "source_extensions",
@@ -1027,12 +1035,20 @@ def _parse_spec_section(raw: Mapping[str, Any]) -> SpecConfig:
         spec_dir=_require_str(raw["spec_dir"], "spec.spec_dir")
         if "spec_dir" in raw
         else defaults.spec_dir,
+        pending_dir=_require_str(raw["pending_dir"], "spec.pending_dir")
+        if "pending_dir" in raw
+        else defaults.pending_dir,
         ledger_paths=_require_str_tuple(raw["ledger_paths"], "spec.ledger_paths")
         if "ledger_paths" in raw
         else defaults.ledger_paths,
         enforce_graph_imports=_require_bool(raw["enforce_graph_imports"], "spec.enforce_graph_imports")
         if "enforce_graph_imports" in raw
         else defaults.enforce_graph_imports,
+        enforce_declared_depends_on=_require_bool(
+            raw["enforce_declared_depends_on"], "spec.enforce_declared_depends_on"
+        )
+        if "enforce_declared_depends_on" in raw
+        else defaults.enforce_declared_depends_on,
         enforce_module_coverage=_require_bool(raw["enforce_module_coverage"], "spec.enforce_module_coverage")
         if "enforce_module_coverage" in raw
         else defaults.enforce_module_coverage,
@@ -1041,6 +1057,14 @@ def _parse_spec_section(raw: Mapping[str, Any]) -> SpecConfig:
         )
         if "enforce_unique_module_ownership" in raw
         else defaults.enforce_unique_module_ownership,
+        enforce_polyglot_roots=_require_bool(raw["enforce_polyglot_roots"], "spec.enforce_polyglot_roots")
+        if "enforce_polyglot_roots" in raw
+        else defaults.enforce_polyglot_roots,
+        enforce_promotion_sdid_gate=_require_bool(
+            raw["enforce_promotion_sdid_gate"], "spec.enforce_promotion_sdid_gate"
+        )
+        if "enforce_promotion_sdid_gate" in raw
+        else defaults.enforce_promotion_sdid_gate,
         module_coverage_ignore_globs=_require_str_tuple(
             raw["module_coverage_ignore_globs"], "spec.module_coverage_ignore_globs"
         )

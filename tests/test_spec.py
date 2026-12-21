@@ -19,12 +19,16 @@ from rule0.spec import (
     audit_spec_module_coverage,
     audit_unmapped_source_roots,
     check_index_fresh,
+    check_no_pending_fragments,
     compile_index,
+    compute_pending_diff_sha256,
     compute_spec_diff_sha256,
+    defrag_pending_fragments,
     main as spec_guard_main,
     match_module_glob,
     parse_yaml_subset_frontmatter,
     query_spec_context,
+    validate_pending_fragments,
     validate_spec,
 )
 
@@ -2818,6 +2822,356 @@ class TestSpecStrictDepsApiDriftAndPolyglotRoots(unittest.TestCase):
             rc_ok, out_ok = _run_cli(["--repo-root", str(root), "--check-polyglot-roots", "--json"])
             self.assertEqual(rc_ok, 0, out_ok)
             self.assertTrue(json.loads(out_ok)["ok"])
+
+
+def _setup_merge_order_pending_repo(root: Path) -> None:
+    """Create a real git repo where z_first.md (PR #20) merges BEFORE a_second.md (PR #10)."""
+    _init_git_spec_repo(root)
+    _git_run(root, "checkout", "-b", "integrate/train")
+
+    # Feature branch PR #20 adds z_first.md (alphabetically LAST, higher PR number)
+    _git_run(root, "checkout", "-b", "pr-20")
+    pending = root / "spec" / "pending"
+    pending.mkdir(parents=True, exist_ok=True)
+    (pending / "z_first.md").write_text(
+        "---\n"
+        "kind: delta\n"
+        "targets: [DEC-001, CAP-001]\n"
+        "source_pr: 20\n"
+        "evidence_refs:\n"
+        "  - pr:20\n"
+        "anti_specs:\n"
+        '  - "Never reintroduce first-merged shortcut"\n'
+        "reopen_triggers:\n"
+        '  - "First trigger fires"\n'
+        "source_issues: [201]\n"
+        "source_prs: [20]\n"
+        "---\n",
+        encoding="utf-8",
+    )
+    _git_run(root, "add", ".")
+    _git_run(root, "commit", "-m", "feat: pr 20 pending fragment")
+
+    # Feature branch PR #10 (branched from integrate/train before pr-20) adds a_second.md (alphabetically FIRST)
+    _git_run(root, "checkout", "integrate/train")
+    _git_run(root, "checkout", "-b", "pr-10")
+    pending.mkdir(parents=True, exist_ok=True)
+    (pending / "a_second.md").write_text(
+        "---\n"
+        "kind: delta\n"
+        "targets: [DEC-001, CAP-001]\n"
+        "source_pr: 10\n"
+        "evidence_refs:\n"
+        "  - pr:10\n"
+        "  - pr:20\n"
+        "anti_specs:\n"
+        '  - "Never reintroduce second-merged shortcut"\n'
+        "reopen_triggers:\n"
+        '  - "Second trigger fires"\n'
+        "source_issues: [101, 201]\n"
+        "source_prs: [10]\n"
+        "---\n",
+        encoding="utf-8",
+    )
+    _git_run(root, "add", ".")
+    _git_run(root, "commit", "-m", "feat: pr 10 pending fragment")
+
+    # Merge PR #20 first, then PR #10 second, then add a valid no_spec_change fragment
+    _git_run(root, "checkout", "integrate/train")
+    _git_run(root, "merge", "--no-ff", "pr-20", "-m", "Merge PR #20 into integrate/train")
+    _git_run(root, "merge", "--no-ff", "pr-10", "-m", "Merge PR #10 into integrate/train")
+    (pending / "m_nosc.md").write_text(
+        "---\n"
+        "kind: no_spec_change\n"
+        "targets: []\n"
+        "source_pr: 30\n"
+        f"diff_sha256: {'a' * 64}\n"
+        'rationale: "Internal comment cleanup only"\n'
+        "---\n",
+        encoding="utf-8",
+    )
+    _git_run(root, "add", ".")
+    _git_run(root, "commit", "-m", "chore: pr 30 no_spec_change fragment")
+
+
+class TestSpecPendingFragmentsAndDefrag(unittest.TestCase):
+    def test_pending_fragments_validation_and_fail_on_pending_fragments(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write_valid_spec_fixture(root, with_ledger=False)
+
+            # Absent spec/pending/ passes cleanly
+            self.assertTrue(validate_pending_fragments(root)["ok"])
+            self.assertEqual(check_no_pending_fragments(root), [])
+
+            # Path-escape pending_dir fails closed
+            self.assertFalse(validate_pending_fragments(root, pending_dir="../outside")["ok"])
+            self.assertTrue(any("[SpecPendingFragments]" in v for v in check_no_pending_fragments(root, pending_dir="../outside")))
+
+            pending = root / "spec" / "pending"
+            pending.mkdir(parents=True)
+            (pending / ".gitkeep").write_text("", encoding="utf-8")
+            self.assertEqual(check_no_pending_fragments(root), [])
+
+            # Valid delta + no_spec_change fragments
+            (pending / "pr-50.md").write_text(
+                "---\n"
+                "kind: delta\n"
+                "targets: [DEC-001, CAP-001]\n"
+                "source_pr: 50\n"
+                "evidence_refs: [pr:50]\n"
+                "source_prs: [50]\n"
+                "---\n",
+                encoding="utf-8",
+            )
+            (pending / "pr-51.md").write_text(
+                "---\n"
+                "kind: no_spec_change\n"
+                "targets: []\n"
+                "source_pr: ENG-51\n"
+                f'diff_sha256: "{"0" * 64}"\n'
+                'rationale: "Refactor internal helper without behavioral change"\n'
+                "---\n",
+                encoding="utf-8",
+            )
+            val_ok = validate_pending_fragments(root)
+            self.assertTrue(val_ok["ok"], val_ok["errors"])
+            self.assertEqual(len(val_ok["fragments"]), 2)
+
+            # --fail-on-pending-fragments blocks when any fragment remains
+            leftovers = check_no_pending_fragments(root)
+            self.assertEqual(len(leftovers), 1)
+            self.assertIn("[SpecPendingFragments]", leftovers[0])
+            self.assertIn("--defrag", leftovers[0])
+
+            # Invalid fragment cases fail closed
+            invalid_cases = [
+                ("bad_kind.md", "---\nkind: bogus\ntargets: [DEC-001]\n---\nbody\n", "Invalid kind"),
+                ("bad_key.md", "---\nkind: delta\ntargets: [DEC-001]\nunknown_key: 1\n---\nbody\n", "Unknown frontmatter"),
+                ("bad_target.md", "---\nkind: delta\ntargets: [DEC-999]\n---\nbody\n", "does not exist"),
+                ("bad_nosc_sha.md", "---\nkind: no_spec_change\nrationale: ok\ndiff_sha256: nothex\n---\n", "64-char"),
+                ("bad_nosc_rat.md", f"---\nkind: no_spec_change\ndiff_sha256: {'b' * 64}\n---\n", "rationale"),
+                ("bad_nosc_struct.md", f"---\nkind: no_spec_change\nrationale: ok\ndiff_sha256: {'b' * 64}\nsource_prs: [1]\n---\n", "cannot carry structured"),
+                ("bad_field_target.md", "---\nkind: delta\ntargets: [CAP-001]\nevidence_refs: [pr:1]\n---\n", "not supported by target"),
+                ("empty_delta.md", "---\nkind: delta\ntargets: [DEC-001]\n---\n", "must contain structured"),
+            ]
+            for fname, content, expected in invalid_cases:
+                bad_path = pending / fname
+                bad_path.write_text(content, encoding="utf-8")
+                res = validate_pending_fragments(root)
+                self.assertFalse(res["ok"], f"Expected failure for {fname}")
+                self.assertTrue(any(expected in e for e in res["errors"]), f"{fname}: {res['errors']}")
+                bad_path.unlink()
+
+            # Non-markdown file in pending_dir fails closed
+            (pending / "stray.txt").write_text("oops\n", encoding="utf-8")
+            self.assertFalse(validate_pending_fragments(root)["ok"])
+            (pending / "stray.txt").unlink()
+
+    def test_no_spec_change_diff_sha256_binding_and_stale_rejection(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _init_git_spec_repo(root)
+            _git_run(root, "checkout", "-b", "feat/nosc")
+            (root / "src" / "core" / "engine.py").write_text(
+                "DEFAULT_TIMEOUT_MS = 500\nMAX_RETRIES: int = 3\n\ndef existing_fn() -> int:\n    return DEFAULT_TIMEOUT_MS + 0\n",
+                encoding="utf-8",
+            )
+            _git_run(root, "commit", "-am", "refactor: no-op tweak")
+
+            digest = compute_pending_diff_sha256(root, "main")
+            self.assertEqual(len(digest), 64)
+            pending = root / "spec" / "pending"
+            pending.mkdir(parents=True)
+            (pending / "pr-77.md").write_text(
+                "---\n"
+                "kind: no_spec_change\n"
+                "targets: []\n"
+                "source_pr: 77\n"
+                f"diff_sha256: {digest}\n"
+                'rationale: "Verified formatting/no-op tweak only"\n'
+                "---\n",
+                encoding="utf-8",
+            )
+            _git_run(root, "add", ".")
+            _git_run(root, "commit", "-m", "chore: add diff-bound no_spec_change fragment")
+
+            # Valid when diff matches (pending dir excluded from diff hash)
+            res_ok = validate_pending_fragments(root, base_ref="main")
+            self.assertTrue(res_ok["ok"], res_ok["errors"])
+
+            # Mutating code invalidates diff_sha256 fail-closed
+            (root / "src" / "core" / "engine.py").write_text(
+                "DEFAULT_TIMEOUT_MS = 999\nMAX_RETRIES: int = 3\n\ndef existing_fn() -> int:\n    return DEFAULT_TIMEOUT_MS\n",
+                encoding="utf-8",
+            )
+            _git_run(root, "commit", "-am", "feat: mutate code without updating diff_sha256")
+            res_stale = validate_pending_fragments(root, base_ref="main")
+            self.assertFalse(res_stale["ok"])
+            self.assertTrue(any("Stale or mismatched diff_sha256" in e for e in res_stale["errors"]), res_stale["errors"])
+
+    def test_defrag_respects_git_merge_order_over_alphabetical_filenames(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _setup_merge_order_pending_repo(root)
+
+            # Dry run reports exact merge order without modifying files
+            dry = defrag_pending_fragments(root, dry_run=True)
+            self.assertTrue(dry["ok"], dry["errors"])
+            self.assertEqual(
+                dry["ordered_fragments"],
+                ["spec/pending/z_first.md", "spec/pending/a_second.md", "spec/pending/m_nosc.md"],
+            )
+            self.assertTrue((root / "spec" / "pending" / "z_first.md").is_file())
+            self.assertTrue((root / "spec" / "pending" / "a_second.md").is_file())
+
+            # Real defrag folds in merge order, deduplicates, removes folded/no_spec_change, and compiles indexes
+            res = defrag_pending_fragments(root, dry_run=False)
+            self.assertTrue(res["ok"], res["errors"])
+            self.assertEqual(
+                res["folded_fragments"],
+                ["spec/pending/z_first.md", "spec/pending/a_second.md"],
+            )
+            self.assertEqual(len(res["cleared_no_spec_change"]), 1)
+            self.assertEqual(res["manual_review_required"], [])
+            self.assertIn("spec/decisions/DEC-001.md", res["updated_targets"])
+            self.assertIn("spec/capabilities/CAP-001.md", res["updated_targets"])
+            self.assertEqual(check_no_pending_fragments(root), [])
+            self.assertTrue(check_index_fresh(root)["ok"])
+
+            dec_fm = parse_yaml_subset_frontmatter(
+                (root / "spec" / "decisions" / "DEC-001.md").read_text(encoding="utf-8"),
+                source="DEC-001.md",
+            ).frontmatter
+            # Merge order preserved: pr:20 (z_first.md) BEFORE pr:10 (a_second.md), deduplicated
+            self.assertLess(dec_fm["evidence_refs"].index("pr:20"), dec_fm["evidence_refs"].index("pr:10"))
+            self.assertEqual(dec_fm["evidence_refs"].count("pr:20"), 1)
+            self.assertLess(
+                dec_fm["anti_specs"].index("Never reintroduce first-merged shortcut"),
+                dec_fm["anti_specs"].index("Never reintroduce second-merged shortcut"),
+            )
+            self.assertLess(
+                dec_fm["reopen_triggers"].index("First trigger fires"),
+                dec_fm["reopen_triggers"].index("Second trigger fires"),
+            )
+            self.assertLess(dec_fm["source_prs"].index(20), dec_fm["source_prs"].index(10))
+            self.assertEqual(dec_fm["source_issues"].count(201), 1)
+
+    def test_defrag_prose_fragment_fail_closed_and_config_wiring(self) -> None:
+        # Profile B: monorepo (backend/ + frontend/) with custom pending_dir and config-driven strict gates
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write_valid_spec_fixture(root, with_ledger=False)
+            (root / ".agents").mkdir()
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "rule0": {"scan_dirs": ["backend"], "strict_src_dirs": ["backend"]},
+                        "spec": {
+                            "spec_dir": "spec",
+                            "pending_dir": "spec/pending_custom",
+                            "enforce_declared_depends_on": True,
+                            "enforce_polyglot_roots": True,
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (root / "spec" / "architecture" / "system_graph.json").write_text(
+                json.dumps(
+                    {
+                        "nodes": [
+                            {
+                                "id": "core_kernel",
+                                "name": "Core",
+                                "tier": "core",
+                                "purpose": "Core",
+                                "depends_on": [],
+                                "forbidden_deps": [],
+                                "capabilities": ["CAP-001"],
+                                "module_globs": ["backend/core/*.py"],
+                            },
+                            {
+                                "id": "edge_adapter",
+                                "name": "Edge",
+                                "tier": "adapter",
+                                "purpose": "Edge",
+                                "depends_on": [],
+                                "forbidden_deps": [],
+                                "capabilities": [],
+                                "module_globs": ["backend/edge/*.py"],
+                            },
+                        ]
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            for pkg in ("backend", "backend/core", "backend/edge"):
+                (root / pkg).mkdir(parents=True, exist_ok=True)
+                (root / pkg / "__init__.py").write_text("", encoding="utf-8")
+            (root / "backend" / "core" / "svc.py").write_text("X = 1\n", encoding="utf-8")
+            (root / "backend" / "edge" / "handler.py").write_text("from backend.core import svc\n", encoding="utf-8")
+            (root / "frontend" / "src").mkdir(parents=True)
+            (root / "frontend" / "package.json").write_text('{"name": "fe"}\n', encoding="utf-8")
+            (root / "frontend" / "src" / "app.ts").write_text("export const a = 1;\n", encoding="utf-8")
+
+            # Config enforce_declared_depends_on + enforce_polyglot_roots fire automatically without extra flags
+            rc_cfg, out_cfg = _run_cli(["--repo-root", str(root), "--check", "--check-graph-imports", "--json"])
+            self.assertEqual(rc_cfg, 1, out_cfg)
+            cfg_payload = json.loads(out_cfg)
+            self.assertTrue(any("[SpecUndeclaredImport]" in v for v in cfg_payload["check_graph_imports"]["violations"]))
+            self.assertTrue(any("[SpecUnmappedSourceRoot]" in v for v in cfg_payload["check_polyglot_roots"]["violations"]))
+
+            # Prose fragment in custom pending_dir must NOT be silently deleted on --defrag
+            pdir = root / "spec" / "pending_custom"
+            pdir.mkdir(parents=True)
+            prose_frag = pdir / "pr-88-prose.md"
+            prose_frag.write_text(
+                "---\n"
+                "kind: delta\n"
+                "targets: [CAP-001]\n"
+                "source_pr: 88\n"
+                "source_prs: [88]\n"
+                "---\n\n"
+                "Update ## Fail-Closed Invariants to document retry backoff bounds.\n",
+                encoding="utf-8",
+            )
+            struct_frag = pdir / "pr-89-struct.md"
+            struct_frag.write_text(
+                "---\n"
+                "kind: delta\n"
+                "targets: [DEC-001]\n"
+                "source_pr: 89\n"
+                "evidence_refs: [pr:89]\n"
+                "---\n",
+                encoding="utf-8",
+            )
+
+            # --defrag --dry-run exits 0 and reports manual_review_required cleanly
+            rc_dry, out_dry = _run_cli(["--repo-root", str(root), "--defrag", "--dry-run", "--json"])
+            self.assertEqual(rc_dry, 0, out_dry)
+            dry_data = json.loads(out_dry)["defrag"]
+            self.assertEqual(len(dry_data["manual_review_required"]), 1)
+            self.assertEqual(dry_data["manual_review_required"][0]["path"], "spec/pending_custom/pr-88-prose.md")
+            self.assertTrue(struct_frag.is_file())
+            self.assertTrue(prose_frag.is_file())
+
+            # --defrag folds purely-structured fragment but exits 1 and preserves prose fragment on disk
+            rc_defrag, out_defrag = _run_cli(["--repo-root", str(root), "--defrag", "--json"])
+            self.assertEqual(rc_defrag, 1, out_defrag)
+            defrag_data = json.loads(out_defrag)["defrag"]
+            self.assertFalse(defrag_data["ok"])
+            self.assertEqual(defrag_data["folded_fragments"], ["spec/pending_custom/pr-89-struct.md"])
+            self.assertFalse(struct_frag.is_file())
+            self.assertTrue(prose_frag.is_file())
+
+            # CLI parser rejects --dry-run without --defrag
+            with contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as cm:
+                    spec_guard_main(["--repo-root", str(root), "--dry-run"])
+            self.assertEqual(cm.exception.code, 2)
 
 
 if __name__ == "__main__":
