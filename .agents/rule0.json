@@ -34,6 +34,7 @@
   },
   "spec": {
     "spec_dir": "spec",
+    "workflow_mode": "spec_first",
     "enforce_graph_imports": true,
     "enforce_module_coverage": true,
     "enforce_unique_module_ownership": true,

@@ -99,6 +99,36 @@
       "anti_spec": "Never silently overwrite an existing core.hooksPath (pre-commit, husky, lefthook) or write host-specific absolute paths into local Git config",
       "decision_id": "DEC-006",
       "status": "accepted"
+    },
+    {
+      "anti_spec": "Never certify compliance snapshots from a dirty working tree by default",
+      "decision_id": "DEC-007",
+      "status": "provisional"
+    },
+    {
+      "anti_spec": "Never include wall-clock timestamps inside spec_tree_sha256 (break reproducibility across re-exports of the same commit)",
+      "decision_id": "DEC-007",
+      "status": "provisional"
+    },
+    {
+      "anti_spec": "Never overload a single version field for spec content identity, human baseline label, and rule0/schema tooling version",
+      "decision_id": "DEC-007",
+      "status": "provisional"
+    },
+    {
+      "anti_spec": "Never rely on a hand-maintained spec_version without fail-closed verification of spec_tree_sha256 against the corresponding spec-v* Git tag",
+      "decision_id": "DEC-007",
+      "status": "provisional"
+    },
+    {
+      "anti_spec": "Never hardcode fragile regex parsers in rule0/ to approximate non-Python ASTs",
+      "decision_id": "DEC-008",
+      "status": "provisional"
+    },
+    {
+      "anti_spec": "Never require reading rule0/*.py source code to implement or pass spec/conformance/ fixtures",
+      "decision_id": "DEC-008",
+      "status": "provisional"
     }
   ],
   "capabilities": [
@@ -172,7 +202,9 @@
         "DEC-001",
         "DEC-002",
         "DEC-004",
-        "DEC-005"
+        "DEC-005",
+        "DEC-007",
+        "DEC-008"
       ],
       "id": "CAP-003",
       "owner_node": "spec_engine",
@@ -183,6 +215,9 @@
       "source_issues": [
         "111",
         "112",
+        "121",
+        "127",
+        "131",
         "18",
         "34",
         "38",
@@ -326,7 +361,7 @@
     "spec/contracts/CONTRACT-002-release-and-upgrade.md"
   ],
   "coverage": {
-    "issue_count": 17,
+    "issue_count": 20,
     "issues": {
       "111": {
         "capabilities": [
@@ -340,11 +375,33 @@
         ],
         "decisions": []
       },
+      "121": {
+        "capabilities": [
+          "CAP-003"
+        ],
+        "decisions": []
+      },
+      "127": {
+        "capabilities": [
+          "CAP-003"
+        ],
+        "decisions": [
+          "DEC-007"
+        ]
+      },
       "13": {
         "capabilities": [
           "CAP-004"
         ],
         "decisions": []
+      },
+      "131": {
+        "capabilities": [
+          "CAP-003"
+        ],
+        "decisions": [
+          "DEC-008"
+        ]
       },
       "16": {
         "capabilities": [
@@ -531,7 +588,10 @@
     "source_issues": [
       "111",
       "112",
+      "121",
+      "127",
       "13",
+      "131",
       "16",
       "17",
       "18",
@@ -759,6 +819,64 @@
       ],
       "status": "accepted",
       "title": "Public Library Stewardship — Current Users First, Environment Respect & Clean Extension Seams"
+    },
+    {
+      "anti_specs": [
+        "Never rely on a hand-maintained spec_version without fail-closed verification of spec_tree_sha256 against the corresponding spec-v* Git tag",
+        "Never overload a single version field for spec content identity, human baseline label, and rule0/schema tooling version",
+        "Never certify compliance snapshots from a dirty working tree by default",
+        "Never include wall-clock timestamps inside spec_tree_sha256 (break reproducibility across re-exports of the same commit)"
+      ],
+      "capabilities": [
+        "CAP-003"
+      ],
+      "evidence_refs": [
+        "doc:spec/capabilities/CAP-003.md",
+        "doc:spec/contracts/CONTRACT-002-release-and-upgrade.md",
+        "doc:standards/SDID.md",
+        "issue:127",
+        "test:tests/test_ledger.py",
+        "test:tests/test_spec.py"
+      ],
+      "id": "DEC-007",
+      "path": "spec/decisions/DEC-007.md",
+      "reopen_triggers": [
+        "An external regulatory standard requires a signed attestation envelope (e.g., Sigstore/SLSA/in-toto) beyond Git tags and SHA-256 manifests",
+        "Multi-repository federated specs require cross-repo composite spec_tree_sha256 digests"
+      ],
+      "source_issues": [
+        "127"
+      ],
+      "source_prs": [],
+      "status": "provisional",
+      "title": "Tamper-Evident SDID Compliance Snapshots & Tag-Verified Spec Versioning"
+    },
+    {
+      "anti_specs": [
+        "Never hardcode fragile regex parsers in rule0/ to approximate non-Python ASTs",
+        "Never require reading rule0/*.py source code to implement or pass spec/conformance/ fixtures"
+      ],
+      "capabilities": [
+        "CAP-003"
+      ],
+      "evidence_refs": [
+        "doc:spec/capabilities/CAP-003.md",
+        "doc:spec/decisions/DEC-005.md",
+        "doc:standards/SDID.md",
+        "issue:131"
+      ],
+      "id": "DEC-008",
+      "path": "spec/decisions/DEC-008.md",
+      "reopen_triggers": [
+        "Native language plugins (TypeScript/ESLint, Rust/Clippy/dylint, Go/go/analysis) require additional AST rule categories beyond the core Rule 0 invariant catalog",
+        "A new agent harness hook wire protocol emerges beyond Antigravity and Claude Code requiring additional contract schemas"
+      ],
+      "source_issues": [
+        "131"
+      ],
+      "source_prs": [],
+      "status": "provisional",
+      "title": "Clean-Room Multi-Language Specification Contracts & Conformance Suite"
     }
   ],
   "nodes": [

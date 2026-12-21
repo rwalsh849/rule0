@@ -56,6 +56,7 @@ spec/
 
 ### Layer 3 — `spec/capabilities/CAP-*.md`
 - **Required frontmatter:** `id` (must match filename stem), `title`, `status`, `owner_node` (must exist in `system_graph.json`), `tier` (in tier allowlist), `schemas` (list of repo-relative schema paths), `decisions` (list of `DEC-*` IDs), `contracts` (list of repo-relative contract paths), `source_issues` (list of issue numbers/IDs), `source_prs` (list of PR numbers/IDs).
+- **Optional frontmatter:** `verification_tests` (list of repo-relative existing test paths, validated for path confinement and on-disk existence whenever present; required non-empty when transitioning `status: provisional -> accepted` across `--base-ref`).
 - **Required body headings:**
   - `## Purpose & Behavior`
   - `## Fail-Closed Invariants`
@@ -76,6 +77,7 @@ spec/
   - `anti_specs` (list of explicitly rejected approaches/parameters that must NOT be rebuilt)
   - `capabilities` (list of `CAP-*` IDs, symmetric with `CAP.decisions`)
   - `source_issues`, `source_prs` (lists of issue/PR numbers/IDs)
+  - Optional `verification_tests` (list of repo-relative existing test paths, validated for path confinement and on-disk existence whenever present; required non-empty when transitioning `status: provisional -> accepted` across `--base-ref`)
 - **Pending decisions & open questions (fail-closed anti-bloat fields):**
   - Use `status: pending_decision` for an entire unresolved ADR, or add optional `open_questions` (list of flat mapping entries) on any `DEC-*.md` (e.g., an `accepted` ADR carrying 1–2 unresolved `ASK_USER` choices).
   - Every `pending_decision` ADR and every `open_questions` entry MUST declare:
@@ -155,7 +157,7 @@ Strict YAML-subset frontmatter (unknown keys fail closed):
   1. Orders fragments by **Git first-parent merge/commit order** (`git log -m --first-parent --reverse --diff-filter=A --format= --name-only -- <pending_dir>`), falling back deterministically to `(source_pr, filename)` only for untracked/non-git files.
   2. Fails closed whenever any `kind: no_spec_change` fragment is present unless `--base-ref <ref>` is provided and every `no_spec_change` fragment's `diff_sha256` matches `compute_spec_diff_sha256()` (rejecting stale or placeholder digests without unlinking the fragment). On verified defrag (when not `--dry-run`), atomically writes `<spec_dir>/.sdid_ack.json` so subsequent `--check-promotion-gate --check-api-drift --base-ref <ref>` runs succeed cleanly.
   3. Deterministically applies structured removal/resolution lists (`resolve_reopen_triggers`, `remove_anti_specs`, `remove_evidence_refs`) and append lists (`evidence_refs`, `anti_specs`, `reopen_triggers`, `source_issues`, `source_prs`) sequentially in Git merge order into target `DEC-*.md` / `CAP-*.md` / `HAZ-*.md` frontmatter (preserving 0-indented/2-space-indented block lists and inline `[...]` lists), removes folded purely-structured and verified `no_spec_change` fragments, and atomically recompiles `spec_graph.json` + `SPEC_INDEX.md` (rolling back all writes if post-defrag validation or recompilation fails).
-  4. Any fragment carrying a non-empty prose body is **never** silently deleted or overwritten — it is reported in `manual_review_required` (exiting non-zero unless `--dry-run`) so an operator or LLM defrag pass folds the prose safely before deleting the fragment.
+  4. Any fragment carrying a non-empty prose body is **never** silently deleted or overwritten — it is reported in `manual_review_required` (exiting non-zero unless `--dry-run`) and skips disk mutation (including any co-located removal/append verbs) so repeated `--check-pending-fragments` and `--defrag` runs remain cleanly idempotent until an operator or LLM defrag pass folds the prose and removes the fragment.
 - `rule0/spec.py --repo-root . --fail-on-pending-fragments`: fails closed with `[SpecPendingFragments]` if any unmerged fragment remains in `<pending_dir>`.
 
 ### Promotion-Gate SDID Sync (`rule0/train.py`)
@@ -180,3 +182,24 @@ Teams trialing lightweight specification ergonomics may calibrate **documentatio
 | **`XS`** | Internal refactor, bugfix, test addition, or doc polish with **zero** behavioral contract, threshold, wire-format, or invariant change | **Full** Rule 0 AST + `--check-diff` + unit tests + `--check-graph-imports` + `HAZ-*` checks (never skipped) | Diff-SHA-256-bound `kind: no_spec_change` fragment in `spec/pending/<slug>.md` (`diff_sha256` + `rationale`) when `--check-api-drift` / promotion SDID gates are active; escalate to `S` or `M`/`L` if even 1 line alters an external invariant |
 | **`S`** | Scoped capability extension, constant/threshold update, or retiring a resolved trigger within an existing node boundary | **Full** Rule 0 AST + `--check-diff` + unit tests + `--check-graph-imports` + `HAZ-*` checks | `kind: delta` fragment in `spec/pending/<slug>.md` (structured appends or `resolve_reopen_triggers` / `remove_anti_specs` / `remove_evidence_refs` pruning folded via `rule0/spec.py --defrag`), or direct leaf `CAP-*` / `CONTRACT-*` update |
 | **`M` / `L`** | New architectural node, cross-boundary dependency change, unresolved A/B trade-off, or safety-critical state-machine change | **Full** Rule 0 AST + `--check-diff` + unit tests + `--check-graph-imports` + `HAZ-*` checks | Update `system_graph.json` + `CAP-*` / `CONTRACT-*` / `DEC-*` ADR (use `status: pending_decision` or `open_questions` + `rule0/spec.py --elicit-decision <DEC-ID>` for human calls), review `HAZ-*`, and run a **Cold Clean-Room Rebuild Audit** (Section 5) |
+
+---
+
+## 9. Opt-In `spec_first` Mode, Tighter AST Drift, `verification_tests` Promotion & Accepted-Spec Amendments
+
+Repositories default to two-stroke exploratory SDID (`spec.workflow_mode: "iterative"`), preserving zero breaking changes for existing projects. Regulated, safety-critical, or high-assurance repositories can opt into a stricter 3-phase **Spec-First → Implement → Reconcile** lifecycle in `.agents/rule0.json`:
+
+### Workflow Modes (`spec.workflow_mode` & `spec.spec_first_tiers`)
+- **`"iterative"` (default):** Exploratory two-stroke SDID (explore/measure first, distill and synchronize specs in the same PR or via `spec/pending/` + `--defrag` before promotion). `--check-spec-first` is a clean no-op unless explicitly forced.
+- **`"spec_first"` (opt-in):** Production capabilities must land their design spec (`CAP-*`, `DEC-*`, `CONTRACT-*`, including `status: provisional`) on the base branch **before** implementation begins:
+  - `spec.spec_first_tiers` *(optional list of `system_graph.json` tiers, e.g. `["core", "runtime"]`; default `[]` = all tiers)* scopes Spec-First enforcement to high-assurance tiers while leaving exploratory scripts outside `rule0.strict_src_dirs` and exempt tiers unblocked.
+  - `rule0/spec.py --repo-root . --check-spec-first --base-ref <ref>` fails closed with `[SpecFirstMissingSpec]` if the diff against `git merge-base <ref> HEAD` adds new `strict_src_dirs` modules or newly added public top-level functions/classes inside enforced tiers whose owning `CAP-*`/`DEC-*`/`CONTRACT-*` did not already exist at `merge-base` (or attempts to land a brand-new `CAP-*` and its production code in the same diff). Pre-existing `provisional` specs, exempt tiers, and non-`strict_src_dirs` research paths pass cleanly.
+
+### Tighter AST Drift Detection (`--check-api-drift --base-ref <ref>`)
+In addition to newly added top-level public functions/classes and modified `UPPER_SNAKE_CASE` constants, `--check-api-drift` detects inside owned `module_globs`:
+- **Function/method default-parameter changes (`default_param`):** Any addition, removal, or value change to default arguments (`defaults` / `kw_defaults`) on public top-level functions and public methods (including `__init__` / `__call__`) of public classes (e.g. flipping `=False` to `=True`, changing numeric/string/`None`/tuple defaults).
+- **Enum & allowlist constant drift (`enum`, `const`, `allowlist`):** Additions, removals, or value renames in module-level `Enum` / `IntEnum` / `StrEnum` / `Flag` members, and additions/modifications/removals of module-level `UPPER_SNAKE_CASE` `Tuple` / `frozenset` / `set` allowlists.
+
+### `verification_tests` Promotion Gate & Accepted-Spec Amendments (`--check-accepted-amendments`)
+- **`verification_tests` promotion gate (`[SpecVerificationTests]`):** Enforced across `--base-ref <ref>` in both `--check --base-ref <ref>` and `--check-accepted-amendments --base-ref <ref>`. Any `CAP-*.md` or `DEC-*.md` transitioning `status: provisional -> accepted` (or any Layer-6 `HAZ-*.md` transitioning `status: open -> mitigated`) fails closed unless `verification_tests` is non-empty and every listed path resolves strictly inside `--repo-root` and exists on disk (plus non-empty `evidence_refs` on `DEC-*`).
+- **Accepted-spec amendment surfacing (`amended_accepted_specs`):** `rule0/spec.py --repo-root . --check-accepted-amendments --base-ref <ref> [--fail-on-unacked-accepted-amendment] [--json]` distinguishes conformance promotions (`conformance_promotions`) from mutations to already-`accepted` specs (`amended_accepted_specs`). For every already-`accepted` spec modified relative to `merge-base`, it checks the diff and any targeting `spec/pending/*.md` fragments for evidence-backed rationale (`run:<id>`, an existing repo-confined `test:<path>`, or a referenced `reopen_trigger`), surfacing `has_evidence_rationale` and `rationale_signals` in JSON output and failing closed with `[SpecAcceptedAmendment]` when `--fail-on-unacked-accepted-amendment` is passed without rationale.

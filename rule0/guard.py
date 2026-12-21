@@ -37,7 +37,15 @@ if __package__ in (None, ""):
     if _THIS_ROOT not in sys.path:
         sys.path.insert(0, _THIS_ROOT)
 
-from rule0._guard_assets import advise_leaf_spec_doc_bloat, check_materialized_asset_version_drift, filter_unmapped_new_strict_modules
+from rule0._guard_assets import (
+    advise_leaf_spec_doc_bloat,
+    check_materialized_asset_version_drift,
+    filter_unmapped_new_strict_modules,
+    format_claude_hook_response,
+    is_claude_hook_payload,
+    normalize_claude_hook_payload,
+    transcript_is_read_only,
+)
 from rule0._guard_ast import RULE0_OK_RE, scan_python_file
 from rule0._guard_hooks import (
     check_cross_repo_gh_leak_guard,
@@ -52,18 +60,6 @@ from rule0.config import (
     ProjectConfig,
     load_config,
 )
-
-_FILE_MUTATING_TOOL_NAMES: frozenset[str] = frozenset(
-    {
-        "write_file",
-        "edit_file",
-        "write_to_file",
-        "replace_file_content",
-        "multi_replace_file_content",
-    }
-)
-_SHELL_TOOL_NAMES: frozenset[str] = frozenset({"run_command", "bash", "shell"})
-_MUTATING_TOOL_NAMES: frozenset[str] = _FILE_MUTATING_TOOL_NAMES | _SHELL_TOOL_NAMES
 
 _WORKAROUND_AUTH_RE = re.compile(
     r"\b(?:do the workaround|use the hack|approved workaround)\b",
@@ -1653,6 +1649,11 @@ def audit_diff_rule0_invariants(
     if cfg.spec.require_spec_touch_on_new_module:
         violations.extend(_audit_diff_new_module_spec_touch(root, cfg, eff_base=eff_base, staged=staged))
 
+    if cfg.spec.workflow_mode == "spec_first" and not staged:
+        from rule0.spec import audit_spec_first_diff
+
+        violations.extend(audit_spec_first_diff(root, base_ref=base_ref or eff_base, config=cfg))
+
     if r0.extra_checks_module:
         try:
             plugin = _load_extra_checks_plugin(root, r0.extra_checks_module)
@@ -1812,40 +1813,6 @@ def _load_turn_baseline(
     return None
 
 
-def _transcript_is_read_only(transcript_path: Optional[str]) -> bool:
-    """Return True when a JSONL transcript exists and executed zero mutating tool calls."""
-    if not transcript_path or not str(transcript_path).strip():
-        return False
-    p = Path(str(transcript_path).strip())
-    if not p.is_file():
-        return False
-    try:
-        lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
-        return False
-    if not lines:
-        return True
-    for raw_line in lines:
-        line = raw_line.strip()
-        if not line:
-            continue
-        try:
-            obj = json.loads(line)
-        except json.JSONDecodeError as exc:
-            sys.stderr.write(f"WARNING: malformed transcript JSONL line in {p}: {exc}\n")
-            return False
-        if isinstance(obj, dict):
-            tool_calls = obj.get("tool_calls") or obj.get("toolCalls") or []
-            if isinstance(tool_calls, list):
-                for tc in tool_calls:
-                    if not isinstance(tc, dict):
-                        continue
-                    tc_name = tc.get("name") or (tc.get("function") or {}).get("name")
-                    if str(tc_name or "").strip() in _MUTATING_TOOL_NAMES:
-                        return False
-    return True
-
-
 def handle_hook_payload(
     payload: Mapping[str, Any],
     *,
@@ -1853,6 +1820,14 @@ def handle_hook_payload(
     config: Optional[ProjectConfig] = None,
 ) -> Dict[str, Any]:
     """Handle `PreInvocation`, `PreToolUse`, and `Stop` lifecycle hook JSON payloads."""
+    if not isinstance(payload, Mapping):
+        raise ValueError(f"Hook payload must be a JSON object, got {type(payload).__name__}")
+    if is_claude_hook_payload(payload):
+        norm = normalize_claude_hook_payload(payload)
+        return format_claude_hook_response(
+            str(norm.get("hookEventName") or ""),
+            handle_hook_payload(norm, repo_root=repo_root, config=config),
+        )
     root = Path(repo_root).resolve() if repo_root else _resolve_repo_root_from_payload(payload)
     cfg = config if config is not None else load_config(root)
     event_name = str(payload.get("hookEventName") or "").strip()
@@ -1931,7 +1906,7 @@ def handle_hook_payload(
             return {"decision": "stop"}
         if str(payload.get("terminationReason") or "") not in ("", "NO_TOOL_CALL"):
             return {"decision": "stop"}
-        if _transcript_is_read_only(payload.get("transcriptPath")):
+        if transcript_is_read_only(payload.get("transcriptPath")):
             return {"decision": "stop"}
 
         try:
@@ -2060,6 +2035,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if not raw_stdin.strip():
             return 0
         payload = json.loads(raw_stdin)
+        if not isinstance(payload, Mapping):
+            raise ValueError(f"Hook stdin payload must be a JSON object, got {type(payload).__name__}")
         explicit_root = Path(args.repo_root).resolve() if args.repo_root else None
         explicit_cfg = (
             load_config(

@@ -805,6 +805,12 @@ class TestPrIntegrationPushGuard(unittest.TestCase):
                     "git push origin main",
                     "git push --repo=origin HEAD:main",
                     "git push --mirror origin",
+                    "git push origin --all",
+                    "git push --all origin",
+                    "git push --all",
+                    "git push origin --branches",
+                    "git push --branches origin",
+                    "git push --branches",
                     "git checkout -b batch/weekly && git push origin HEAD:main",
                 ):
                     deny = check_pr_integration_command_guard(blocked_cmd, root)
@@ -939,6 +945,114 @@ class TestPrIntegrationPushGuard(unittest.TestCase):
                                 repo_root=root,
                             )
                             self.assertEqual(ok_res.get("decision"), "allow", f"{ok_cmd}: {ok_res}")
+
+    def test_level1_minimal_config_allows_main_push_unless_train_configured_or_ref_exists(self) -> None:
+        def _git(cwd: Path, *args: str) -> None:
+            subprocess.run(
+                ["git", "-C", str(cwd), *args],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=10.0,
+            )
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            _git(root, "init", "-b", "main")
+            _git(root, "config", "user.email", "test@example.com")
+            _git(root, "config", "user.name", "Test")
+            (root / ".agents").mkdir()
+            (root / "src").mkdir()
+            (root / "src" / "app.py").write_text("VALUE = 1\n", encoding="utf-8")
+            minimal_cfg = {
+                "schema_version": "1.0",
+                "rule0": {"scan_dirs": ["src"], "strict_src_dirs": ["src"]},
+            }
+            cfg_path = root / ".agents" / "rule0.json"
+            cfg_path.write_text(json.dumps(minimal_cfg), encoding="utf-8")
+            _git(root, "add", ".")
+            _git(root, "commit", "-m", "chore: initial commit")
+
+            # 1. Level 1/2 minimal config with no integrate/train ref allows raw main pushes (including --all/--branches)
+            for allowed_cmd in (
+                "git push",
+                "git push origin main",
+                "git push origin HEAD:main",
+                "git push origin --all",
+                "git push origin --branches",
+            ):
+                self.assertIsNone(
+                    check_pr_integration_command_guard(allowed_cmd, root),
+                    msg=f"Level 1 repo without integrate/train should allow: {allowed_cmd}",
+                )
+            with patch("rule0.guard.audit_repo_rule0_invariants", return_value=[]), patch(
+                "rule0.guard.audit_diff_rule0_invariants", return_value=[]
+            ):
+                hook_res = handle_hook_payload(
+                    {
+                        "hookEventName": "PreToolUse",
+                        "cwd": str(root),
+                        "toolCall": {
+                            "name": "run_command",
+                            "args": {"CommandLine": "git push origin main", "Cwd": str(root)},
+                        },
+                    },
+                    repo_root=root,
+                )
+                self.assertEqual(hook_res.get("decision"), "allow", hook_res)
+
+            # Still blocks raw pushes from integrate/* or batch/* branches even without integrate/train ref
+            with patch("rule0._guard_hooks.resolve_git_branch", return_value="integrate/hotfix"):
+                deny_from_train = check_pr_integration_command_guard("git push origin HEAD:main", root)
+                self.assertIsNotNone(deny_from_train)
+                assert deny_from_train is not None
+                self.assertIn("[PR Integration Gate]", deny_from_train)
+            deny_src_train = check_pr_integration_command_guard("git push origin batch/weekly:main", root)
+            self.assertIsNotNone(deny_src_train)
+
+            # 2. Local refs/heads/integrate/train activates train-mode raw-push block
+            _git(root, "branch", "integrate/train")
+            for blocked_cmd in (
+                "git push",
+                "git push origin main",
+                "git push origin HEAD:main",
+                "git push origin --all",
+                "git push origin --branches",
+            ):
+                deny = check_pr_integration_command_guard(blocked_cmd, root)
+                self.assertIsNotNone(deny, msg=f"Expected deny when refs/heads/integrate/train exists: {blocked_cmd}")
+                assert deny is not None
+                self.assertIn("[PR Integration Gate]", deny)
+
+            # 3. Remote refs/remotes/origin/integrate/train also activates train-mode raw-push block
+            _git(root, "branch", "-D", "integrate/train")
+            _git(root, "update-ref", "refs/remotes/origin/integrate/train", "HEAD")
+            deny_remote = check_pr_integration_command_guard("git push origin main", root)
+            self.assertIsNotNone(deny_remote)
+            assert deny_remote is not None
+            self.assertIn("[PR Integration Gate]", deny_remote)
+
+            # Removing remote ref restores Level 1/2 pass-through
+            _git(root, "update-ref", "-d", "refs/remotes/origin/integrate/train")
+            self.assertIsNone(check_pr_integration_command_guard("git push origin main", root))
+
+            # 4. Explicit train.base_branch or queue.integration_branch in .agents/rule0.json blocks even without ref
+            cfg_path.write_text(
+                json.dumps({**minimal_cfg, "train": {"base_branch": "integrate/train"}}),
+                encoding="utf-8",
+            )
+            deny_explicit_train = check_pr_integration_command_guard("git push origin main", root)
+            self.assertIsNotNone(deny_explicit_train)
+            assert deny_explicit_train is not None
+            self.assertIn("[PR Integration Gate]", deny_explicit_train)
+
+            cfg_path.write_text(
+                json.dumps({**minimal_cfg, "queue": {"integration_branch": "integrate/custom"}}),
+                encoding="utf-8",
+            )
+            deny_explicit_queue = check_pr_integration_command_guard("git push origin main", root)
+            self.assertIsNotNone(deny_explicit_queue)
+            self.assertIsNone(check_pr_integration_command_guard("git push origin HEAD:integrate/custom", root))
 
 
 if __name__ == "__main__":

@@ -95,8 +95,8 @@ jobs:
           HEAD_SHA: ${{ inputs.head_sha || github.sha }}
           DEFAULT_BRANCH: ${{ inputs.default_branch || github.ref_name }}
           GITHUB_REPO: ${{ github.repository }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
 

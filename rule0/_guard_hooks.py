@@ -511,6 +511,27 @@ def _resolve_default_branch_targets(
     return "main", {"main", "master"}
 
 
+def _git_branch_exists(worktree_dir: Path, branch_name: str) -> bool:
+    """Return True if ``branch_name`` exists as a local branch or ``origin/<branch_name>`` ref."""
+    clean = branch_name.strip().removeprefix("origin/").removeprefix("refs/heads/").strip()
+    if not clean or not worktree_dir.exists():
+        return False
+    for full_ref in (f"refs/heads/{clean}", f"refs/remotes/origin/{clean}"):
+        try:
+            proc = subprocess.run(
+                ["git", "-C", str(worktree_dir), "show-ref", "--verify", "--quiet", full_ref],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=5.0,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if proc.returncode == 0:
+            return True
+    return False
+
+
 def _resolve_train_config_branches(
     seg_dir: Path,
     base_dir: Path,
@@ -523,7 +544,10 @@ def _resolve_train_config_branches(
     if integration_branch is not None:
         clean_int = integration_branch.strip().removeprefix("origin/").removeprefix("refs/heads/").strip()
         return clean_int, eff_default
-    for cand_dir in (seg_dir, base_dir):
+    git_dir = seg_dir if seg_dir.exists() else base_dir
+    fallback_candidate = "integrate/train"
+    cand_dirs = (seg_dir,) if seg_dir == base_dir else (seg_dir, base_dir)
+    for cand_dir in cand_dirs:
         if not cand_dir.exists():
             continue
         cfg_path = find_config_path(cand_dir)
@@ -531,15 +555,28 @@ def _resolve_train_config_branches(
             cfg = load_config(cand_dir, config_path=cfg_path)
             if not eff_default and cfg.worktree.default_branch:
                 eff_default = cfg.worktree.default_branch
-            raw_int = (cfg.train.base_branch or cfg.queue.integration_branch or "").strip()
-            clean_int = raw_int.removeprefix("origin/").removeprefix("refs/heads/").strip()
-            return clean_int, eff_default
+            raw_doc = json.loads(cfg_path.read_text(encoding="utf-8"))
+            raw_train = raw_doc.get("train") if isinstance(raw_doc, dict) else None
+            raw_queue = raw_doc.get("queue") if isinstance(raw_doc, dict) else None
+            explicit_raw = ""
+            if isinstance(raw_train, dict) and "base_branch" in raw_train:
+                explicit_raw = cfg.train.base_branch
+            elif isinstance(raw_queue, dict) and "integration_branch" in raw_queue:
+                explicit_raw = cfg.queue.integration_branch
+            if explicit_raw:
+                clean_int = explicit_raw.strip().removeprefix("origin/").removeprefix("refs/heads/").strip()
+                return clean_int, eff_default
+            fallback_candidate = (cfg.train.base_branch or cfg.queue.integration_branch or "").strip()
+            fallback_candidate = fallback_candidate.removeprefix("origin/").removeprefix("refs/heads/").strip()
+            break
+    if fallback_candidate and _git_branch_exists(git_dir, fallback_candidate):
+        return fallback_candidate, eff_default
     return "", eff_default
 
 
 def _parse_git_push_args(sub_args: Sequence[str]) -> Tuple[List[str], Dict[str, bool]]:
     """Parse ``git push`` refspecs and key flags (excluding the remote positional arg)."""
-    flags: Dict[str, bool] = {"tags": False, "mirror": False, "all": False, "delete": False}
+    flags: Dict[str, bool] = {"tags": False, "mirror": False, "all": False, "branches": False, "delete": False}
     has_repo_flag = False
     positionals: List[str] = []
     i = 0
@@ -567,6 +604,10 @@ def _parse_git_push_args(sub_args: Sequence[str]) -> Tuple[List[str], Dict[str, 
             continue
         if tok == "--all":
             flags["all"] = True
+            i += 1
+            continue
+        if tok == "--branches":
+            flags["branches"] = True
             i += 1
             continue
         if tok in ("-d", "--delete"):
@@ -600,13 +641,22 @@ def _check_raw_default_branch_push(
     primary_default, default_targets = _resolve_default_branch_targets(seg_dir, eff_default)
     train_mode_active = bool(configured_integration) and configured_integration not in default_targets
     is_train_branch = eff_br.startswith(("integrate/", "batch/")) or (
-        bool(configured_integration) and eff_br == configured_integration
+        train_mode_active and eff_br == configured_integration
     )
 
     refspecs, flags = _parse_git_push_args(sub_args)
-    if flags["mirror"] and (train_mode_active or is_train_branch):
+    bulk_push_flag = (
+        "--mirror"
+        if flags["mirror"]
+        else "--all"
+        if flags["all"]
+        else "--branches"
+        if flags["branches"]
+        else None
+    )
+    if bulk_push_flag and (train_mode_active or is_train_branch):
         return (
-            f"[PR Integration Gate] Raw `git push --mirror` targeting default branch `{primary_default}` "
+            f"[PR Integration Gate] Raw `git push {bulk_push_flag}` targeting default branch `{primary_default}` "
             "is blocked while integration-train mode is active. "
             "Promote atomically via `python3 rule0/train.py --promote-main` (preview first with `--dry-run`)."
         )
@@ -625,7 +675,7 @@ def _check_raw_default_branch_push(
                 dst_clean = dst_ref.strip().removeprefix("refs/heads/").strip()
                 if dst_clean in default_targets:
                     src_is_train = src_clean.startswith(("integrate/", "batch/")) or (
-                        bool(configured_integration) and src_clean == configured_integration
+                        train_mode_active and src_clean == configured_integration
                     )
                     if train_mode_active or is_train_branch or src_is_train:
                         blocked_target = dst_clean

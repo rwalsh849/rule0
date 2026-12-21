@@ -19,10 +19,11 @@ from typing import Dict, List, Tuple
 import unittest
 from unittest import mock
 
-from rule0 import guard, spec, test_audit
+from rule0 import guard, queue, spec, test_audit
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RELEASE_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "release.yml"
+RESOLVE_MAIN_WORKFLOW_PATH = REPO_ROOT / "enforcement" / "github-actions" / "rule0-resolve-main.yml"
 PRE_COMMIT_HOOKS_PATH = REPO_ROOT / ".pre-commit-hooks.yaml"
 COMPOSITE_ACTION_PATH = REPO_ROOT / "action.yml"
 HOMEBREW_FORMULA_PATH = REPO_ROOT / "docs" / "homebrew" / "rule0.rb"
@@ -173,7 +174,7 @@ class PackagingDeliverablesTests(unittest.TestCase):
         self.assertEqual(len(_find_unsafe_run_interpolations(bad_multi)), 1)
         self.assertEqual(len(_find_unsafe_run_interpolations(bad_secret)), 1)
 
-        for yaml_path in (RELEASE_WORKFLOW_PATH, COMPOSITE_ACTION_PATH):
+        for yaml_path in (RELEASE_WORKFLOW_PATH, COMPOSITE_ACTION_PATH, RESOLVE_MAIN_WORKFLOW_PATH):
             text = yaml_path.read_text(encoding="utf-8")
             hits = _find_unsafe_run_interpolations(text)
             self.assertEqual(
@@ -507,6 +508,125 @@ class PackagingDeliverablesTests(unittest.TestCase):
         self_checks_mod = importlib.util.module_from_spec(spec_obj)
         spec_obj.loader.exec_module(self_checks_mod)
         self.assertEqual(self_checks_mod.audit_repo(REPO_ROOT, None), [])
+
+    def test_resolve_main_workflow_uses_github_token_and_clean_run_blocks(self) -> None:
+        self.assertTrue(RESOLVE_MAIN_WORKFLOW_PATH.is_file())
+        text = RESOLVE_MAIN_WORKFLOW_PATH.read_text(encoding="utf-8")
+
+        # workflow_call callers omit `secrets: inherit`, so GITHUB_TOKEN / GH_TOKEN MUST use github.token
+        self.assertIn("GITHUB_TOKEN: ${{ github.token }}", text)
+        self.assertIn("GH_TOKEN: ${{ github.token }}", text)
+        self.assertNotIn("secrets.GITHUB_TOKEN", text)
+
+        # Zero `${{ ... }}` interpolation of any kind inside `run:` blocks
+        self.assertEqual(_find_unsafe_run_interpolations(text), [])
+        any_expr_hits: List[Tuple[int, str]] = []
+        in_run_block = False
+        run_indent = 0
+        for lineno, line in enumerate(text.splitlines(), start=1):
+            stripped = line.lstrip(" ")
+            indent = len(line) - len(stripped)
+            if in_run_block:
+                if stripped and not stripped.startswith("#") and indent <= run_indent:
+                    in_run_block = False
+                elif "${{" in line:
+                    any_expr_hits.append((lineno, line))
+                    continue
+            run_match = re.match(r"^(?:-\s+)?run:\s*(.*)$", stripped)
+            if run_match:
+                rhs = run_match.group(1).strip()
+                if rhs in ("|", ">", "|-", ">-", "|+", ">+"):
+                    in_run_block = True
+                    run_indent = indent
+                elif "${{" in rhs:
+                    any_expr_hits.append((lineno, line))
+        self.assertEqual(any_expr_hits, [], f"Found ${{{{ ... }}}} interpolation in run: block: {any_expr_hits}")
+
+        # Validate embedded Python discovery snippet parses cleanly
+        py_snippet = _extract_release_meta_python_script(
+            text.replace('DISCOVERY_JSON="$(python3 - <<\'PY\'', "python3 - <<'PY'")
+        )
+        ast.parse(py_snippet, filename="resolve_main_discovery.py")
+
+        # Validate queue.py resolve CLI seam against real argparse parser
+        parsed_q = queue.build_parser().parse_args(
+            [
+                "--repo",
+                "acme/demo",
+                "--repo-dir",
+                ".",
+                "resolve",
+                "101",
+                "--commit",
+                "abcdef123456",
+                "--verify-on-main",
+                "--base-ref",
+                "origin/main",
+                "--summary",
+                "Auto-resolved by rule0-resolve-main backstop on push to main",
+            ]
+        )
+        self.assertEqual(parsed_q.command, "resolve")
+        self.assertTrue(parsed_q.verify_on_main)
+        self.assertEqual(parsed_q.commit, "abcdef123456")
+
+        # Extract run: | bash block, verify bash syntax and safe early-skip behavior
+        lines = text.splitlines()
+        run_idx = next(i for i, ln in enumerate(lines) if ln.strip() == "run: |")
+        bash_indent = len(lines[run_idx + 1]) - len(lines[run_idx + 1].lstrip(" "))
+        bash_script = "\n".join(
+            ln[bash_indent:] if len(ln) >= bash_indent else ""
+            for ln in lines[run_idx + 1 :]
+        )
+        syntax_proc = subprocess.run(
+            ["bash", "-n", "-c", bash_script],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10.0,
+        )
+        self.assertEqual(syntax_proc.returncode, 0, syntax_proc.stderr)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            zero_proc = subprocess.run(
+                ["bash", "-c", bash_script],
+                cwd=tmp,
+                env={
+                    **os.environ,
+                    "BEFORE_SHA": "0000000000000000000000000000000000000000",
+                    "HEAD_SHA": "1111111111111111111111111111111111111111",
+                    "RULE0_DIR": ".rule0",
+                    "RULE0_REF": "v0.19.0",
+                    "DEFAULT_BRANCH": "main",
+                    "GITHUB_REPO": "acme/demo",
+                },
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10.0,
+            )
+            self.assertEqual(zero_proc.returncode, 0, zero_proc.stderr)
+            self.assertIn("Skipping backstop", zero_proc.stdout)
+
+            same_proc = subprocess.run(
+                ["bash", "-c", bash_script],
+                cwd=tmp,
+                env={
+                    **os.environ,
+                    "BEFORE_SHA": "1111111111111111111111111111111111111111",
+                    "HEAD_SHA": "1111111111111111111111111111111111111111",
+                    "RULE0_DIR": ".rule0",
+                    "RULE0_REF": "v0.19.0",
+                    "DEFAULT_BRANCH": "main",
+                    "GITHUB_REPO": "acme/demo",
+                },
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10.0,
+            )
+            self.assertEqual(same_proc.returncode, 0, same_proc.stderr)
+            self.assertIn("BEFORE_SHA equals HEAD_SHA", same_proc.stdout)
 
 
 if __name__ == "__main__":
