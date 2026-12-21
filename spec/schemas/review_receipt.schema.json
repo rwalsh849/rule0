@@ -1,0 +1,302 @@
+{
+  "title": "Commit-Bound 3-Pillar PR Review Receipt (review_receipt)",
+  "description": "Tamper-evident 3-pillar PR review receipt and deterministic risk-tiered routing payload emitted by `rule0 review-pack` (`DEC-012`). Canonical JSON SHA-256 digests use compact sorted-key ASCII serialization: SHA-256(json.dumps(payload, sort_keys=True, separators=(',', ':'), ensure_ascii=True, allow_nan=False).encode('utf-8')).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "git_head_sha",
+    "base_ref",
+    "merge_base_sha",
+    "diff_sha256",
+    "risk_tier",
+    "risk_reasons",
+    "attention_hotspots",
+    "pillar_design",
+    "pillar_testing",
+    "pillar_evaluation",
+    "receipt_sha256"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "enum": ["1.0"],
+      "description": "Review receipt schema version."
+    },
+    "git_head_sha": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$",
+      "description": "Full 40-character lowercase hexadecimal Git HEAD commit SHA bound to this receipt."
+    },
+    "base_ref": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Base Git ref or commit specifier evaluated for the PR diff (e.g. 'origin/integrate/train' or 'origin/main')."
+    },
+    "merge_base_sha": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$",
+      "description": "Full 40-character lowercase hexadecimal Git merge-base commit SHA between base_ref and git_head_sha."
+    },
+    "diff_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Lowercase 64-hex SHA-256 over canonical `git -c core.quotepath=false diff --no-ext-diff --binary <merge_base_sha> <git_head_sha>` (excluding any repo-confined receipt output file path)."
+    },
+    "risk_tier": {
+      "type": "integer",
+      "enum": [0, 1, 2],
+      "description": "Deterministic review routing tier: 0 (Fast-Track / Internal), 1 (Contract / Spec Delta), or 2 (Deep Human Audit Required)."
+    },
+    "risk_reasons": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "Ordered non-empty explanations of every trigger that determined risk_tier."
+    },
+    "attention_hotspots": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "path", "detail"],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "rule0_ok_exemption",
+              "accepted_spec_amendment",
+              "anti_spec_or_reopen_trigger_edit",
+              "hazard_touch",
+              "test_deleted",
+              "test_skipped",
+              "test_assertion_weakened",
+              "mock_target",
+              "security_or_hook_boundary",
+              "ci_or_release_workflow"
+            ]
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "line": {
+            "type": ["integer", "null"],
+            "minimum": 1
+          },
+          "symbol": {
+            "type": ["string", "null"]
+          },
+          "detail": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "description": "High-signal lines and artifacts surfaced at the top of the receipt for immediate human inspection."
+    },
+    "pillar_design": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ok",
+        "workflow_mode",
+        "lineage",
+        "boundaries",
+        "api_drift",
+        "tamper_alerts",
+        "index_hygiene",
+        "violations"
+      ],
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "workflow_mode": {
+          "type": "string",
+          "enum": ["iterative", "spec_first"]
+        },
+        "lineage": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          },
+          "description": "Traceable Issue -> DEC-* -> CAP-* -> Code -> positive/negative test node mappings for changed governed modules and symbols."
+        },
+        "boundaries": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "ok",
+            "graph_import_violations",
+            "module_coverage_violations",
+            "polyglot_root_violations"
+          ],
+          "properties": {
+            "ok": { "type": "boolean" },
+            "graph_import_violations": { "type": "array", "items": { "type": "string" } },
+            "module_coverage_violations": { "type": "array", "items": { "type": "string" } },
+            "polyglot_root_violations": { "type": "array", "items": { "type": "string" } }
+          }
+        },
+        "api_drift": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["ok", "changed_symbols", "changed_schemas", "no_spec_change_ack", "violations"],
+          "properties": {
+            "ok": { "type": "boolean" },
+            "changed_symbols": { "type": "array", "items": { "type": "string" } },
+            "changed_schemas": { "type": "array", "items": { "type": "string" } },
+            "no_spec_change_ack": { "type": "boolean" },
+            "violations": { "type": "array", "items": { "type": "string" } }
+          }
+        },
+        "tamper_alerts": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["amended_accepted_specs", "anti_spec_or_trigger_edits", "touched_hazards"],
+          "properties": {
+            "amended_accepted_specs": { "type": "array", "items": { "type": "string" } },
+            "anti_spec_or_trigger_edits": { "type": "array", "items": { "type": "string" } },
+            "touched_hazards": { "type": "array", "items": { "type": "string" } }
+          }
+        },
+        "index_hygiene": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["ok", "index_fresh", "pending_fragments", "violations"],
+          "properties": {
+            "ok": { "type": "boolean" },
+            "index_fresh": { "type": "boolean" },
+            "pending_fragments": { "type": "array", "items": { "type": "string" } },
+            "violations": { "type": "array", "items": { "type": "string" } }
+          }
+        },
+        "violations": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      },
+      "description": "Pillar 1 — Proof of Design (SDID lineage, architectural boundaries, API/schema drift, tamper alerts, and index hygiene)."
+    },
+    "pillar_testing": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ok",
+        "verified_test_nodes",
+        "negative_test_nodes",
+        "added_rule0_ok_count",
+        "deleted_or_skipped_tests",
+        "mock_targets",
+        "static_audit",
+        "mutation_audit",
+        "violations"
+      ],
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "verified_test_nodes": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "negative_test_nodes": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "added_rule0_ok_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "deleted_or_skipped_tests": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "mock_targets": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "static_audit": {
+          "type": ["object", "null"],
+          "description": "Optional structured anti-tautology, zero-assertion, and diff assertion-weakening summary from `DEC-013`."
+        },
+        "mutation_audit": {
+          "type": ["object", "null"],
+          "description": "Optional structured diff conditional-guard micro-mutation summary (`K/N` killed) from `DEC-014`."
+        },
+        "violations": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      },
+      "description": "Pillar 2 — Proof of Testing (AST positive/negative test coverage, exemptions, test skips/deletions, mocks, and optional static/mutation scores)."
+    },
+    "pillar_evaluation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "applicable",
+        "ok",
+        "status",
+        "baseline_run_id",
+        "candidate_run_id",
+        "split_audit_status",
+        "env_world_sha256_match",
+        "git_dirty",
+        "layer_diffs",
+        "violations"
+      ],
+      "properties": {
+        "applicable": {
+          "type": "boolean"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "NOT_APPLICABLE",
+            "MATCH",
+            "ENV_DRIFT",
+            "ENV_PROVENANCE_MISSING",
+            "ENV_PROVENANCE_INVALID"
+          ]
+        },
+        "baseline_run_id": {
+          "type": ["string", "null"]
+        },
+        "candidate_run_id": {
+          "type": ["string", "null"]
+        },
+        "split_audit_status": {
+          "type": "string",
+          "enum": ["NOT_APPLICABLE", "CLEAN", "MISSING", "FAILED"]
+        },
+        "env_world_sha256_match": {
+          "type": ["boolean", "null"]
+        },
+        "git_dirty": {
+          "type": ["boolean", "null"]
+        },
+        "layer_diffs": {
+          "type": ["object", "null"],
+          "description": "Optional 4-layer ablation diff across capabilities, artifacts, and runtime_code (`DEC-011`)."
+        },
+        "violations": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      },
+      "description": "Pillar 3 — Proof of Evaluation (`rule0 ledger --compare --strict-env-match`, split_audit, and dirty-tree verification when benchmarks apply)."
+    },
+    "receipt_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Unkeyed self-integrity canonical JSON SHA-256 (sort_keys=True, separators=(',', ':'), ensure_ascii=True, allow_nan=False) over {k: v for k, v in receipt.items() if k != 'receipt_sha256'}."
+    }
+  }
+}

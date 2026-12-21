@@ -17,17 +17,32 @@ Defines the exact `stdin`/`stdout` JSON wire protocols for `PreInvocation`, `Pre
 - `hookEventName`: `"PreInvocation"` | `"PreToolUse"` | `"Stop"`.
 - `cwd`: Optional working directory fallback for resolving `repo_root`.
 - `conversationId`: Optional turn-baseline key (defaults to `"default"`).
-- `artifactDirectoryPath`: Optional directory where `<artifactDir>/scratch/rule0_turn_baseline.json` and stamp files are stored (otherwise `<gitdir>/rule0_turn_baseline.json`).
-- `invocationNum`: Integer (`0` captures pre-turn watched-file diff SHA-256 on `PreInvocation`).
+- `rootConversationId`: Optional top-level parent conversation identifier (`PreInvocation` context/cold-reload advisories evaluate only when `rootConversationId` is absent/empty or `conversationId == rootConversationId`, suppressing child subagents and `/swarm` workers per `DEC-016`).
+- `artifactDirectoryPath`: Optional directory where `<artifactDir>/scratch/rule0_turn_baseline.json`, `<artifactDir>/scratch/rule0_context_watermark.json`, and stamp files are stored (otherwise `<gitdir>/rule0_turn_baseline.json` and `<common_gitdir>/` conversation watermark fallback).
+- `invocationNum`: Integer (`0` captures pre-turn watched-file diff SHA-256 and evaluates optional top-level context/cold-reload watermarks on `PreInvocation`).
+- `modelName`: Optional active model identifier string supplied by Antigravity.
 - `toolCall`: `{ "name": string, "args": { "CommandLine"?: string, "commandLine"?: string, "Cwd"?: string, "cwd"?: string } }` (`PreToolUse`).
 - `fullyIdle`: Boolean (default `true`; when `false`, `Stop` returns `{"decision": "stop"}`).
 - `terminationReason`: String (when non-empty and not `"NO_TOOL_CALL"`, `Stop` returns `{"decision": "stop"}`).
-- `transcriptPath`: Optional path to JSONL transcript for read-only turn detection.
+- `transcriptPath`: Optional path to JSONL transcript for read-only turn detection (`Stop`) and bounded `~64 KB` tail token/cold-reload inspection (`PreInvocation`, `DEC-016`).
 - `continuationActive`: Boolean (when `true`, `Stop` returns `{"decision": "stop"}` to prevent infinite loops).
 - `lastUserInput`: String checked against explicit workaround authorization phrase regex `\b(?:do the workaround|use the hack|approved workaround)\b` (case-insensitive).
 
 ### Output Schemas
-- `PreInvocation`: `{}`
+- `PreInvocation`:
+  - Default / no advisory: `{}`
+  - Top-level watermarked context-ceiling or cold-reload advisory (`DEC-016`, `invocationNum == 0` only, at most once per crossed bucket `T, T + step, ...` with `step = max(1, T // 2)` and resetting when prompt tokens drop below `75%` of `rule0.context_compact_hint_tokens`, or once when recent `cache_read_tokens == 0` & `input_tokens > 50000` turns reach `rule0.context_cold_reload_hint_min_count`):
+    ```json
+    {
+      "injectSteps": [
+        {
+          "systemMessage": {
+            "systemMessage": "<concise operator rollover hint recommending ssc + fresh-tab handoff prompt first, or /compact mid-wave on an active /swarm>"
+          }
+        }
+      ]
+    }
+    ```
 - `PreToolUse`:
   - Allow: `{"decision": "allow"}`
   - Deny: `{"decision": "deny", "reason": "<diagnostic message>"}`
