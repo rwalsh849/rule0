@@ -1,0 +1,256 @@
+{
+  "schema_version": "1.0",
+  "suite": "pre_tool_use",
+  "description": "Declarative conformance cases for Antigravity and Claude Code PreToolUse hook wire protocols, PR integration guards, Dependabot gate, and cross-repo GitHub leak guard.",
+  "cases": [
+    {
+      "id": "ptu-allow-safe-read-command",
+      "description": "Non-mutating shell command is allowed on Antigravity wire format.",
+      "input": {
+        "protocol": "antigravity",
+        "payload": {
+          "hookEventName": "PreToolUse",
+          "toolCall": {
+            "name": "run_command",
+            "args": { "CommandLine": "git status && ls -la" }
+          }
+        },
+        "config": {
+          "schema_version": "1.0"
+        }
+      },
+      "expected": {
+        "response": { "decision": "allow" }
+      }
+    },
+    {
+      "id": "ptu-claude-allow-safe-command",
+      "description": "Non-mutating shell command returns empty object {} on Claude Code wire format.",
+      "input": {
+        "protocol": "claude",
+        "payload": {
+          "hook_event_name": "PreToolUse",
+          "tool_name": "Bash",
+          "tool_input": { "command": "git diff --stat" }
+        },
+        "config": {
+          "schema_version": "1.0"
+        }
+      },
+      "expected": {
+        "response": {}
+      }
+    },
+    {
+      "id": "ptu-deny-git-merge-squash-integrate",
+      "description": "Blocks git merge --squash into integrate/train branch.",
+      "input": {
+        "kind": "integration_guard",
+        "command": "git checkout -b integrate/train && git merge --squash feat/demo",
+        "enforce_pr_integration": true,
+        "enforce_dependabot_gate": true
+      },
+      "expected": {
+        "blocked": true,
+        "reason_contains": "[PR Integration Gate]"
+      }
+    },
+    {
+      "id": "ptu-deny-gh-pr-merge-squash-batch",
+      "description": "Blocks gh pr merge --squash targeting a batch/* branch.",
+      "input": {
+        "kind": "integration_guard",
+        "command": "gh pr merge batch/deps-2026 --squash",
+        "enforce_pr_integration": true,
+        "enforce_dependabot_gate": true
+      },
+      "expected": {
+        "blocked": true,
+        "reason_contains": "[PR Integration Gate]"
+      }
+    },
+    {
+      "id": "ptu-deny-raw-push-main-train-mode",
+      "description": "Blocks raw git push origin HEAD:main when integration train mode is active.",
+      "input": {
+        "kind": "integration_guard",
+        "command": "git push origin HEAD:main",
+        "enforce_pr_integration": true,
+        "enforce_dependabot_gate": true,
+        "default_branch": "main",
+        "integration_branch": "integrate/train"
+      },
+      "expected": {
+        "blocked": true,
+        "reason_contains": "[PR Integration Gate]"
+      }
+    },
+    {
+      "id": "ptu-allow-raw-push-main-no-train",
+      "description": "Allows raw git push origin main when no integration branch is active (Level 1/2 repo).",
+      "input": {
+        "kind": "integration_guard",
+        "command": "git push origin main",
+        "enforce_pr_integration": true,
+        "enforce_dependabot_gate": true,
+        "default_branch": "main",
+        "integration_branch": ""
+      },
+      "expected": {
+        "blocked": false
+      }
+    },
+    {
+      "id": "ptu-allow-tag-push-train-mode",
+      "description": "Allows tag-only push even when integration train mode is active.",
+      "input": {
+        "kind": "integration_guard",
+        "command": "git push origin --tags",
+        "enforce_pr_integration": true,
+        "enforce_dependabot_gate": true,
+        "default_branch": "main",
+        "integration_branch": "integrate/train"
+      },
+      "expected": {
+        "blocked": false
+      }
+    },
+    {
+      "id": "ptu-deny-gh-pr-close-dependabot-branch",
+      "description": "Blocks gh pr close while on an unmerged dependabot consolidation branch.",
+      "input": {
+        "kind": "integration_guard",
+        "command": "git checkout -b consolidate/deps && gh pr close 42",
+        "enforce_pr_integration": true,
+        "enforce_dependabot_gate": true
+      },
+      "expected": {
+        "blocked": true,
+        "reason_contains": "[Dependabot Consolidation Gate]"
+      }
+    },
+    {
+      "id": "ptu-claude-deny-envelope",
+      "description": "Claude Code wire format wraps PreToolUse deny inside hookSpecificOutput.",
+      "input": {
+        "protocol": "claude",
+        "payload": {
+          "hook_event_name": "PreToolUse",
+          "tool_name": "Bash",
+          "tool_input": { "command": "git checkout -b integrate/train && git merge --squash feat/x" }
+        },
+        "config": {
+          "schema_version": "1.0"
+        }
+      },
+      "expected": {
+        "hookSpecificOutput": {
+          "hookEventName": "PreToolUse",
+          "permissionDecision": "deny",
+          "reason_contains": "[PR Integration Gate]"
+        }
+      }
+    },
+    {
+      "id": "ptu-leak-deny-spec-id-private-to-public",
+      "description": "Blocks outbound gh issue create leaking concrete spec ID from PRIVATE repo to PUBLIC repo.",
+      "input": {
+        "kind": "leak_guard",
+        "command": "gh issue create -R puborg/public-lib --title \"Bug\" --body \"See DEC-042 in our service\"",
+        "config": {
+          "schema_version": "1.0",
+          "github_repo": "privorg/secret-app"
+        },
+        "visibility": {
+          "privorg/secret-app": "PRIVATE",
+          "puborg/public-lib": "PUBLIC"
+        }
+      },
+      "expected": {
+        "blocked": true,
+        "reason_contains": "[CrossRepoLeakGuard]"
+      }
+    },
+    {
+      "id": "ptu-leak-deny-local-path-and-token",
+      "description": "Blocks outbound gh issue comment leaking configured private_repo_tokens.",
+      "input": {
+        "kind": "leak_guard",
+        "command": "gh issue comment 7 -R puborg/public-lib --body \"Internal codename acme-cobalt failed\"",
+        "config": {
+          "schema_version": "1.0",
+          "github_repo": "privorg/secret-app",
+          "rule0": {
+            "private_repo_tokens": ["acme-cobalt"]
+          }
+        },
+        "visibility": {
+          "privorg/secret-app": "PRIVATE",
+          "puborg/public-lib": "PUBLIC"
+        }
+      },
+      "expected": {
+        "blocked": true,
+        "reason_contains": "acme-cobalt"
+      }
+    },
+    {
+      "id": "ptu-leak-deny-cmd-subst",
+      "description": "Blocks cross-repo gh pr create with command substitution that cannot be statically inspected.",
+      "input": {
+        "kind": "leak_guard",
+        "command": "gh pr create -R puborg/public-lib --title \"Fix\" --body \"$(cat notes.md)\"",
+        "config": {
+          "schema_version": "1.0",
+          "github_repo": "privorg/secret-app"
+        },
+        "visibility": {
+          "privorg/secret-app": "PRIVATE",
+          "puborg/public-lib": "PUBLIC"
+        }
+      },
+      "expected": {
+        "blocked": true,
+        "reason_contains": "command substitution"
+      }
+    },
+    {
+      "id": "ptu-leak-allow-private-to-private",
+      "description": "Allows outbound gh issue create when target repository visibility is PRIVATE.",
+      "input": {
+        "kind": "leak_guard",
+        "command": "gh issue create -R privorg/other-private --title \"Bug\" --body \"See DEC-042\"",
+        "config": {
+          "schema_version": "1.0",
+          "github_repo": "privorg/secret-app"
+        },
+        "visibility": {
+          "privorg/secret-app": "PRIVATE",
+          "privorg/other-private": "PRIVATE"
+        }
+      },
+      "expected": {
+        "blocked": false
+      }
+    },
+    {
+      "id": "ptu-leak-allow-abstract-public",
+      "description": "Allows sanitized cross-repo issue create using abstract placeholders (DEC-*).",
+      "input": {
+        "kind": "leak_guard",
+        "command": "gh issue create -R puborg/public-lib --title \"Feature\" --body \"Consider supporting DEC-* placeholders\"",
+        "config": {
+          "schema_version": "1.0",
+          "github_repo": "privorg/secret-app"
+        },
+        "visibility": {
+          "privorg/secret-app": "PRIVATE",
+          "puborg/public-lib": "PUBLIC"
+        }
+      },
+      "expected": {
+        "blocked": false
+      }
+    }
+  ]
+}
