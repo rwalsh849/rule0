@@ -58,7 +58,7 @@ If your team already uses **OpenSpec**, **GitHub Spec Kit**, or **BMAD** to auth
 Paste this prompt into your AI coding agent inside any new or existing ("brownfield") repository (pick Level 1, 2, or 3 — defaults to Level 1 unless you ask for more):
 
 ```markdown
-Attach https://github.com/rwalsh849/rule0.git as a Git submodule at `.rule0` pinned to `v0.20.0`,
+Attach https://github.com/rwalsh849/rule0.git as a Git submodule at `.rule0` pinned to `v0.21.0`,
 then follow `.rule0/skills/adopt-rule0/SKILL.md` at **Level 1** (or specify Level 2 / Level 3):
 1. Discover this repo's layout and generate a minimal `.agents/rule0.json` (only sections needed for
    the chosen level; plus `.agents/skills.json` and, if using Antigravity, `.agents/plugins.json`).
@@ -76,7 +76,7 @@ Stop and present the baseline report and verification output for review before c
 
 ```bash
 git submodule add https://github.com/rwalsh849/rule0.git .rule0
-git -C .rule0 checkout v0.20.0
+git -C .rule0 checkout v0.21.0
 python3 .rule0/rule0/guard.py --repo-root . --baseline-report --json
 sh .rule0/enforcement/git-hooks/install_hooks.sh
 ```
@@ -86,7 +86,7 @@ sh .rule0/enforcement/git-hooks/install_hooks.sh
 If your team prefers avoiding Git submodules, install the unified `rule0` CLI (plus all standalone `rule0-*` console scripts) directly from the pinned tag — wheels bundle `standards/`, `skills/`, `enforcement/git-hooks/`, and `examples/` for Option A materialized onboarding (`rule0 init` / `rule0 sync`):
 
 ```bash
-pip install "git+https://github.com/rwalsh849/rule0.git@v0.20.0"
+pip install "git+https://github.com/rwalsh849/rule0.git@v0.21.0"
 rule0 init --repo-root . --level 1 --harness auto   # writes .agents/rule0.json, .agents/rule0/, Git hooks, and detected harness adapters
 # or target specific harness(es) explicitly:
 # rule0 init --repo-root . --level 1 --harness claude,cursor
@@ -95,10 +95,10 @@ rule0 init --repo-root . --level 1 --harness auto   # writes .agents/rule0.json,
 rule0 check --repo-root .            # runs guard --check and warns if .agents/rule0/VERSION lags
 rule0 sync --repo-root .             # refreshes materialized .agents/rule0/ assets and recorded harness adapters after upgrading rule0
 # or run ephemerally with uvx:
-uvx --from "git+https://github.com/rwalsh849/rule0.git@v0.20.0" rule0 check --repo-root .
+uvx --from "git+https://github.com/rwalsh849/rule0.git@v0.21.0" rule0 check --repo-root .
 ```
 
-*(Note: `rule0 init --level 1|2|3 [--harness auto|claude|cursor|codex|antigravity|none]` materializes only the chosen Level's `standards/` and `skills/` into a version-stamped `.agents/rule0/` directory, installs non-clobbering Git hooks, and emits non-clobbering native harness files while recording selected harnesses in `.agents/rule0/MANIFEST.json` for `rule0 sync`; existing `.rule0/` Git submodule installs remain fully supported. To call the hosted CI workflow without a submodule, pass `rule0_path: ""` and optionally `rule0_ref: v0.20.0`.)*
+*(Note: `rule0 init --level 1|2|3 [--harness auto|claude|cursor|codex|antigravity|none]` materializes only the chosen Level's `standards/` and `skills/` into a version-stamped `.agents/rule0/` directory, installs non-clobbering Git hooks, and emits non-clobbering native harness files while recording selected harnesses in `.agents/rule0/MANIFEST.json` for `rule0 sync`; existing `.rule0/` Git submodule installs remain fully supported. To call the hosted CI workflow without a submodule, pass `rule0_path: ""` and optionally `rule0_ref: v0.21.0`.)*
 
 > **Language Scope & Clean-Room Polyglot Ports:** Built-in AST enforcement (`guard.py`, `spec.py --check-graph-imports`, `--check-api-drift`, `test_audit.py`) defaults to **Python** (pure stdlib), while SDID (`spec/` + `spec.source_extensions`), experiment ledgers, Git/harness hooks, `queue`/`train`, `rule0-test-audit --junit-xml`, and `rule0.extra_check_commands` (`tsc`/`eslint`/`golangci-lint`/`clippy`) already work across any language. Teams wanting native AST/CLI enforcement in another language (TypeScript, Rust, Go, etc.) can build native language plugins or a full clean-room port directly from `rule0`'s own SDID specification ([`spec/SPEC_INDEX.md`](spec/SPEC_INDEX.md), [`spec/decisions/DEC-005.md`](spec/decisions/DEC-005.md), [`spec/decisions/DEC-008.md`](spec/decisions/DEC-008.md)).
 

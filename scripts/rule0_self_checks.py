@@ -936,6 +936,26 @@ def _check_no_unannotated_git_dir(root: Path, violations: List[str]) -> None:
             )
 
 
+def _check_spec_graph_schemas(root: Path, violations: List[str]) -> None:
+    pairs = (
+        ("spec/spec_graph.json", "spec/schemas/spec_graph.schema.json"),
+        ("spec/architecture/system_graph.json", "spec/schemas/system_graph.schema.json"),
+    )
+    for instance_rel, schema_rel in pairs:
+        inst_path = root / instance_rel
+        schema_path = root / schema_rel
+        if not inst_path.is_file() or not schema_path.is_file():
+            continue
+        try:
+            instance = json.loads(inst_path.read_text(encoding="utf-8"))
+            schema = json.loads(schema_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            violations.append(f"[SelfCheckSpecSchema] Failed parsing {instance_rel} or {schema_rel}: {exc}")
+            continue
+        if isinstance(schema, dict):
+            _validate_against_schema(instance, schema, "$", instance_rel, violations)
+
+
 def audit_repo(repo_root: Path, config: Any) -> List[str]:
     """Run all `rule0` self-enforcement invariants."""
     _ = config
@@ -955,6 +975,7 @@ def audit_repo(repo_root: Path, config: Any) -> List[str]:
 
     _check_layout_parity(root, violations)
     _check_config_schema_parity(root, violations)
+    _check_spec_graph_schemas(root, violations)
     _check_ci_workflow_hygiene_and_parity(root, violations)
     _check_domain_probes_present(root, violations)
     _check_pyproject_cli_scripts(root, violations)
