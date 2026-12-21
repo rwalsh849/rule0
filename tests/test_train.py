@@ -15,6 +15,8 @@ from rule0.train import (
     CommandResult,
     TrainSweepError,
     build_parser,
+    default_command_runner,
+    discover_promotion_issue_references,
     extract_issue_references,
     main as train_main,
     promote_main,
@@ -757,25 +759,35 @@ class TestTrainSweep(unittest.TestCase):
             "Closes #10, fixes: #11\n"
             "Resolves acme/app#12\n"
             "Fixed https://github.com/acme/app/issues/13\n"
+            "- **Closes [#14 — clickable markdown link](https://github.com/acme/app/issues/14)**\n"
+            "Closes [#98 — cross-repo link](https://github.com/other/repo/issues/98)\n"
             "Closes other/repo#99\n"
             "Refs #10\n"
             "Refs #20\n"
             "Part of #21\n"
             "Related to acme/app#22\n"
+            "- **Refs [#23 — clickable ref link](https://github.com/acme/app/issues/23)**\n"
             "Fixes UTF-8 parsing\n"
             "```markdown\n"
             "Closes #999\n"
             "```\n"
         )
         closing, skipped = extract_issue_references(sample, github_repo="acme/app", allow_alphanumeric=False)
-        self.assertEqual(closing, ["10", "11", "12", "13"])
-        self.assertEqual(skipped, ["20", "21", "22"])
+        self.assertEqual(closing, ["10", "11", "12", "13", "14"])
+        self.assertEqual(skipped, ["20", "21", "22", "23"])
+        self.assertNotIn("98", closing)
         self.assertNotIn("99", closing)
         self.assertNotIn("999", closing)
         self.assertNotIn("UTF-8", closing)
 
-        # Non-GitHub tracker (alphanumeric ticket keys enabled)
-        alpha_text = "Closes ENG-142\nResolves: LOCAL-7\nRefs ENG-99\nPart of LOCAL-8\nRefs ENG-142\n"
+        # Non-GitHub tracker (alphanumeric ticket keys enabled, including clickable markdown link)
+        alpha_text = (
+            "Closes ENG-142\n"
+            "Resolves: [LOCAL-7 — ticket](https://tracker.example/LOCAL-7)\n"
+            "Refs ENG-99\n"
+            "Part of LOCAL-8\n"
+            "Refs ENG-142\n"
+        )
         a_closing, a_skipped = extract_issue_references(alpha_text, allow_alphanumeric=True)
         self.assertEqual(a_closing, ["ENG-142", "LOCAL-7"])
         self.assertEqual(a_skipped, ["ENG-99", "LOCAL-8"])
@@ -811,8 +823,9 @@ class TestTrainSweep(unittest.TestCase):
                     "train": {"base_branch": "integrate/train", "compileall_targets": ["src", "scripts"]},
                     "queue": {"tracker_backend": "github"},
                 },
-                "abc111\x1fMerge PR #42 into integrate/train\x1fMerge PR #42 into integrate/train\n\nRefs #30\n\x1e"
-                "abc222\x1ffeat: add hook\x1ffeat: add hook\n\nFixes #101\nPart of #31\n\x1e",
+                "abc111\x1foldmain1111111111 abc222\x1fMerge PR #42 into integrate/train\x1fMerge PR #42 into integrate/train\n\nRefs #30\n\x1e"
+                "abc222\x1foldmain1111111111\x1ffeat: add hook (#101)\x1ffeat: add hook (#101)\n\nFixes #101\nPart of #31\n\x1e",
+                "abc111\n",
                 {"number": 42, "title": "feat: atomic promote", "body": "Closes #100\nRefs #32\nCloses other/repo#77"},
                 ["101", "100"],
                 ["30", "31", "32"],
@@ -824,7 +837,8 @@ class TestTrainSweep(unittest.TestCase):
                     "train": {"base_branch": "integrate/train", "compileall_targets": ["backend"]},
                     "queue": {"tracker_backend": "local"},
                 },
-                "def111\x1fMerge PR #88 into integrate/train\x1fMerge PR #88 into integrate/train\n\nCloses LOCAL-12\nRefs LOCAL-9\n\x1e",
+                "def111\x1foldmain1111111111 def000\x1fMerge PR #88 into integrate/train\x1fMerge PR #88 into integrate/train\n\nCloses LOCAL-12\nRefs LOCAL-9\n\x1e",
+                "def111\n",
                 None,
                 ["LOCAL-12"],
                 ["LOCAL-9"],
@@ -834,7 +848,7 @@ class TestTrainSweep(unittest.TestCase):
         q_parser = build_queue_parser()
         s_parser = build_spec_parser()
 
-        for label, cfg_doc, log_output, pr_json, expected_closing, expected_skipped in profiles:
+        for label, cfg_doc, log_output, fp_output, pr_json, expected_closing, expected_skipped in profiles:
             with self.subTest(profile=label), tempfile.TemporaryDirectory() as td:
                 root = Path(td).resolve()
                 (root / ".agents").mkdir()
@@ -864,6 +878,8 @@ class TestTrainSweep(unittest.TestCase):
                         if cmd[:3] == ["git", "merge-base", "--is-ancestor"]:
                             return CommandResult(0)
                         if cmd[:2] == ["git", "log"]:
+                            if "--first-parent" in cmd:
+                                return CommandResult(0, stdout=fp_output)
                             return CommandResult(0, stdout=log_output)
                         if cmd[:3] == ["git", "diff", "--stat"]:
                             return CommandResult(0, stdout=" rule0/train.py | 12 ++++++++++++\n")
@@ -1013,6 +1029,196 @@ class TestTrainSweep(unittest.TestCase):
                     runner=lambda c, w, e: _base_runner(c, w, e, head_sha="other999"),
                 )
             self.assertEqual(ctx_head.exception.details.get("stage"), "head_alignment")
+
+    def test_discover_promotion_issue_references_no_ff_feature_issue_ref_and_first_parent_candidates(self) -> None:
+        def _git(cwd: Path, *args: str) -> str:
+            return subprocess.run(
+                ["git", "-C", str(cwd), *args],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=15.0,
+            ).stdout.strip()
+
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td).resolve()
+            (repo / ".agents").mkdir()
+            (repo / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "github_repo": "acme/rule0-demo",
+                        "queue": {"tracker_backend": "github"},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            cfg_gh = load_config(repo, require_config=True)
+
+            _git(repo, "init", "-b", "main")
+            _git(repo, "config", "user.email", "test@example.com")
+            _git(repo, "config", "user.name", "Test")
+            (repo / "README.md").write_text("# demo\n", encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "chore: initial commit")
+            old_sha = _git(repo, "rev-parse", "HEAD")
+
+            # Create integrate/train and merge a --no-ff PR #117 whose feature commit ends with issue ref (#115)
+            _git(repo, "checkout", "-b", "integrate/train")
+            _git(repo, "checkout", "-b", "feat/pr-117", "main")
+            (repo / "feature.txt").write_text("v1\n", encoding="utf-8")
+            _git(repo, "add", "feature.txt")
+            _git(
+                repo,
+                "commit",
+                "-m",
+                "feat(train,guard,ci): atomic --promote-main (#115)\n\nFixes #114\nRefs #112\n",
+            )
+            _git(repo, "checkout", "integrate/train")
+            _git(repo, "merge", "--no-ff", "feat/pr-117", "-m", "Merge PR #117 into integrate/train")
+            no_ff_sha = _git(repo, "rev-parse", "HEAD")
+
+            # 1. --no-ff merge commit MUST NOT classify child feature commit's (#115) as a PR
+            queried_prs: list[int] = []
+
+            def _gh_runner_no_ff(cmd, cwd, env):
+                if cmd[:3] == ["gh", "pr", "view"]:
+                    pr_num = int(cmd[3])
+                    queried_prs.append(pr_num)
+                    if pr_num == 117:
+                        return CommandResult(
+                            0,
+                            stdout=json.dumps(
+                                {
+                                    "number": 117,
+                                    "title": "feat(train,guard,ci): atomic --promote-main (#115)",
+                                    "body": "Closes #115\nRefs #112\n",
+                                }
+                            ),
+                        )
+                    return CommandResult(
+                        1,
+                        stderr=f"GraphQL: Could not resolve to a PullRequest with the number of {pr_num}. (repository.pullRequest)\n",
+                    )
+                return default_command_runner(cmd, cwd, env)
+
+            res_no_ff = discover_promotion_issue_references(
+                repo_dir=repo,
+                old_sha=old_sha,
+                new_sha=no_ff_sha,
+                config=cfg_gh,
+                runner=_gh_runner_no_ff,
+            )
+            self.assertEqual(queried_prs, [117], "Child feature commit (#115) must never trigger gh pr view")
+            self.assertEqual(res_no_ff["merged_prs"], [117])
+            self.assertEqual(res_no_ff["closing_issues"], ["114", "115"])
+            self.assertEqual(res_no_ff["skipped_ref_issues"], ["112"])
+
+            # 2. Add single-parent first-parent commits: one ending with issue (#99), one real squash PR (#120)
+            (repo / "hotfix.txt").write_text("fix\n", encoding="utf-8")
+            _git(repo, "add", "hotfix.txt")
+            _git(repo, "commit", "-m", "fix(train): direct train follow-up (#99)")
+
+            (repo / "squash.txt").write_text("squash\n", encoding="utf-8")
+            _git(repo, "add", "squash.txt")
+            _git(repo, "commit", "-m", "feat(train): squash-merged PR (#120)")
+            new_sha = _git(repo, "rev-parse", "HEAD")
+
+            queried_candidates: list[int] = []
+
+            def _gh_runner_candidates(cmd, cwd, env):
+                if cmd[:3] == ["gh", "pr", "view"]:
+                    pr_num = int(cmd[3])
+                    queried_candidates.append(pr_num)
+                    if pr_num == 117:
+                        return CommandResult(
+                            0,
+                            stdout=json.dumps({"number": 117, "title": "PR 117", "body": "Closes #115\nRefs #112"}),
+                        )
+                    if pr_num == 120:
+                        return CommandResult(
+                            0,
+                            stdout=json.dumps({"number": 120, "title": "PR 120", "body": "Resolves #121\nRefs #113"}),
+                        )
+                    if pr_num == 99:
+                        return CommandResult(
+                            1,
+                            stderr="GraphQL: Could not resolve to a PullRequest with the number of 99. (repository.pullRequest)\n",
+                        )
+                return default_command_runner(cmd, cwd, env)
+
+            res_cand = discover_promotion_issue_references(
+                repo_dir=repo,
+                old_sha=old_sha,
+                new_sha=new_sha,
+                config=cfg_gh,
+                runner=_gh_runner_candidates,
+            )
+            self.assertNotIn(115, queried_candidates)
+            self.assertEqual(queried_candidates, [120, 99, 117])
+            self.assertEqual(res_cand["merged_prs"], [120, 117])
+            self.assertEqual(res_cand["closing_issues"], ["114", "121", "115"])
+            self.assertEqual(res_cand["skipped_ref_issues"], ["112", "113"])
+
+            # 3. Real API/auth error on a candidate (#99) MUST still fail closed
+            def _gh_runner_auth_error(cmd, cwd, env):
+                if cmd[:3] == ["gh", "pr", "view"]:
+                    pr_num = int(cmd[3])
+                    if pr_num == 99:
+                        return CommandResult(1, stderr="HTTP 401: Bad credentials (https://api.github.com/graphql)\n")
+                    return CommandResult(0, stdout=json.dumps({"number": pr_num, "title": "ok", "body": ""}))
+                return default_command_runner(cmd, cwd, env)
+
+            with self.assertRaises(TrainSweepError) as ctx_auth:
+                discover_promotion_issue_references(
+                    repo_dir=repo,
+                    old_sha=old_sha,
+                    new_sha=new_sha,
+                    config=cfg_gh,
+                    runner=_gh_runner_auth_error,
+                )
+            self.assertEqual(ctx_auth.exception.details.get("stage"), "inspect_pr_bodies")
+            self.assertEqual(ctx_auth.exception.details.get("failed_pr"), 99)
+
+            # 4. Definite merge PR (#117) returning PullRequest-not-found MUST still fail closed
+            def _gh_runner_missing_definite_pr(cmd, cwd, env):
+                if cmd[:3] == ["gh", "pr", "view"]:
+                    pr_num = int(cmd[3])
+                    if pr_num == 117:
+                        return CommandResult(
+                            1,
+                            stderr="GraphQL: Could not resolve to a PullRequest with the number of 117. (repository.pullRequest)\n",
+                        )
+                    return CommandResult(0, stdout=json.dumps({"number": pr_num, "title": "ok", "body": ""}))
+                return default_command_runner(cmd, cwd, env)
+
+            with self.assertRaises(TrainSweepError) as ctx_def_pr:
+                discover_promotion_issue_references(
+                    repo_dir=repo,
+                    old_sha=old_sha,
+                    new_sha=no_ff_sha,
+                    config=cfg_gh,
+                    runner=_gh_runner_missing_definite_pr,
+                )
+            self.assertEqual(ctx_def_pr.exception.details.get("stage"), "inspect_pr_bodies")
+            self.assertEqual(ctx_def_pr.exception.details.get("failed_pr"), 117)
+
+            # 5. Profile B (local tracker): skips gh pr view, reports definite merge PRs only, keeps commit-body closing refs
+            (repo / ".agents" / "rule0.json").write_text(
+                json.dumps({"schema_version": "1.0", "queue": {"tracker_backend": "local"}}),
+                encoding="utf-8",
+            )
+            cfg_local = load_config(repo, require_config=True)
+            res_local = discover_promotion_issue_references(
+                repo_dir=repo,
+                old_sha=old_sha,
+                new_sha=new_sha,
+                config=cfg_local,
+                runner=default_command_runner,
+            )
+            self.assertEqual(res_local["merged_prs"], [117])
+            self.assertEqual(res_local["closing_issues"], ["114"])
+            self.assertEqual(res_local["skipped_ref_issues"], ["112"])
 
 
 if __name__ == "__main__":

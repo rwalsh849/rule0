@@ -47,12 +47,13 @@ _CLOSING_KEYWORD_PREFIX = r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s*"
 _NON_CLOSING_KEYWORD_PREFIX = r"\b(?:refs?|part\s+of|related\s+to|see|tracks|mentions)\s*:?\s*"
 _ISSUE_TARGET_NUMERIC_PATTERN = (
     r"(?:"
-    r"https?://github\.com/(?P<url_repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/(?P<url_num>\d+)\b"
+    r"\[[^\]\r\n]*\]\(https?://github\.com/(?P<md_url_repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/(?P<md_url_num>\d+)(?:[/?#][^)\r\n]*)?\)"
+    r"|https?://github\.com/(?P<url_repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/(?P<url_num>\d+)\b"
     r"|(?P<qual_repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#(?P<qual_num>\d+)\b"
     r"|(?<![A-Za-z0-9_.-])#(?P<local_num>\d+)\b"
     r")"
 )
-_ISSUE_TARGET_ALPHA_PATTERN = r"(?P<alpha_key>\b[A-Z][A-Z0-9]{1,15}-\d+\b)"
+_ISSUE_TARGET_ALPHA_PATTERN = r"\[?(?P<alpha_key>\b[A-Z][A-Z0-9]{1,15}-\d+\b)"
 _CLOSING_NUMERIC_RE = re.compile(_CLOSING_KEYWORD_PREFIX + _ISSUE_TARGET_NUMERIC_PATTERN, re.IGNORECASE)
 _NON_CLOSING_NUMERIC_RE = re.compile(_NON_CLOSING_KEYWORD_PREFIX + _ISSUE_TARGET_NUMERIC_PATTERN, re.IGNORECASE)
 _CLOSING_ALPHA_RE = re.compile(
@@ -62,7 +63,12 @@ _NON_CLOSING_ALPHA_RE = re.compile(
     r"(?i:(?:\b(?:refs?|part\s+of|related\s+to|see|tracks|mentions))\s*:?\s*)" + _ISSUE_TARGET_ALPHA_PATTERN
 )
 _MERGE_PR_SUBJECT_RE = re.compile(
-    r"(?:\bMerge\s+(?:PR|pull\s+request)\s+#(\d+)\b|\(#(\d+)\)\s*$)",
+    r"\bMerge\s+(?:PR|pull\s+request)\s+#(\d+)\b",
+    re.IGNORECASE,
+)
+_SQUASH_PR_SUBJECT_RE = re.compile(r"\(#(\d+)\)\s*$")
+_GH_NOT_A_PR_RE = re.compile(
+    r"Could not resolve to a PullRequest\b|no pull requests? found\b|pull request .* not found\b",
     re.IGNORECASE,
 )
 _GITHUB_REMOTE_SLUG_RE = re.compile(
@@ -755,10 +761,18 @@ def _extract_issue_ids_for_pattern(
     clean_repo = github_repo.strip().lower()
     hits: List[Tuple[int, str]] = []
     for m in numeric_re.finditer(text):
+        md_url_num = m.group("md_url_num")
         url_num = m.group("url_num")
         qual_num = m.group("qual_num")
         local_num = m.group("local_num")
-        if url_num is not None:
+        if md_url_num is not None:
+            ref_repo = (m.group("md_url_repo") or "").strip().lower()
+            if clean_repo and ref_repo != clean_repo:
+                continue
+            num = int(md_url_num)
+            if num > 0:
+                hits.append((m.start(), str(num)))
+        elif url_num is not None:
             ref_repo = (m.group("url_repo") or "").strip().lower()
             if clean_repo and ref_repo != clean_repo:
                 continue
@@ -859,14 +873,21 @@ def discover_promotion_issue_references(
 
     log_res = _run_checked(
         runner,
-        ["git", "log", "--format=%H%x1f%s%x1f%B%x1e", f"{old_sha}..{new_sha}"],
+        ["git", "log", "--format=%H%x1f%P%x1f%s%x1f%B%x1e", f"{old_sha}..{new_sha}"],
         resolved_repo,
         details={"stage": "inspect_commits"},
     )
+    fp_res = _run_checked(
+        runner,
+        ["git", "log", "--first-parent", "--format=%H", f"{old_sha}..{new_sha}"],
+        resolved_repo,
+        details={"stage": "inspect_commits"},
+    )
+    first_parent_shas = {line.strip() for line in fp_res.stdout.splitlines() if line.strip()}
     raw_records = [rec for rec in log_res.stdout.split("\x1e") if rec.strip()]
     commit_count = len(raw_records)
-    merged_prs: List[int] = []
-    seen_prs: set[int] = set()
+    pr_candidates: Dict[int, bool] = {}  # pr_num -> is_candidate (False = definite merge PR)
+    pr_order: List[int] = []
     closing_ordered: List[str] = []
     closing_seen: set[str] = set()
     ref_ordered: List[str] = []
@@ -888,23 +909,43 @@ def discover_promotion_issue_references(
                 ref_ordered.append(rid)
 
     for rec in raw_records:
-        parts = rec.split("\x1f", 2)
-        subject = parts[1].strip() if len(parts) > 1 else ""
-        body = parts[2] if len(parts) > 2 else rec
-        for pr_match in _MERGE_PR_SUBJECT_RE.finditer(subject):
-            raw_pr = pr_match.group(1) or pr_match.group(2)
-            if raw_pr:
-                pr_num = int(raw_pr)
-                if pr_num > 0 and pr_num not in seen_prs:
-                    seen_prs.add(pr_num)
-                    merged_prs.append(pr_num)
+        parts = rec.split("\x1f", 3)
+        if len(parts) < 4:
+            raise TrainSweepError(
+                f"Unexpected git log record format while inspecting {old_sha}..{new_sha}.",
+                details={"stage": "inspect_commits"},
+            )
+        commit_sha = parts[0].strip()
+        parents = parts[1].strip().split()
+        subject = parts[2].strip()
+        body = parts[3]
+
+        if len(parents) >= 2:
+            for pr_match in _MERGE_PR_SUBJECT_RE.finditer(subject):
+                pr_num = int(pr_match.group(1))
+                if pr_num > 0:
+                    if pr_num not in pr_candidates:
+                        pr_order.append(pr_num)
+                    pr_candidates[pr_num] = False
+        elif len(parents) == 1 and commit_sha in first_parent_shas:
+            sq_match = _SQUASH_PR_SUBJECT_RE.search(subject)
+            if sq_match:
+                pr_num = int(sq_match.group(1))
+                if pr_num > 0 and pr_num not in pr_candidates:
+                    pr_order.append(pr_num)
+                    pr_candidates[pr_num] = True
         _merge_refs(body)
 
-    if cfg.queue.tracker_backend == "github" and eff_repo and merged_prs:
-        for pr_num in merged_prs:
+    merged_prs: List[int] = []
+    if cfg.queue.tracker_backend == "github" and eff_repo and pr_order:
+        for pr_num in pr_order:
+            is_candidate = pr_candidates[pr_num]
             pr_cmd = ["gh", "pr", "view", str(pr_num), "--repo", eff_repo, "--json", "number,title,body"]
             pr_res = runner(pr_cmd, resolved_repo, None)
             if pr_res.returncode != 0:
+                combined_err = f"{pr_res.stderr}\n{pr_res.stdout}"
+                if is_candidate and _GH_NOT_A_PR_RE.search(combined_err):
+                    continue
                 raise TrainSweepError(
                     f"Failed to inspect merged PR #{pr_num} via gh pr view: {_format_cmd_failure(pr_cmd, pr_res)}",
                     details={"stage": "inspect_pr_bodies", "failed_pr": pr_num, "repo": eff_repo},
@@ -921,8 +962,11 @@ def discover_promotion_issue_references(
                     f"Unexpected JSON type from `gh pr view {pr_num}`: {type(pr_data).__name__}",
                     details={"stage": "inspect_pr_bodies", "failed_pr": pr_num},
                 )
+            merged_prs.append(pr_num)
             pr_blob = f"{pr_data.get('title') or ''}\n\n{pr_data.get('body') or ''}"
             _merge_refs(pr_blob)
+    else:
+        merged_prs = [pr_num for pr_num in pr_order if not pr_candidates[pr_num]]
 
     skipped_refs = [rid for rid in ref_ordered if rid not in closing_seen]
     return {
