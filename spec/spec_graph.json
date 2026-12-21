@@ -181,6 +181,8 @@
         "spec/schemas/rule0_config.schema.json"
       ],
       "source_issues": [
+        "111",
+        "112",
         "18",
         "34",
         "38",
@@ -324,8 +326,20 @@
     "spec/contracts/CONTRACT-002-release-and-upgrade.md"
   ],
   "coverage": {
-    "issue_count": 15,
+    "issue_count": 17,
     "issues": {
+      "111": {
+        "capabilities": [
+          "CAP-003"
+        ],
+        "decisions": []
+      },
+      "112": {
+        "capabilities": [
+          "CAP-003"
+        ],
+        "decisions": []
+      },
       "13": {
         "capabilities": [
           "CAP-004"
@@ -515,6 +529,8 @@
       }
     },
     "source_issues": [
+      "111",
+      "112",
       "13",
       "16",
       "17",
@@ -879,7 +895,7 @@
         "rule0/_spec_*.py"
       ],
       "name": "SDID Clean-Room Spec Engine",
-      "purpose": "Validate 5-layer clean-room `spec/` repositories plus optional Layer 6 Hazard / FMEA registries (`spec/hazards/HAZ-*.md`), compile deterministic indexes, enforce architectural import boundaries and module coverage, and retrieve minimal `--context-for` subgraphs.",
+      "purpose": "Validate 5-layer clean-room `spec/` repositories plus optional Layer 6 Hazard / FMEA registries (`spec/hazards/HAZ-*.md`), compile deterministic indexes, fold and prune `spec/pending/` delta fragments in Git merge order, elicit pending ADR decisions (`--elicit-decision`), enforce architectural import boundaries and module coverage, and retrieve minimal `--context-for` subgraphs.",
       "tier": "domain"
     },
     {

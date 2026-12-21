@@ -11,7 +11,7 @@
 | `guard_engine` | Rule 0 AST/Diff Guard & Advisor | `service` | config_core, spec_engine, ledger_engine | queue_tracker, train_engine, worktree_runtime | CAP-002 | Enforce deterministic AST/diff invariants, brownfield one-way ratchets, dev-governance air-gap, unit-test timing bloat & inefficiency audits (`rule0/test_audit.py`), external check commands, lifecycle hooks, and read-only `--advise` discovery. |
 | `ledger_engine` | Experiment Ledger & Checkpoint Vault | `data` | - | config_core, spec_engine, guard_engine, queue_tracker, train_engine, worktree_runtime | CAP-004 | Maintain append-only finite JSONL experiment ledgers, split-leakage provenance audits (`rule0/split_audit.py`), deterministic Markdown summaries, and SHA-256 integrity-checked checkpoint vaults with zero internal dependencies. |
 | `queue_tracker` | Pluggable Issue Tracker & Work Queue | `service` | config_core | guard_engine, spec_engine, ledger_engine, train_engine, worktree_runtime | CAP-005 | Coordinate parallel local and remote workers using normalized issue records, target-file overlap locking, `blocked_by` DAG enforcement, and pluggable GitHub/local/custom backends. |
-| `spec_engine` | SDID Clean-Room Spec Engine | `domain` | config_core, ledger_engine | guard_engine, queue_tracker, train_engine, worktree_runtime | CAP-003 | Validate 5-layer clean-room `spec/` repositories plus optional Layer 6 Hazard / FMEA registries (`spec/hazards/HAZ-*.md`), compile deterministic indexes, enforce architectural import boundaries and module coverage, and retrieve minimal `--context-for` subgraphs. |
+| `spec_engine` | SDID Clean-Room Spec Engine | `domain` | config_core, ledger_engine | guard_engine, queue_tracker, train_engine, worktree_runtime | CAP-003 | Validate 5-layer clean-room `spec/` repositories plus optional Layer 6 Hazard / FMEA registries (`spec/hazards/HAZ-*.md`), compile deterministic indexes, fold and prune `spec/pending/` delta fragments in Git merge order, elicit pending ADR decisions (`--elicit-decision`), enforce architectural import boundaries and module coverage, and retrieve minimal `--context-for` subgraphs. |
 | `train_engine` | Rolling Integration Train | `service` | config_core | guard_engine, spec_engine, ledger_engine, queue_tracker, worktree_runtime | CAP-006 | Run safe `--no-ff` integration train sweeps against a configured integration branch with drift-cap enforcement, validation gates, and automatic rollback on failure. |
 | `worktree_runtime` | Cross-Platform Hook Runtime & Worktrees | `runtime` | config_core | guard_engine, spec_engine, ledger_engine, queue_tracker, train_engine | CAP-007 | Provide symlink/junction-safe worktree cleanup preserving shared Git config and fail-safe session start bootstrap. |
 
@@ -81,6 +81,8 @@
 
 | Source Type | Ref | Capabilities | Decisions |
 | :--- | :--- | :--- | :--- |
+| `issue` | `111` | CAP-003 | - |
+| `issue` | `112` | CAP-003 | - |
 | `issue` | `13` | CAP-004 | - |
 | `issue` | `16` | CAP-005 | DEC-004 |
 | `issue` | `17` | CAP-005 | - |

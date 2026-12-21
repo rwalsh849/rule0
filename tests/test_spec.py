@@ -24,10 +24,12 @@ from rule0.spec import (
     compute_pending_diff_sha256,
     compute_spec_diff_sha256,
     defrag_pending_fragments,
+    elicit_decision,
     main as spec_guard_main,
     match_module_glob,
     parse_yaml_subset_frontmatter,
     query_spec_context,
+    render_elicit_decision_markdown,
     validate_pending_fragments,
     validate_spec,
 )
@@ -3809,6 +3811,515 @@ class TestSpecPendingFragmentsAndDefrag(unittest.TestCase):
                 encoding="utf-8",
             )
             self.assertEqual(audit_unmapped_source_roots(root_b), [])
+
+
+class TestSpecPendingRemovalsAndElicitDecision(unittest.TestCase):
+    def test_pending_removal_verbs_across_block_and_inline_lists_and_hazards(self) -> None:
+        for monorepo in (False, True):
+            with self.subTest(monorepo=monorepo), tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                _write_valid_spec_fixture(root, with_ledger=False)
+                pending_rel = "spec/pending_mono" if monorepo else "spec/pending"
+                if monorepo:
+                    (root / ".agents").mkdir()
+                    (root / ".agents" / "rule0.json").write_text(
+                        json.dumps(
+                            {
+                                "schema_version": "1.0",
+                                "rule0": {"scan_dirs": ["backend"], "strict_src_dirs": ["backend"]},
+                                "spec": {"spec_dir": "spec", "pending_dir": pending_rel},
+                            }
+                        ),
+                        encoding="utf-8",
+                    )
+
+                # Configure DEC-001 with 0-indented block reopen_triggers, 2-space block anti_specs, and inline evidence_refs
+                dec1 = root / "spec" / "decisions" / "DEC-001.md"
+                dec1.write_text(
+                    "---\n"
+                    "id: DEC-001\n"
+                    "title: Fixed 500ms Watchdog Timeout\n"
+                    "status: accepted\n"
+                    "evidence_refs: [pr:10, pr:21]\n"
+                    "# Section comment preserved\n"
+                    "reopen_triggers:\n"
+                    '- "Obsolete trigger to retire"\n'
+                    '- "Link jitter P99 exceeds 420 ms in field logs"\n'
+                    "anti_specs:\n"
+                    '  - "Superseded anti-spec"\n'
+                    "capabilities: [CAP-001]\n"
+                    "source_issues: [12]\n"
+                    "source_prs: [21]\n"
+                    "---\n\n"
+                    "## Context & Evidence\n\nMeasured.\n\n## Decision\n\nHold 500 ms.\n\n## Anti-Specs (Do Not Rebuild)\n\n- None.\n",
+                    encoding="utf-8",
+                )
+
+                # Add Layer 6 hazard with two reopen_triggers (inline list style)
+                (root / "tests").mkdir(exist_ok=True)
+                (root / "tests" / "test_ok.py").write_text("X = 1\n", encoding="utf-8")
+                hdir = root / "spec" / "hazards"
+                hdir.mkdir(parents=True, exist_ok=True)
+                haz1 = hdir / "HAZ-CORE-01.md"
+                haz1.write_text(
+                    "---\n"
+                    "id: HAZ-CORE-01\n"
+                    "title: Stale command replay\n"
+                    "severity: high\n"
+                    "status: mitigated\n"
+                    "affected_nodes: [core_kernel]\n"
+                    "capabilities: [CAP-001]\n"
+                    "mitigated_by_decisions: [DEC-001]\n"
+                    "mitigating_contracts: [spec/contracts/CONTRACT-001.md]\n"
+                    "verification_tests: [tests/test_ok.py]\n"
+                    'reopen_triggers: ["Retired hazard trigger", "Replay nonce removed"]\n'
+                    "---\n\n"
+                    "Replay mitigation details.\n",
+                    encoding="utf-8",
+                )
+                self.assertTrue(validate_spec(root)["ok"])
+
+                pdir = root / pending_rel
+                pdir.mkdir(parents=True, exist_ok=True)
+                # Removal-only fragment on DEC-001 (emptying optional anti_specs -> [], pruning inline evidence_refs & 0-indented reopen_triggers)
+                (pdir / "01-prune-dec.md").write_text(
+                    "---\n"
+                    "kind: delta\n"
+                    "targets: [DEC-001]\n"
+                    "source_pr: 111\n"
+                    "resolve_reopen_triggers:\n"
+                    '  - "Obsolete trigger to retire"\n'
+                    "remove_anti_specs:\n"
+                    '  - "Superseded anti-spec"\n'
+                    "remove_evidence_refs:\n"
+                    "  - pr:10\n"
+                    "---\n",
+                    encoding="utf-8",
+                )
+                # Removal fragment on HAZ-CORE-01 (pruning inline reopen_triggers)
+                (pdir / "02-prune-haz.md").write_text(
+                    "---\n"
+                    "kind: delta\n"
+                    "targets: [HAZ-CORE-01]\n"
+                    "source_pr: 112\n"
+                    'resolve_reopen_triggers: ["Retired hazard trigger"]\n'
+                    "---\n",
+                    encoding="utf-8",
+                )
+
+                rc_chk, out_chk = _run_cli(["--repo-root", str(root), "--check-pending-fragments", "--json"])
+                self.assertEqual(rc_chk, 0, out_chk)
+                chk_doc = json.loads(out_chk)["check_pending_fragments"]
+                self.assertTrue(chk_doc["ok"])
+                self.assertEqual(len(chk_doc["fragments"]), 2)
+
+                rc_def, out_def = _run_cli(["--repo-root", str(root), "--defrag", "--json"])
+                self.assertEqual(rc_def, 0, out_def)
+                def_doc = json.loads(out_def)["defrag"]
+                self.assertTrue(def_doc["ok"])
+                self.assertEqual(len(def_doc["folded_fragments"]), 2)
+                self.assertEqual(check_no_pending_fragments(root), [])
+                self.assertTrue(check_index_fresh(root)["ok"])
+
+                dec_raw = dec1.read_text(encoding="utf-8")
+                self.assertIn("# Section comment preserved", dec_raw)
+                self.assertIn("anti_specs: []", dec_raw)
+                self.assertIn("evidence_refs: [pr:21]", dec_raw)
+                dec_fm = parse_yaml_subset_frontmatter(dec_raw, source="DEC-001.md").frontmatter
+                self.assertEqual(dec_fm["reopen_triggers"], ["Link jitter P99 exceeds 420 ms in field logs"])
+                self.assertEqual(dec_fm["anti_specs"], [])
+                self.assertEqual(dec_fm["evidence_refs"], ["pr:21"])
+
+                haz_raw = haz1.read_text(encoding="utf-8")
+                self.assertIn('reopen_triggers: ["Replay nonce removed"]', haz_raw)
+                haz_fm = parse_yaml_subset_frontmatter(haz_raw, source="HAZ-CORE-01.md").frontmatter
+                self.assertEqual(haz_fm["reopen_triggers"], ["Replay nonce removed"])
+
+    def test_pending_removal_verbs_fail_closed_invariants_and_atomic_rollback(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ledger = _write_valid_spec_fixture(root, with_ledger=True)
+            (root / "tests").mkdir(exist_ok=True)
+            (root / "tests" / "test_ok.py").write_text("X = 1\n", encoding="utf-8")
+            hdir = root / "spec" / "hazards"
+            hdir.mkdir(parents=True, exist_ok=True)
+            (hdir / "HAZ-CORE-01.md").write_text(
+                "---\n"
+                "id: HAZ-CORE-01\n"
+                "title: Single-trigger hazard\n"
+                "severity: medium\n"
+                "status: open\n"
+                "affected_nodes: [core_kernel]\n"
+                "capabilities: [CAP-001]\n"
+                "mitigated_by_decisions: []\n"
+                "mitigating_contracts: []\n"
+                "verification_tests: []\n"
+                'reopen_triggers: ["Sole hazard trigger"]\n'
+                "---\n\n"
+                "Body.\n",
+                encoding="utf-8",
+            )
+            pdir = root / "spec" / "pending"
+            pdir.mkdir(parents=True, exist_ok=True)
+
+            bad_cases = [
+                (
+                    "nonexistent_trigger.md",
+                    '---\nkind: delta\ntargets: [DEC-001]\nresolve_reopen_triggers: ["Does not exist"]\n---\n',
+                    "does not exist in target DEC-001",
+                ),
+                (
+                    "nonexistent_anti.md",
+                    '---\nkind: delta\ntargets: [DEC-001]\nremove_anti_specs: ["Missing anti-spec"]\n---\n',
+                    "does not exist in target DEC-001",
+                ),
+                (
+                    "nonexistent_ev.md",
+                    "---\nkind: delta\ntargets: [DEC-001]\nremove_evidence_refs: [pr:999]\n---\n",
+                    "does not exist in target DEC-001",
+                ),
+                (
+                    "duplicate_removal.md",
+                    '---\nkind: delta\ntargets: [DEC-001]\nremove_anti_specs:\n  - "Do not auto-extend timeout dynamically under packet loss"\n  - "Do not auto-extend timeout dynamically under packet loss"\n---\n',
+                    "does not exist in target DEC-001",
+                ),
+                (
+                    "empty_dec_reopen.md",
+                    '---\nkind: delta\ntargets: [DEC-001]\nresolve_reopen_triggers: ["Link jitter P99 exceeds 420 ms in field logs"]\n---\n',
+                    "would leave required non-empty field 'reopen_triggers' empty",
+                ),
+                (
+                    "empty_dec_evidence.md",
+                    "---\nkind: delta\ntargets: [DEC-001]\nremove_evidence_refs: [run-watchdog-01]\n---\n",
+                    "would leave required non-empty field 'evidence_refs' empty",
+                ),
+                (
+                    "empty_haz_reopen.md",
+                    '---\nkind: delta\ntargets: [HAZ-CORE-01]\nresolve_reopen_triggers: ["Sole hazard trigger"]\n---\n',
+                    "would leave required non-empty field 'reopen_triggers' empty",
+                ),
+                (
+                    "unsupported_cap_remove.md",
+                    '---\nkind: delta\ntargets: [CAP-001]\nresolve_reopen_triggers: ["x"]\n---\n',
+                    "is not supported by target(s) ['CAP-001']",
+                ),
+                (
+                    "unsupported_haz_anti.md",
+                    '---\nkind: delta\ntargets: [HAZ-CORE-01]\nremove_anti_specs: ["x"]\n---\n',
+                    "is not supported by target(s) ['HAZ-CORE-01']",
+                ),
+                (
+                    "nosc_with_remove.md",
+                    f'---\nkind: no_spec_change\nrationale: ok\ndiff_sha256: "{"a" * 64}"\nremove_anti_specs: ["x"]\n---\n',
+                    "cannot carry structured",
+                ),
+            ]
+            for fname, content, expected_err in bad_cases:
+                fpath = pdir / fname
+                fpath.write_text(content, encoding="utf-8")
+                res = validate_pending_fragments(root)
+                self.assertFalse(res["ok"], f"Expected failure for {fname}")
+                self.assertTrue(
+                    any(expected_err in err for err in res["errors"]),
+                    f"{fname}: expected {expected_err!r} in {res['errors']}",
+                )
+                def_res = defrag_pending_fragments(root)
+                self.assertFalse(def_res["ok"])
+                self.assertTrue(fpath.is_file())
+                fpath.unlink()
+
+            # Simultaneous replacement of sole reopen_triggers & sole evidence_refs in the SAME fragment succeeds
+            replace_frag = pdir / "simultaneous-replace.md"
+            replace_frag.write_text(
+                "---\n"
+                "kind: delta\n"
+                "targets: [DEC-001]\n"
+                "source_pr: 111\n"
+                'resolve_reopen_triggers: ["Link jitter P99 exceeds 420 ms in field logs"]\n'
+                'reopen_triggers: ["Link jitter P99 exceeds 350 ms in field logs"]\n'
+                "remove_evidence_refs: [run-watchdog-01]\n"
+                "evidence_refs: [run:run-watchdog-01, run:run-median-deadend]\n"
+                "---\n",
+                encoding="utf-8",
+            )
+            self.assertTrue(validate_pending_fragments(root)["ok"])
+            self.assertTrue(defrag_pending_fragments(root)["ok"])
+            dec1 = root / "spec" / "decisions" / "DEC-001.md"
+            dec1_fm = parse_yaml_subset_frontmatter(dec1.read_text(encoding="utf-8"), source="DEC-001.md").frontmatter
+            self.assertEqual(dec1_fm["reopen_triggers"], ["Link jitter P99 exceeds 350 ms in field logs"])
+            self.assertEqual(dec1_fm["evidence_refs"], ["run:run-watchdog-01", "run:run-median-deadend"])
+
+            # Atomic rollback on post-defrag validation failure (removing promoted run leaves accepted DEC-001 citing only rejected_dead_end)
+            (root / ".agents").mkdir(exist_ok=True)
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "spec": {"spec_dir": "spec", "ledger_paths": [ledger.relative_to(root).as_posix()]},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            before_dec1 = dec1.read_text(encoding="utf-8")
+            bad_post_frag = pdir / "remove-only-promoted-run.md"
+            bad_post_frag.write_text(
+                "---\n"
+                "kind: delta\n"
+                "targets: [DEC-001]\n"
+                "remove_evidence_refs: [run:run-watchdog-01]\n"
+                "---\n",
+                encoding="utf-8",
+            )
+            self.assertTrue(validate_pending_fragments(root)["ok"])
+            rollback_res = defrag_pending_fragments(root)
+            self.assertFalse(rollback_res["ok"])
+            self.assertTrue(
+                any("cites only rejected_dead_end" in err for err in rollback_res["errors"]),
+                rollback_res["errors"],
+            )
+            # DEC-001.md rolled back byte-for-byte and pending fragment preserved on disk
+            self.assertEqual(dec1.read_text(encoding="utf-8"), before_dec1)
+            self.assertTrue(bad_post_frag.is_file())
+
+    def test_pending_removals_git_merge_order_append_then_remove_and_remove_then_append(self) -> None:
+        # 1. Append-then-Remove: z_first.md (PR #20, merged first) adds items that a_second.md (PR #10, merged second) removes
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _init_git_spec_repo(root)
+            _git_run(root, "checkout", "-b", "integrate/train")
+
+            _git_run(root, "checkout", "-b", "pr-20")
+            pdir = root / "spec" / "pending"
+            pdir.mkdir(parents=True, exist_ok=True)
+            (pdir / "z_first.md").write_text(
+                "---\n"
+                "kind: delta\n"
+                "targets: [DEC-001]\n"
+                "source_pr: 20\n"
+                'reopen_triggers: ["Transient rollout trigger"]\n'
+                'anti_specs: ["Temporary rollout guard"]\n'
+                "evidence_refs: [pr:20]\n"
+                "---\n",
+                encoding="utf-8",
+            )
+            _git_run(root, "add", ".")
+            _git_run(root, "commit", "-m", "feat: pr-20 append transient entries")
+
+            _git_run(root, "checkout", "integrate/train")
+            _git_run(root, "checkout", "-b", "pr-10")
+            pdir.mkdir(parents=True, exist_ok=True)
+            (pdir / "a_second.md").write_text(
+                "---\n"
+                "kind: delta\n"
+                "targets: [DEC-001]\n"
+                "source_pr: 10\n"
+                'resolve_reopen_triggers: ["Transient rollout trigger"]\n'
+                'remove_anti_specs: ["Temporary rollout guard"]\n'
+                "remove_evidence_refs: [pr:20]\n"
+                "evidence_refs: [pr:10]\n"
+                "---\n",
+                encoding="utf-8",
+            )
+            _git_run(root, "add", ".")
+            _git_run(root, "commit", "-m", "feat: pr-10 retire transient entries")
+
+            # Alone on pr-10 (without pr-20 merged before it), --check-pending-fragments MUST fail closed!
+            alone_res = validate_pending_fragments(root)
+            self.assertFalse(alone_res["ok"])
+            self.assertTrue(any("Transient rollout trigger" in e for e in alone_res["errors"]), alone_res["errors"])
+
+            # Merge pr-20 FIRST, then pr-10 SECOND onto integrate/train -> both validation and defrag pass!
+            _git_run(root, "checkout", "integrate/train")
+            _git_run(root, "merge", "--no-ff", "pr-20", "-m", "Merge PR #20")
+            _git_run(root, "merge", "--no-ff", "pr-10", "-m", "Merge PR #10")
+
+            merged_check = validate_pending_fragments(root)
+            self.assertTrue(merged_check["ok"], merged_check["errors"])
+            defrag_res = defrag_pending_fragments(root)
+            self.assertTrue(defrag_res["ok"], defrag_res["errors"])
+            self.assertEqual(defrag_res["ordered_fragments"], ["spec/pending/z_first.md", "spec/pending/a_second.md"])
+
+            dec_fm = parse_yaml_subset_frontmatter(
+                (root / "spec" / "decisions" / "DEC-001.md").read_text(encoding="utf-8"),
+                source="DEC-001.md",
+            ).frontmatter
+            self.assertNotIn("Transient rollout trigger", dec_fm["reopen_triggers"])
+            self.assertNotIn("Temporary rollout guard", dec_fm["anti_specs"])
+            self.assertNotIn("pr:20", dec_fm["evidence_refs"])
+            self.assertIn("pr:10", dec_fm["evidence_refs"])
+
+        # 2. Remove-then-Append: z_first.md (merged first) removes existing entry; a_second.md (merged second) re-appends it
+        with tempfile.TemporaryDirectory() as td:
+            root2 = Path(td)
+            _init_git_spec_repo(root2, monorepo=True)
+            _git_run(root2, "checkout", "-b", "integrate/train")
+
+            _git_run(root2, "checkout", "-b", "pr-30")
+            pdir2 = root2 / "spec" / "pending"
+            pdir2.mkdir(parents=True, exist_ok=True)
+            (pdir2 / "z_first.md").write_text(
+                "---\n"
+                "kind: delta\n"
+                "targets: [DEC-001]\n"
+                "source_pr: 30\n"
+                'remove_anti_specs: ["Do not auto-extend timeout dynamically under packet loss"]\n'
+                "---\n",
+                encoding="utf-8",
+            )
+            _git_run(root2, "add", ".")
+            _git_run(root2, "commit", "-m", "feat: pr-30 remove anti-spec")
+
+            _git_run(root2, "checkout", "integrate/train")
+            _git_run(root2, "checkout", "-b", "pr-15")
+            pdir2.mkdir(parents=True, exist_ok=True)
+            (pdir2 / "a_second.md").write_text(
+                "---\n"
+                "kind: delta\n"
+                "targets: [DEC-001]\n"
+                "source_pr: 15\n"
+                'anti_specs: ["Keep strict timeout floor", "Do not auto-extend timeout dynamically under packet loss"]\n'
+                "---\n",
+                encoding="utf-8",
+            )
+            _git_run(root2, "add", ".")
+            _git_run(root2, "commit", "-m", "feat: pr-15 re-append anti-spec after new rule")
+
+            _git_run(root2, "checkout", "integrate/train")
+            _git_run(root2, "merge", "--no-ff", "pr-30", "-m", "Merge PR #30")
+            _git_run(root2, "merge", "--no-ff", "pr-15", "-m", "Merge PR #15")
+
+            self.assertTrue(validate_pending_fragments(root2)["ok"])
+            res2 = defrag_pending_fragments(root2)
+            self.assertTrue(res2["ok"], res2["errors"])
+            dec2_fm = parse_yaml_subset_frontmatter(
+                (root2 / "spec" / "decisions" / "DEC-001.md").read_text(encoding="utf-8"),
+                source="DEC-001.md",
+            ).frontmatter
+            # Because remove ran BEFORE append, the re-appended anti-spec survives at the tail!
+            self.assertEqual(
+                dec2_fm["anti_specs"],
+                ["Keep strict timeout floor", "Do not auto-extend timeout dynamically under packet loss"],
+            )
+
+    def test_elicit_decision_markdown_json_and_fail_closed(self) -> None:
+        for monorepo in (False, True):
+            with self.subTest(monorepo=monorepo), tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                _write_valid_spec_fixture(root, with_ledger=False)
+                if monorepo:
+                    (root / ".agents").mkdir()
+                    (root / ".agents" / "rule0.json").write_text(
+                        json.dumps(
+                            {
+                                "schema_version": "1.0",
+                                "rule0": {"scan_dirs": ["backend"], "strict_src_dirs": ["backend"]},
+                                "spec": {"spec_dir": "spec"},
+                            }
+                        ),
+                        encoding="utf-8",
+                    )
+
+                cap1 = root / "spec" / "capabilities" / "CAP-001.md"
+                cap1.write_text(
+                    cap1.read_text(encoding="utf-8").replace("  - DEC-002\n", "  - DEC-002\n  - DEC-003\n"),
+                    encoding="utf-8",
+                )
+
+                # Add 2 open_questions on accepted DEC-001
+                dec1 = root / "spec" / "decisions" / "DEC-001.md"
+                dec1.write_text(
+                    dec1.read_text(encoding="utf-8").replace(
+                        "source_prs: [21, 25]\n",
+                        "source_prs: [21, 25]\n"
+                        "open_questions:\n"
+                        "  - id: OQ-RETRY\n"
+                        '    question: "Allow one bounded retry before safe hold?"\n'
+                        '    default_in_code: "0 retries (immediate safe hold)"\n'
+                        "    blocking_for: preprod\n"
+                        '    options: ["0 retries", "1 retry within 100ms"]\n'
+                        "    tracking_issue: 77\n"
+                        "  - id: OQ-TRACE\n"
+                        '    question: "Persist stall trace to disk?"\n'
+                        '    default_in_code: "In-memory ring buffer only"\n'
+                        "    blocking_for: none\n"
+                        '    options: ["ring buffer", "append-only jsonl"]\n',
+                    ),
+                    encoding="utf-8",
+                )
+
+                # Add pending_decision ADR DEC-003 (with empty anti_specs to test empty-anti_specs prompt branch)
+                dec3 = root / "spec" / "decisions" / "DEC-003.md"
+                dec3.write_text(
+                    "---\n"
+                    "id: DEC-003\n"
+                    "title: Choose Telemetry Wire Codec\n"
+                    "status: pending_decision\n"
+                    "evidence_refs: [issue:91]\n"
+                    'reopen_triggers: ["Wire bandwidth exceeds 50 kbps"]\n'
+                    "anti_specs: []\n"
+                    "capabilities: [CAP-001]\n"
+                    "source_issues: [91]\n"
+                    "source_prs: []\n"
+                    'default_in_code: "Canonical UTF-8 JSON with strict schema check"\n'
+                    "blocking_for: release\n"
+                    'options: ["canonical JSON", "CBOR deterministic"]\n'
+                    "tracking_issue: ENG-91\n"
+                    "---\n\n"
+                    "## Context & Evidence\n\nCodec trade-off.\n\n## Decision\n\nDeferred.\n\n## Anti-Specs (Do Not Rebuild)\n\n- None.\n",
+                    encoding="utf-8",
+                )
+
+                # 1. Markdown output for pending_decision ADR (DEC-003)
+                rc_md, out_md = _run_cli(["--repo-root", str(root), "--elicit-decision", "DEC-003"])
+                self.assertEqual(rc_md, 0, out_md)
+                self.assertIn("# ADR 3-Question Elicitation: `DEC-003` — Choose Telemetry Wire Codec", out_md)
+                self.assertIn("### 1. Trade-off & Options", out_md)
+                self.assertIn("Option 1: `canonical JSON`", out_md)
+                self.assertIn("Option 2: `CBOR deterministic`", out_md)
+                self.assertIn("### 2. Active Fail-Closed Default", out_md)
+                self.assertIn("`Canonical UTF-8 JSON with strict schema check`", out_md)
+                self.assertIn("`release`", out_md)
+                self.assertIn("### 3. Falsifiable `reopen_triggers` & `anti_specs` to Lock Upon Resolution", out_md)
+                self.assertIn("Wire bandwidth exceeds 50 kbps", out_md)
+                self.assertIn("ENG-91", out_md)
+
+                # 2. JSON output for accepted ADR with multiple open_questions (DEC-001)
+                rc_js, out_js = _run_cli(["--repo-root", str(root), "--elicit-decision", "DEC-001", "--json"])
+                self.assertEqual(rc_js, 0, out_js)
+                payload = json.loads(out_js)
+                self.assertTrue(payload["ok"])
+                el = payload["elicit_decision"]
+                self.assertTrue(el["ok"])
+                self.assertEqual(el["decision_id"], "DEC-001")
+                self.assertEqual(el["count"], 2)
+                self.assertEqual([c["item_id"] for c in el["cards"]], ["OQ-RETRY", "OQ-TRACE"])
+                q_first = el["cards"][0]["questions"]
+                self.assertEqual(q_first["tradeoff_and_options"]["options"], ["0 retries", "1 retry within 100ms"])
+                self.assertEqual(
+                    q_first["active_fail_closed_default"]["default_in_code"],
+                    "0 retries (immediate safe hold)",
+                )
+                self.assertEqual(q_first["active_fail_closed_default"]["blocking_for"], "preprod")
+                self.assertEqual(
+                    q_first["reopen_triggers_and_anti_specs"]["current_reopen_triggers"],
+                    ["Link jitter P99 exceeds 420 ms in field logs"],
+                )
+                self.assertIn("## Item 2: `OQ-TRACE`", render_elicit_decision_markdown(el))
+
+                # 3. Fail-closed on unknown DEC-ID, empty DEC-ID, and resolved DEC-002 with no open_questions
+                for bad_id, expected_msg in (
+                    ("DEC-999", "Unknown decision ID 'DEC-999'"),
+                    ("   ", "Decision ID must be a non-empty string"),
+                    ("DEC-002", "has no unresolved pending_decision or open_questions"),
+                ):
+                    res_bad = elicit_decision(root, bad_id)
+                    self.assertFalse(res_bad["ok"])
+                    self.assertTrue(any(expected_msg in e for e in res_bad["errors"]), res_bad["errors"])
+                    rc_bad, out_bad = _run_cli(["--repo-root", str(root), "--elicit-decision", bad_id, "--json"])
+                    self.assertEqual(rc_bad, 1, out_bad)
+                    bad_doc = json.loads(out_bad)
+                    self.assertFalse(bad_doc["ok"])
+                    self.assertTrue(any(expected_msg in e for e in bad_doc["elicit_decision"]["errors"]))
 
 
 if __name__ == "__main__":
