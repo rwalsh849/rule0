@@ -179,7 +179,7 @@ def find_dockerfiles(root: Path, skip_dirs: Optional[Set[str]] = None) -> List[s
         cur_dir = Path(cur_root)
         dirs[:] = sorted(d for d in dirs if d not in eff_skip and not _is_link_or_junction(cur_dir / d))
         for fname in sorted(files):
-            if fname == "Dockerfile" or fname.startswith("Dockerfile."):
+            if (fname == "Dockerfile" or fname.startswith("Dockerfile.")) and not fname.endswith(".dockerignore"):
                 dockerfiles.append((cur_dir / fname).relative_to(root).as_posix())
     return dockerfiles
 
@@ -192,22 +192,39 @@ def _check_dockerignore_airgap(
     dockerfiles = find_dockerfiles(root, skip_dirs=skip_dirs)
     if not dockerfiles:
         return []
-    di_path = root / ".dockerignore"
-    if not di_path.is_file():
-        sample = ", ".join(dockerfiles[:3])
-        return [
-            f"[DockerignoreAirgap] Dockerfile(s) ({sample}) present without .dockerignore excluding .rule0 and .agents"
-        ]
-    entries = {
-        ln.strip().rstrip("/")
-        for ln in di_path.read_text(encoding="utf-8", errors="replace").splitlines()
-        if ln.strip() and not ln.strip().startswith("#")
-    }
+    root_di = root / ".dockerignore"
+    missing_di: List[str] = []
+    di_targets: Dict[Path, str] = {}
+    for df_rel in dockerfiles:
+        local_di = root / f"{df_rel}.dockerignore"
+        if local_di.is_file():
+            di_targets[local_di] = f"{df_rel}.dockerignore"
+        elif root_di.is_file():
+            di_targets[root_di] = ".dockerignore"
+        else:
+            missing_di.append(df_rel)
     violations: List[str] = []
-    for raw in forbidden_prefixes:
-        bare = raw.rstrip("/")
-        if bare not in entries and f"{bare}/**" not in entries:
-            violations.append(f"[DockerignoreAirgap] .dockerignore is missing dev-governance exclusion {bare!r}")
+    if missing_di:
+        sample = ", ".join(missing_di[:3])
+        violations.append(
+            f"[DockerignoreAirgap] Dockerfile(s) ({sample}) present without .dockerignore excluding .rule0 and .agents"
+        )
+    for di_path, label in di_targets.items():
+        entries: Set[str] = set()
+        for ln in di_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            s = ln.strip()
+            if not s or s.startswith("#") or s.startswith("!"):
+                continue
+            while s.startswith("./"):
+                s = s[2:]
+            norm = s.strip("/")
+            if norm:
+                entries.add(norm)
+        for raw in forbidden_prefixes:
+            bare = raw.replace("\\", "/").strip().strip("/")
+            pats = (bare, f"{bare}/*", f"{bare}/**", f"**/{bare}", f"**/{bare}/*", f"**/{bare}/**")
+            if bare and not any(p in entries for p in pats):
+                violations.append(f"[DockerignoreAirgap] {label} is missing dev-governance exclusion {bare!r}")
     return violations
 
 

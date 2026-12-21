@@ -344,34 +344,60 @@ def _normalize_scope_values(values: Sequence[str], *, label: str) -> set[str]:
 
 
 def _check_outcome_status_schema_drift(rec: Mapping[str, Any], *, ctx: str) -> Optional[str]:
+    """Validate canonical lowercase ``status`` and reject conflicting ``outcome`` metadata."""
     raw_status = rec.get("status")
+    has_outcome = "outcome" in rec and rec["outcome"] is not None
+    raw_outcome = rec.get("outcome")
+
     if raw_status is None:
-        status = ""
-    elif isinstance(raw_status, str):
-        status = raw_status.strip()
-    else:
+        if has_outcome:
+            return (
+                f"[LedgerSchemaDrift] {ctx}: uses 'outcome': {raw_outcome!r} without canonical 'status' field; "
+                "migrate to canonical 'status'"
+            )
+        return (
+            f"[LedgerSchemaDrift] {ctx}: missing required canonical 'status' field "
+            f"(expected one of {sorted(VALID_RUN_STATUSES)})"
+        )
+    if not isinstance(raw_status, str):
         return (
             f"[LedgerSchemaDrift] {ctx}: field 'status' must be a string, got {type(raw_status).__name__}"
         )
 
-    raw_outcome = rec.get("outcome")
-    outcome = raw_outcome.strip() if isinstance(raw_outcome, str) else ""
-
-    if status != "promoted" and outcome.lower() == "promoted":
-        if not status:
+    status = raw_status.strip()
+    if not status:
+        if has_outcome:
             return (
-                f"[LedgerSchemaDrift] {ctx}: uses 'outcome': {raw_outcome!r} without canonical 'status' field; "
-                "migrate to 'status': 'promoted' so split_audit gating cannot silently no-op"
+                f"[LedgerSchemaDrift] {ctx}: uses 'outcome': {raw_outcome!r} with blank 'status' field; "
+                "migrate to canonical 'status'"
             )
         return (
-            f"[LedgerSchemaDrift] {ctx}: carries 'outcome': {raw_outcome!r} conflicting with non-promoted "
-            f"'status': {status!r}; align to canonical 'status' field"
+            f"[LedgerSchemaDrift] {ctx}: blank canonical 'status' field "
+            f"(expected one of {sorted(VALID_RUN_STATUSES)})"
         )
-    if status != "promoted" and status.lower() == "promoted":
+    if status not in VALID_RUN_STATUSES:
+        if status.lower() in VALID_RUN_STATUSES:
+            return (
+                f"[LedgerSchemaDrift] {ctx}: non-canonical status casing {raw_status!r}; "
+                f"use lowercase 'status': {status.lower()!r}"
+            )
         return (
-            f"[LedgerSchemaDrift] {ctx}: non-canonical status casing {raw_status!r}; "
-            "use lowercase 'status': 'promoted'"
+            f"[LedgerSchemaDrift] {ctx}: invalid canonical 'status' {raw_status!r} "
+            f"(expected one of {sorted(VALID_RUN_STATUSES)})"
         )
+
+    if has_outcome:
+        if not isinstance(raw_outcome, str):
+            return (
+                f"[LedgerSchemaDrift] {ctx}: field 'outcome' must be a string when present, "
+                f"got {type(raw_outcome).__name__}"
+            )
+        outcome = raw_outcome.strip()
+        if outcome and outcome.lower() in VALID_RUN_STATUSES and outcome != status:
+            return (
+                f"[LedgerSchemaDrift] {ctx}: carries 'outcome': {raw_outcome!r} conflicting with canonical "
+                f"'status': {status!r}; align to canonical 'status' field"
+            )
     return None
 
 
@@ -388,8 +414,6 @@ def verify_ledger_file(ledger_path: Path, *, check_prf1: bool = True) -> Dict[st
         drift_err = _check_outcome_status_schema_drift(rec, ctx=f"Row {idx} ({rid})")
         if drift_err is not None:
             issues.append(drift_err)
-        elif "status" in rec and str(rec["status"]).strip() not in VALID_RUN_STATUSES:
-            issues.append(f"Row {idx} ({rid}): invalid status {rec['status']!r}")
         if check_prf1:
             issues.extend(
                 check_metrics_prf1_consistency(
@@ -520,6 +544,7 @@ def lock_checkpoint(
     notes: str = "",
     train_groups: Optional[Sequence[str]] = None,
     train_split_manifest_sha256: Optional[str] = None,
+    watch_paths: Optional[Sequence[str]] = None,
     bench_dir: Path,
     ledger_filename: Optional[str] = None,
     repo_root: Path,
@@ -582,7 +607,11 @@ def lock_checkpoint(
     for spec in (*artifact_specs, *code_specs):
         _copy_to_vault_readonly(root_res / spec["repo_relpath"], vault_dir / spec["vault_relpath"], spec["sha256"])
 
-    prov = collect_git_provenance(root_res)
+    prov = (
+        collect_git_provenance(root_res)
+        if watch_paths is None
+        else collect_git_provenance(root_res, watch_paths=watch_paths)
+    )
     entry: Dict[str, Any] = {
         "schema_version": "1.0",
         "lock_id": lock_id,
@@ -768,8 +797,8 @@ def audit_ledger_split_provenance(
       - Explicit exemptions (`exempt_phases`, `exempt_run_kinds`) skip matching promoted rows.
       - Non-empty required filters (`required_phases`, `required_run_kinds`) restrict enforcement to
         promoted rows matching every configured required axis (conjunctive).
-      - Rows carrying `"outcome": "promoted"` without canonical `"status": "promoted"` fail closed with
-        `[LedgerSchemaDrift]` rather than silently passing.
+      - Rows missing canonical lowercase ``status`` or carrying conflicting ``outcome`` metadata fail closed
+        with `[LedgerSchemaDrift]` rather than silently passing.
     """
     req_phases = _normalize_scope_values(required_phases, label="required_phases")
     ex_phases = _normalize_scope_values(exempt_phases, label="exempt_phases")
@@ -1054,19 +1083,7 @@ def write_ledger_markdown(
     rows = load_ledger_entries(Path(ledger_path))
     content = render_ledger_markdown(rows, title=title)
     out = Path(markdown_path)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{out.name}.", suffix=".tmp", dir=str(out.parent))
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(content)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp_path, out)
-    except OSError:
-        if tmp_path.exists():
-            tmp_path.unlink(missing_ok=True)
-        raise
+    _atomic_write_text(out, content)
     return out
 
 
@@ -1151,6 +1168,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="rule0 Experiment Ledger & Checkpoint Vault CLI")
     parser.add_argument("--ledger", required=True, type=str, help="Path to JSONL experiment ledger")
     parser.add_argument("--verify", action="store_true", help="Verify JSONL syntax, finite floats, and unique run_ids")
+    parser.add_argument(
+        "--no-check-prf1",
+        action="store_true",
+        help="Skip P/R/F1 harmonic-mean consistency check during --verify",
+    )
     parser.add_argument("--list", action="store_true", help="List run summaries")
     parser.add_argument("--verify-locks", action="store_true", help="Verify locked_checkpoints.json and vault")
     parser.add_argument("--vault-root", type=str, default=None, help="Vault root directory for locked checkpoints")
@@ -1217,7 +1239,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ledger_path = Path(args.ledger).resolve()
     exit_code = 0
     if args.verify:
-        res = verify_ledger_file(ledger_path)
+        res = verify_ledger_file(ledger_path, check_prf1=not args.no_check_prf1)
         print(json.dumps(res, indent=2))
         if not res["ok"]:
             exit_code = 1

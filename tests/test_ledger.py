@@ -724,6 +724,139 @@ class TestLedgerCore(unittest.TestCase):
             self.assertEqual(rc_verify, 1)
             self.assertIn("[LedgerSchemaDrift]", buf_verify.getvalue())
 
+    def test_verify_ledger_requires_canonical_status_and_catches_all_outcome_drift(self) -> None:
+        import json as _json
+
+        with tempfile.TemporaryDirectory() as td:
+            drift_ledger = Path(td) / "all_drift.jsonl"
+            drift_rows = [
+                {"run_id": "missing-status"},
+                {"run_id": "null-status", "status": None},
+                {"run_id": "blank-status", "status": "  "},
+                {"run_id": "int-status", "status": 42},
+                {"run_id": "case-ablation", "status": "ABLATION"},
+                {"run_id": "case-promoted", "status": "PROMOTED"},
+                {"run_id": "unknown-status", "status": "bogus"},
+                {"run_id": "outcome-only-deadend", "outcome": "rejected_dead_end"},
+                {"run_id": "outcome-only-promo", "outcome": "promoted"},
+                {"run_id": "rev-conflict", "status": "promoted", "outcome": "rejected_dead_end"},
+                {"run_id": "fwd-conflict", "status": "ablation", "outcome": "promoted"},
+                {"run_id": "outcome-case", "status": "promoted", "outcome": "PROMOTED"},
+                {"run_id": "bad-outcome-type", "status": "promoted", "outcome": ["promoted"]},
+            ]
+            drift_ledger.write_text("\n".join(_json.dumps(r) for r in drift_rows) + "\n", encoding="utf-8")
+            vres = verify_ledger_file(drift_ledger)
+            self.assertFalse(vres["ok"])
+            for row in drift_rows:
+                rid = row["run_id"]
+                self.assertTrue(
+                    any("[LedgerSchemaDrift]" in iss and rid in iss for iss in vres["issues"]),
+                    f"Missing [LedgerSchemaDrift] for {rid}: {vres['issues']}",
+                )
+            sa_viols = audit_ledger_split_provenance(drift_ledger)
+            for rid in ("missing-status", "outcome-only-deadend", "rev-conflict"):
+                self.assertTrue(
+                    any("[LedgerSchemaDrift]" in v and rid in v for v in sa_viols),
+                    f"Missing [LedgerSchemaDrift] in audit_ledger_split_provenance for {rid}: {sa_viols}",
+                )
+
+            # Benign non-status outcome metadata and matching redundant outcome pass cleanly
+            ok_ledger = Path(td) / "ok.jsonl"
+            ok_rows = [
+                {"run_id": "benign-meta", "status": "ablation", "outcome": "pass"},
+                {"run_id": "benign-deadend-meta", "status": "rejected_dead_end", "outcome": "fail"},
+                {"run_id": "redundant-match", "status": "promoted", "outcome": "promoted"},
+                {"run_id": "null-outcome", "status": "baseline", "outcome": None},
+                {"run_id": "blank-outcome", "status": "baseline", "outcome": "   "},
+            ]
+            ok_ledger.write_text("\n".join(_json.dumps(r) for r in ok_rows) + "\n", encoding="utf-8")
+            ok_res = verify_ledger_file(ok_ledger)
+            self.assertTrue(ok_res["ok"], ok_res["issues"])
+            self.assertEqual(ok_res["issues"], [])
+
+    def test_cli_verify_no_check_prf1_and_lock_checkpoint_watch_paths(self) -> None:
+        from contextlib import redirect_stdout
+        import io
+        import json as _json
+
+        from rule0.ledger import main as ledger_main, write_ledger_markdown
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            bench = root / "bench"
+            vault = root / "vault"
+            (root / "src").mkdir()
+            (root / "custom").mkdir()
+            (root / "models").mkdir()
+            bench.mkdir()
+            (root / "src" / "a.py").write_text("A = 1\n", encoding="utf-8")
+            (root / "custom" / "b.py").write_text("B = 1\n", encoding="utf-8")
+            (root / "models" / "w.bin").write_bytes(b"weights")
+
+            subprocess.run(["git", "-C", str(root), "init", "-b", "main"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(root), "config", "user.email", "t@e.com"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(root), "config", "user.name", "T"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(root), "add", "-A"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(root), "commit", "-m", "init"], check=True, capture_output=True)
+
+            # 1. --no-check-prf1 skips harmonic-mean mismatch during --verify
+            ledger = bench / "ledger.jsonl"
+            ledger.write_text(
+                _json.dumps(
+                    {
+                        "run_id": "bad-prf1",
+                        "status": "ablation",
+                        "metrics": {"precision": 0.80, "recall": 0.45, "f1": 0.65},
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            buf_fail = io.StringIO()
+            with redirect_stdout(buf_fail):
+                rc_fail = ledger_main(["--ledger", str(ledger), "--verify"])
+            self.assertEqual(rc_fail, 1)
+            self.assertIn("[LedgerPrecisionRecallF1Mismatch]", buf_fail.getvalue())
+
+            buf_skip = io.StringIO()
+            with redirect_stdout(buf_skip):
+                rc_skip = ledger_main(["--ledger", str(ledger), "--verify", "--no-check-prf1"])
+            self.assertEqual(rc_skip, 0)
+            self.assertTrue(_json.loads(buf_skip.getvalue())["ok"])
+
+            # 2. write_ledger_markdown leaves no leftover temp files via _atomic_write_text
+            md_path = bench / "nested" / "SUMMARY.md"
+            write_ledger_markdown(ledger, md_path, title="Summary")
+            self.assertTrue(md_path.is_file())
+            self.assertEqual(list(md_path.parent.glob("*.tmp")), [])
+
+            # 3. lock_checkpoint forwards optional watch_paths to collect_git_provenance
+            (root / "src" / "a.py").write_text("A = 2\n", encoding="utf-8")
+            lk_clean = lock_checkpoint(
+                "watch_clean",
+                run_id="bad-prf1",
+                component="m",
+                artifact_relpaths=["models/w.bin"],
+                watch_paths=("custom",),
+                bench_dir=bench,
+                repo_root=root,
+                vault_root=vault,
+            )
+            self.assertFalse(lk_clean["git_tree_dirty"])
+
+            (root / "custom" / "b.py").write_text("B = 2\n", encoding="utf-8")
+            lk_dirty = lock_checkpoint(
+                "watch_dirty",
+                run_id="bad-prf1",
+                component="m",
+                artifact_relpaths=["models/w.bin"],
+                watch_paths=("custom",),
+                bench_dir=bench,
+                repo_root=root,
+                vault_root=vault,
+            )
+            self.assertTrue(lk_dirty["git_tree_dirty"])
+
 
 if __name__ == "__main__":
     unittest.main()
