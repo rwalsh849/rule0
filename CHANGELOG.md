@@ -2,6 +2,17 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
+## 0.16.6 — Detached Launch Standard for Long Local Jobs
+
+- **Detached Launch Policy for Long Local Jobs (`standards/LONG_JOB_MONITORING.md` — PR #65):**
+  - Added `## 2. Detached Launch for Long Local Jobs` requiring local jobs expected to run `> 30 min` (or expensive to restart) to be launched detached from the coding harness / language-server PTY and process group so IDE/harness restarts do not kill them.
+  - Documented POSIX (`setsid`, Python `start_new_session=True`, `tmux`/`screen`, noting macOS Apple Silicon `Aqua`/MPS preservation) and Windows (`Start-Process`, `CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS`) launch patterns, plus required PID/log/command artifacts and immediate detached-PID verification.
+  - Renumbered `## 2. Monitoring Protocol` to `## 3. Monitoring Protocol` and extended the `10–15 min` scheduled PID/log/heartbeat follow-up cadence to detached local jobs alongside cloud jobs.
+
+### Upgrade Notes
+- **Drop-in backwards compatible** with `v0.16.5`.
+- **Policy-only update:** No Python CLI, config schema, or Git hook behavior changed; agents adopting the updated standard should launch `> 30 min` local jobs detached and monitor them on a `10–15 min` cadence via PID and log/heartbeat artifacts.
+
 ## 0.16.5 — Ledger Git Column Fix, Symmetric Vault Confinement, `spec.py` P/R/F1 Toggle & Shared `gh pr` Parser
 
 - **`render_ledger_markdown()` Git Provenance & Vault Confinement (`rule0/ledger.py` — closes #58):**

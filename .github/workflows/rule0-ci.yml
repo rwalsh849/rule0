@@ -11,7 +11,7 @@ on:
       rule0_ref:
         description: "Pinned rule0 git tag or commit SHA to install via pip when no submodule is present"
         required: false
-        default: "v0.16.5"
+        default: "v0.16.6"
         type: string
       python_version:
         description: "Python version (>= 3.12)"

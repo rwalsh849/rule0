@@ -1,7 +1,7 @@
 # Copy-paste template for consumer repositories' `.github/workflows/rule0-ci.yml`.
 # Note: GitHub Actions only permits `on: workflow_call` workflows located directly under
 # `.github/workflows/`. To call the hosted reusable workflow directly without copying, use:
-#   uses: rwalsh849/rule0/.github/workflows/rule0-ci.yml@v0.16.5
+#   uses: rwalsh849/rule0/.github/workflows/rule0-ci.yml@v0.16.6
 name: Rule 0 Gate (Reusable)
 
 on:
@@ -15,7 +15,7 @@ on:
       rule0_ref:
         description: "Pinned rule0 git tag or commit SHA to install via pip when no submodule is present"
         required: false
-        default: "v0.16.5"
+        default: "v0.16.6"
         type: string
       python_version:
         description: "Python version (>= 3.12)"
