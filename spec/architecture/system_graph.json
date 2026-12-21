@@ -111,6 +111,24 @@
       ],
       "capabilities": ["CAP-007"],
       "module_globs": ["rule0/worktree.py", "rule0/bootstrap.py"]
+    },
+    {
+      "id": "cli_entrypoint",
+      "name": "Unified Top-Level CLI & Option A Asset Materializer",
+      "tier": "interface",
+      "purpose": "Provide the unified `rule0` CLI entrypoint (`rule0 --help`, `rule0 --version`, zero-duplication subcommand dispatch) and Option A `rule0 init` / `rule0 sync` asset materialization from bundled wheel resources.",
+      "depends_on": [
+        "config_core",
+        "guard_engine",
+        "spec_engine",
+        "ledger_engine",
+        "queue_tracker",
+        "train_engine",
+        "worktree_runtime"
+      ],
+      "forbidden_deps": [],
+      "capabilities": ["CAP-008"],
+      "module_globs": ["rule0/cli.py"]
     }
   ]
 }

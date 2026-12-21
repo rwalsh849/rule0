@@ -37,6 +37,7 @@ if __package__ in (None, ""):
     if _THIS_ROOT not in sys.path:
         sys.path.insert(0, _THIS_ROOT)
 
+from rule0._guard_assets import check_materialized_asset_version_drift
 from rule0._guard_ast import RULE0_OK_RE, scan_python_file
 from rule0._guard_hooks import (
     check_cross_repo_gh_leak_guard,
@@ -2070,6 +2071,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     exit_code = 0
 
     if args.check:
+        drift_warning = check_materialized_asset_version_drift(root)
+        if drift_warning:
+            print(f"WARNING: {drift_warning}", file=sys.stderr)
         violations = audit_repo_rule0_invariants(root, config=cfg, use_cache=not args.no_cache)
         if violations:
             for v in violations:

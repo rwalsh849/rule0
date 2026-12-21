@@ -1,0 +1,6 @@
+include LICENSE NOTICE README.md CHANGELOG.md
+recursive-include standards *
+recursive-include skills *
+recursive-include enforcement/git-hooks *
+recursive-include examples *
+global-exclude __pycache__ *.py[cod] .DS_Store
