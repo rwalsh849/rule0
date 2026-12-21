@@ -1069,6 +1069,7 @@ def audit_repo_rule0_invariants(
     if ledger_files:
         from rule0.ledger import (
             LOCKED_CHECKPOINTS_FILENAME,
+            audit_ledger_env_provenance,
             audit_ledger_prf1,
             audit_ledger_split_provenance,
             verify_locked_checkpoints,
@@ -1088,6 +1089,13 @@ def audit_repo_rule0_invariants(
                             exempt_run_kinds=cfg.ledger.split_audit_exempt_run_kinds,
                         )
                     )
+                violations.extend(
+                    audit_ledger_env_provenance(
+                        lp,
+                        require_env_provenance_for_promoted=cfg.ledger.require_env_provenance_for_promoted,
+                        forbid_dirty_tree_for_promoted=cfg.ledger.forbid_dirty_tree_for_promoted,
+                    )
+                )
                 if cfg.ledger.check_prf1_consistency:
                     violations.extend(audit_ledger_prf1(lp))
                 if (lp.parent / LOCKED_CHECKPOINTS_FILENAME).is_file():

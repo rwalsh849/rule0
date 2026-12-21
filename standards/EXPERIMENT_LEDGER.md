@@ -36,3 +36,45 @@
   }
 }
 ```
+
+---
+
+## 3. Optional 4-Layer `env_provenance` Block & `ENV_DRIFT` Comparator
+
+When benchmarks run against complex evaluation environments (simulators, renderers, container runtimes, or multi-stage pipelines), coarse version strings and short commit SHAs cannot guarantee apples-to-apples comparisons. `rule0/ledger.py` supports an optional, self-integrity-checked 4-layer `env_provenance` block mirroring `split_audit`'s canonical SHA-256 pattern (`sort_keys=True`, `separators=(",", ":")`, `ensure_ascii=True`, `allow_nan=False`):
+
+1. **`env_world_sha256` (Apples-to-Apples Invariant):** 64-hex lowercase SHA-256 over configured `ledger.env_world_watch_paths` (files/directories relative to `repo_root`), `engine_version`, and canonical `scenario_manifest` (seeds, fixtures, environmental knobs).
+2. **`capabilities_sha256` (+ optional `capabilities_snapshot`):** 64-hex lowercase SHA-256 over active feature flags, capability constraints, and optional `spec/spec_graph.json` SHA-256 so ablations can diff which capabilities changed.
+3. **`artifacts_sha256`:** Mapping of trimmed non-empty artifact keys to exact 64-hex lowercase SHA-256 digests for loaded models, weights, or external packs.
+4. **`runtime_code_sha256` + `git_head_sha` + `git_dirty`:** 64-hex runtime code digest, full 40-hex lowercase commit SHA, and strict boolean `git_dirty` flag.
+5. **`provenance_sha256`:** Self-integrity 64-hex SHA-256 over canonical JSON of `env_provenance` excluding `provenance_sha256`.
+
+### Fail-Closed Validation & Opt-In `.agents/rule0.json` Flags
+
+- Whenever `env_provenance` is present on any ledger row, `verify_ledger_file()`, `upsert_experiment_run()`, `audit_ledger_env_provenance()`, and `rule0/guard.py --check` always validate all 64/40-hex digests, strict boolean `git_dirty`, trimmed artifact keys, `capabilities_snapshot` hash agreement, and `provenance_sha256` self-integrity — even when opt-in flags are `false`.
+- All promotion gates default to `false` to preserve backwards compatibility on legacy ledger rows:
+  - `ledger.require_env_provenance_for_promoted` (`bool = false`): reject `status == "promoted"` rows missing `env_provenance` with `[LedgerEnvProvenanceMissing]`.
+  - `ledger.forbid_dirty_tree_for_promoted` (`bool = false`): reject `status == "promoted"` rows with `env_provenance.git_dirty=True` or `git_tree_dirty=True` with `[LedgerDirtyTreePromoted]`.
+  - `ledger.env_world_watch_paths` (`list[str] = []`): relative paths hashed by `compute_env_world_sha256()` / `build_env_provenance()`.
+
+```json
+{
+  "ledger": {
+    "require_env_provenance_for_promoted": true,
+    "forbid_dirty_tree_for_promoted": true,
+    "env_world_watch_paths": ["env/world.json", "configs/scenarios"]
+  }
+}
+```
+
+### CLI Run Comparison (`--compare`)
+
+Compare two runs across all 4 provenance layers and fail closed on drifted evaluation worlds:
+
+```bash
+python3 rule0/ledger.py --ledger experiments/ledger.jsonl --compare run_a run_b --strict-env-match --json
+```
+
+- Emits `status: "ENV_DRIFT"` (and exits non-zero under `--strict-env-match`) whenever `env_world_sha256` differs between `run_a` and `run_b`.
+- Emits structured layer-by-layer diffs (`added`, `removed`, `changed`) across `capabilities_snapshot`, `artifacts_sha256`, and `runtime_code` so ablations remain transparent and reproducible.
+- Fails closed with `status: "ENV_PROVENANCE_INVALID"` (always non-zero) if either run carries a malformed or tampered `env_provenance` block, and emits `status: "ENV_PROVENANCE_MISSING"` (non-zero under `--strict-env-match`) if either run lacks `env_provenance`.

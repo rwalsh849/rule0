@@ -265,6 +265,9 @@ class LedgerConfig:
     split_audit_required_run_kinds: Tuple[str, ...] = ()
     split_audit_exempt_run_kinds: Tuple[str, ...] = ()
     jump_warning_pp: float = 20.0
+    require_env_provenance_for_promoted: bool = False
+    forbid_dirty_tree_for_promoted: bool = False
+    env_world_watch_paths: Tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -444,6 +447,9 @@ _KNOWN_LEDGER_KEYS = frozenset(
         "split_audit_required_run_kinds",
         "split_audit_exempt_run_kinds",
         "jump_warning_pp",
+        "require_env_provenance_for_promoted",
+        "forbid_dirty_tree_for_promoted",
+        "env_world_watch_paths",
     }
 )
 _KNOWN_SPEC_KEYS = frozenset(
@@ -1065,6 +1071,21 @@ def _parse_ledger_section(raw: Mapping[str, Any]) -> LedgerConfig:
         split_audit_required_run_kinds=req_run_kinds,
         split_audit_exempt_run_kinds=exempt_run_kinds,
         jump_warning_pp=jump_pp,
+        require_env_provenance_for_promoted=_require_bool(
+            raw["require_env_provenance_for_promoted"], "ledger.require_env_provenance_for_promoted"
+        )
+        if "require_env_provenance_for_promoted" in raw
+        else defaults.require_env_provenance_for_promoted,
+        forbid_dirty_tree_for_promoted=_require_bool(
+            raw["forbid_dirty_tree_for_promoted"], "ledger.forbid_dirty_tree_for_promoted"
+        )
+        if "forbid_dirty_tree_for_promoted" in raw
+        else defaults.forbid_dirty_tree_for_promoted,
+        env_world_watch_paths=_require_str_tuple(
+            raw["env_world_watch_paths"], "ledger.env_world_watch_paths"
+        )
+        if "env_world_watch_paths" in raw
+        else defaults.env_world_watch_paths,
     )
 
 

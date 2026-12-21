@@ -82,6 +82,8 @@ def _resolve_ledger_path(bench_dir: Path, ledger_filename: Optional[str]) -> Pat
         return legacy
     return primary
 _LOCK_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{1,127}$")
+_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+_HEX40_RE = re.compile(r"^[0-9a-f]{40}$")
 _PRECISION_KEY_RE = re.compile(r"^(?P<prefix>.*)precision(?P<suffix>_at_[0-9]+.*|)$")
 _NON_HARMONIC_AGG_RE = re.compile(r"(?:^|[._-])(?:macro|weighted|samples|mean|avg)(?:[._-]|$)", re.IGNORECASE)
 _MLFLOW_UNSAFE_KEY_RE = re.compile(r"[^a-zA-Z0-9_\-./]+")
@@ -426,8 +428,421 @@ def validate_ledger_row_status(
     return status, []
 
 
-def verify_ledger_file(ledger_path: Path, *, check_prf1: bool = True) -> Dict[str, Any]:
-    """Verify a JSONL ledger file has valid finite JSON, unique `run_id`s, valid statuses, and P/R/F1 consistency."""
+def compute_env_provenance_sha256(block: Mapping[str, Any]) -> str:
+    """Compute canonical self-integrity SHA-256 over ``env_provenance`` excluding ``provenance_sha256``."""
+    payload = {k: v for k, v in block.items() if k != "provenance_sha256"}
+    return compute_canonical_json_sha256(payload)
+
+
+def compute_env_world_sha256(
+    repo_root: Path,
+    *,
+    env_world_watch_paths: Sequence[str] = (),
+    engine_version: str = "",
+    scenario_manifest: Optional[Mapping[str, Any]] = None,
+) -> str:
+    """Compute canonical SHA-256 over watched world/env files, engine version, and scenario manifest."""
+    root = Path(repo_root).resolve()
+    watch_files: Dict[str, str] = {}
+    for raw in env_world_watch_paths:
+        if not isinstance(raw, str) or not raw.strip():
+            raise ValueError(f"env_world_watch_paths entries must be non-empty strings, got {raw!r}")
+        rel = _normalize_relpath(raw.strip(), root)
+        target = root / rel
+        if target.is_symlink() and not target.exists():
+            raise FileNotFoundError(f"Broken symlink in env_world_watch_paths: {target}")
+        if not target.exists():
+            raise FileNotFoundError(f"Missing path in env_world_watch_paths: {target}")
+        if target.is_file():
+            watch_files[rel] = compute_file_sha256(target)
+        elif target.is_dir():
+            for child in sorted(p for p in target.rglob("*") if "__pycache__" not in p.parts):
+                if child.is_symlink() and not child.exists():
+                    raise FileNotFoundError(f"Broken symlink in env_world_watch_paths: {child}")
+                if child.is_file():
+                    child_rel = _normalize_relpath(child, root)
+                    watch_files[child_rel] = compute_file_sha256(child)
+        else:
+            raise ValueError(f"Unsupported path type in env_world_watch_paths: {target}")
+    clean_manifest: Dict[str, Any] = {}
+    if scenario_manifest is not None:
+        if not isinstance(scenario_manifest, Mapping):
+            raise ValueError(f"scenario_manifest must be a mapping, got {type(scenario_manifest).__name__}")
+        clean_manifest = sanitize_value(dict(scenario_manifest), reject_non_finite=True)
+    return compute_canonical_json_sha256(
+        {
+            "engine_version": str(engine_version),
+            "scenario_manifest": clean_manifest,
+            "watch_files": [[k, watch_files[k]] for k in sorted(watch_files)],
+        }
+    )
+
+
+def verify_env_provenance_block(
+    block: Any,
+    *,
+    context: str = "env_provenance",
+) -> List[str]:
+    """Validate structure, 64/40-hex digests, bool ``git_dirty``, and ``provenance_sha256`` self-integrity."""
+    if not isinstance(block, dict):
+        return [f"[EnvProvenanceInvalid] {context}: expected dict, got {type(block).__name__}"]
+    issues: List[str] = []
+    for sha_field in ("env_world_sha256", "capabilities_sha256", "runtime_code_sha256", "provenance_sha256"):
+        val = block.get(sha_field)
+        if not isinstance(val, str) or not _HEX64_RE.match(val):
+            issues.append(f"[EnvProvenanceInvalid] {context}: '{sha_field}' must be a 64-hex lowercase SHA-256 string")
+
+    head_sha = block.get("git_head_sha")
+    if not isinstance(head_sha, str) or not _HEX40_RE.match(head_sha):
+        issues.append(f"[EnvProvenanceInvalid] {context}: 'git_head_sha' must be a 40-hex lowercase commit SHA")
+
+    git_dirty = block.get("git_dirty")
+    if type(git_dirty) is not bool:
+        issues.append(f"[EnvProvenanceInvalid] {context}: 'git_dirty' must be a boolean, got {type(git_dirty).__name__}")
+
+    artifacts = block.get("artifacts_sha256")
+    if not isinstance(artifacts, dict):
+        issues.append(f"[EnvProvenanceInvalid] {context}: 'artifacts_sha256' must be a dict")
+    else:
+        for art_key, art_sha in artifacts.items():
+            if not isinstance(art_key, str) or not art_key.strip() or art_key != art_key.strip():
+                issues.append(
+                    f"[EnvProvenanceInvalid] {context}: 'artifacts_sha256' key must be a trimmed non-empty string, got {art_key!r}"
+                )
+            if not isinstance(art_sha, str) or not _HEX64_RE.match(art_sha):
+                issues.append(
+                    f"[EnvProvenanceInvalid] {context}: 'artifacts_sha256[{art_key!r}]' must be a 64-hex lowercase SHA-256 string"
+                )
+
+    cap_snap = block.get("capabilities_snapshot")
+    if cap_snap is not None:
+        if not isinstance(cap_snap, dict):
+            issues.append(f"[EnvProvenanceInvalid] {context}: 'capabilities_snapshot' must be a dict")
+        else:
+            stored_cap = block.get("capabilities_sha256")
+            try:
+                expected_cap = compute_canonical_json_sha256(cap_snap)
+            except (TypeError, ValueError) as exc:
+                issues.append(f"[EnvProvenanceInvalid] {context}: failed hashing capabilities_snapshot ({exc})")
+            else:
+                if isinstance(stored_cap, str) and _HEX64_RE.match(stored_cap) and stored_cap != expected_cap:
+                    issues.append(
+                        f"[EnvProvenanceInvalid] {context}: capabilities_sha256 mismatch "
+                        f"(stored={stored_cap!r}, expected={expected_cap!r})"
+                    )
+
+    stored_prov = block.get("provenance_sha256")
+    if isinstance(stored_prov, str) and _HEX64_RE.match(stored_prov):
+        try:
+            expected_prov = compute_env_provenance_sha256(block)
+        except (TypeError, ValueError) as exc:
+            issues.append(f"[EnvProvenanceInvalid] {context}: failed computing provenance_sha256 ({exc})")
+        else:
+            if stored_prov != expected_prov:
+                issues.append(
+                    f"[EnvProvenanceInvalid] {context}: provenance_sha256 mismatch "
+                    f"(stored={stored_prov!r}, expected={expected_prov!r})"
+                )
+    return issues
+
+
+def build_env_provenance(
+    repo_root: Path,
+    *,
+    env_world_watch_paths: Sequence[str] = (),
+    engine_version: str = "",
+    scenario_manifest: Optional[Mapping[str, Any]] = None,
+    capabilities_snapshot: Optional[Mapping[str, Any]] = None,
+    spec_graph_path: Optional[Path] = None,
+    artifacts_sha256: Optional[Mapping[str, str]] = None,
+    runtime_watch_paths: Sequence[str] = ("src", "scripts", "backend", "rule0"),
+    runtime_code_sha256: Optional[str] = None,
+    git_head_sha: Optional[str] = None,
+    git_dirty: Optional[bool] = None,
+) -> Dict[str, Any]:
+    """Build and self-verify a canonical 4-layer ``env_provenance`` block."""
+    root = Path(repo_root).resolve()
+    env_world_sha = compute_env_world_sha256(
+        root,
+        env_world_watch_paths=env_world_watch_paths,
+        engine_version=engine_version,
+        scenario_manifest=scenario_manifest,
+    )
+
+    cap_snap: Dict[str, Any] = {}
+    if capabilities_snapshot is not None:
+        if not isinstance(capabilities_snapshot, Mapping):
+            raise ValueError(f"capabilities_snapshot must be a mapping, got {type(capabilities_snapshot).__name__}")
+        cap_snap = sanitize_value(dict(capabilities_snapshot), reject_non_finite=True)
+    if spec_graph_path is not None:
+        sg_path = Path(spec_graph_path)
+        if not sg_path.is_file():
+            raise FileNotFoundError(f"spec_graph_path does not exist: {sg_path}")
+        cap_snap["spec_graph_sha256"] = compute_file_sha256(sg_path)
+    cap_sha = compute_canonical_json_sha256(cap_snap)
+
+    art_map: Dict[str, str] = {}
+    if artifacts_sha256 is not None:
+        if not isinstance(artifacts_sha256, Mapping):
+            raise ValueError(f"artifacts_sha256 must be a mapping, got {type(artifacts_sha256).__name__}")
+        art_map = {k: v for k, v in artifacts_sha256.items()}
+
+    if git_head_sha is None or git_dirty is None or runtime_code_sha256 is None:
+        prov = collect_git_provenance(root, watch_paths=runtime_watch_paths)
+        eff_head = prov["git_commit_sha"] if git_head_sha is None else git_head_sha
+        eff_dirty = bool(prov["git_tree_dirty"]) if git_dirty is None else git_dirty
+        eff_runtime_sha = (
+            compute_canonical_json_sha256(
+                {
+                    "git_head_sha": eff_head,
+                    "git_dirty": eff_dirty,
+                    "code_diff_sha256": prov["code_diff_sha256"],
+                }
+            )
+            if runtime_code_sha256 is None
+            else runtime_code_sha256
+        )
+    else:
+        eff_head = git_head_sha
+        eff_dirty = git_dirty
+        eff_runtime_sha = runtime_code_sha256
+
+    block: Dict[str, Any] = {
+        "schema_version": "1.0",
+        "env_world_sha256": env_world_sha,
+        "capabilities_sha256": cap_sha,
+        "capabilities_snapshot": cap_snap,
+        "artifacts_sha256": art_map,
+        "runtime_code_sha256": eff_runtime_sha,
+        "git_head_sha": eff_head,
+        "git_dirty": eff_dirty,
+    }
+    block["provenance_sha256"] = compute_env_provenance_sha256(block)
+    errors = verify_env_provenance_block(block, context="build_env_provenance")
+    if errors:
+        raise ValueError("; ".join(errors))
+    return block
+
+
+def _check_row_env_provenance(
+    rec: Mapping[str, Any],
+    *,
+    status: Optional[str],
+    row_label: str,
+    require_env_provenance_for_promoted: bool,
+    forbid_dirty_tree_for_promoted: bool,
+) -> List[str]:
+    issues: List[str] = []
+    has_env_prov = "env_provenance" in rec and rec["env_provenance"] is not None
+    env_prov = rec.get("env_provenance")
+    if has_env_prov:
+        issues.extend(verify_env_provenance_block(env_prov, context=f"{row_label} env_provenance"))
+
+    if status != "promoted":
+        return issues
+
+    if require_env_provenance_for_promoted and not has_env_prov:
+        issues.append(
+            f"[LedgerEnvProvenanceMissing] {row_label}: "
+            "promoted run is missing required 'env_provenance' block"
+        )
+    if forbid_dirty_tree_for_promoted:
+        env_dirty = isinstance(env_prov, dict) and env_prov.get("git_dirty") is True
+        top_dirty = rec.get("git_tree_dirty") is True
+        if env_dirty or top_dirty:
+            src = "env_provenance.git_dirty=True" if env_dirty else "git_tree_dirty=True"
+            issues.append(
+                f"[LedgerDirtyTreePromoted] {row_label}: promoted run recorded with dirty working tree ({src})"
+            )
+    return issues
+
+
+def audit_ledger_env_provenance(
+    ledger_path: Path,
+    *,
+    require_env_provenance_for_promoted: bool = False,
+    forbid_dirty_tree_for_promoted: bool = False,
+) -> List[str]:
+    """Audit ``env_provenance`` integrity on all rows and optional promoted-row gates."""
+    path = Path(ledger_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"Ledger file does not exist: {path}")
+    rows = load_ledger_entries(path)
+    issues: List[str] = []
+    enforce_promoted = bool(require_env_provenance_for_promoted or forbid_dirty_tree_for_promoted)
+    for idx, rec in enumerate(rows, start=1):
+        rid = str(rec["run_id"]).strip()
+        ctx = f"{path.name} Row {idx} ({rid})"
+        status: Optional[str] = None
+        if enforce_promoted:
+            status, status_issues = validate_ledger_row_status(rec, row_label=ctx)
+            issues.extend(status_issues)
+        issues.extend(
+            _check_row_env_provenance(
+                rec,
+                status=status,
+                row_label=ctx,
+                require_env_provenance_for_promoted=require_env_provenance_for_promoted,
+                forbid_dirty_tree_for_promoted=forbid_dirty_tree_for_promoted,
+            )
+        )
+    return issues
+
+
+def _diff_mappings(map_a: Mapping[str, Any], map_b: Mapping[str, Any]) -> Dict[str, Any]:
+    added = {k: map_b[k] for k in sorted(map_b) if k not in map_a}
+    removed = {k: map_a[k] for k in sorted(map_a) if k not in map_b}
+    changed = {
+        k: {"a": map_a[k], "b": map_b[k]}
+        for k in sorted(set(map_a) & set(map_b))
+        if map_a[k] != map_b[k]
+    }
+    return {"added": added, "removed": removed, "changed": changed}
+
+
+def compare_ledger_runs(
+    ledger_path: Path,
+    run_id_a: str,
+    run_id_b: str,
+    *,
+    strict_env_match: bool = False,
+) -> Dict[str, Any]:
+    """Compare two ledger runs across the 4 ``env_provenance`` layers and emit ``ENV_DRIFT`` on world mismatch."""
+    path = Path(ledger_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"Ledger file does not exist: {path}")
+    rows = load_ledger_entries(path)
+    by_id = {str(r["run_id"]).strip(): r for r in rows}
+    if run_id_a not in by_id:
+        raise ValueError(f"Unknown run_id_a {run_id_a!r} in {path}")
+    if run_id_b not in by_id:
+        raise ValueError(f"Unknown run_id_b {run_id_b!r} in {path}")
+
+    prov_a = by_id[run_id_a].get("env_provenance")
+    prov_b = by_id[run_id_b].get("env_provenance")
+    issues: List[str] = []
+    invalid = False
+    if prov_a is not None:
+        errs_a = verify_env_provenance_block(prov_a, context=f"run {run_id_a!r} env_provenance")
+        if errs_a:
+            invalid = True
+            issues.extend(errs_a)
+    if prov_b is not None:
+        errs_b = verify_env_provenance_block(prov_b, context=f"run {run_id_b!r} env_provenance")
+        if errs_b:
+            invalid = True
+            issues.extend(errs_b)
+
+    if invalid:
+        return {
+            "ok": False,
+            "status": "ENV_PROVENANCE_INVALID",
+            "strict_env_match": bool(strict_env_match),
+            "run_id_a": run_id_a,
+            "run_id_b": run_id_b,
+            "env_world": {"match": False, "status": "INVALID", "sha256_a": None, "sha256_b": None},
+            "capabilities": {"match": False, "sha256_a": None, "sha256_b": None, "added": {}, "removed": {}, "changed": {}},
+            "artifacts": {"match": False, "added": {}, "removed": {}, "changed": {}},
+            "runtime_code": {
+                "match": False,
+                "runtime_code_sha256_a": None,
+                "runtime_code_sha256_b": None,
+                "git_head_sha_a": None,
+                "git_head_sha_b": None,
+                "git_dirty_a": None,
+                "git_dirty_b": None,
+            },
+            "issues": issues,
+        }
+
+    if prov_a is None or prov_b is None:
+        missing = [rid for rid, p in ((run_id_a, prov_a), (run_id_b, prov_b)) if p is None]
+        issues.append(f"[ENV_PROVENANCE_MISSING] Missing env_provenance on run(s): {missing}")
+        return {
+            "ok": not strict_env_match,
+            "status": "ENV_PROVENANCE_MISSING",
+            "strict_env_match": bool(strict_env_match),
+            "run_id_a": run_id_a,
+            "run_id_b": run_id_b,
+            "env_world": {
+                "match": False,
+                "status": "MISSING",
+                "sha256_a": prov_a["env_world_sha256"] if isinstance(prov_a, dict) else None,
+                "sha256_b": prov_b["env_world_sha256"] if isinstance(prov_b, dict) else None,
+            },
+            "capabilities": {"match": False, "sha256_a": None, "sha256_b": None, "added": {}, "removed": {}, "changed": {}},
+            "artifacts": {"match": False, "added": {}, "removed": {}, "changed": {}},
+            "runtime_code": {
+                "match": False,
+                "runtime_code_sha256_a": prov_a["runtime_code_sha256"] if isinstance(prov_a, dict) else None,
+                "runtime_code_sha256_b": prov_b["runtime_code_sha256"] if isinstance(prov_b, dict) else None,
+                "git_head_sha_a": prov_a["git_head_sha"] if isinstance(prov_a, dict) else None,
+                "git_head_sha_b": prov_b["git_head_sha"] if isinstance(prov_b, dict) else None,
+                "git_dirty_a": prov_a["git_dirty"] if isinstance(prov_a, dict) else None,
+                "git_dirty_b": prov_b["git_dirty"] if isinstance(prov_b, dict) else None,
+            },
+            "issues": issues,
+        }
+
+    world_match = prov_a["env_world_sha256"] == prov_b["env_world_sha256"]
+    if not world_match:
+        issues.append(
+            f"[ENV_DRIFT] env_world_sha256 differs between {run_id_a!r} "
+            f"({prov_a['env_world_sha256']}) and {run_id_b!r} ({prov_b['env_world_sha256']})"
+        )
+    cap_diff = _diff_mappings(
+        prov_a.get("capabilities_snapshot") or {},
+        prov_b.get("capabilities_snapshot") or {},
+    )
+    art_diff = _diff_mappings(prov_a["artifacts_sha256"], prov_b["artifacts_sha256"])
+    status = "MATCH" if world_match else "ENV_DRIFT"
+    return {
+        "ok": True if world_match else (not strict_env_match),
+        "status": status,
+        "strict_env_match": bool(strict_env_match),
+        "run_id_a": run_id_a,
+        "run_id_b": run_id_b,
+        "env_world": {
+            "match": world_match,
+            "status": status,
+            "sha256_a": prov_a["env_world_sha256"],
+            "sha256_b": prov_b["env_world_sha256"],
+        },
+        "capabilities": {
+            "match": prov_a["capabilities_sha256"] == prov_b["capabilities_sha256"],
+            "sha256_a": prov_a["capabilities_sha256"],
+            "sha256_b": prov_b["capabilities_sha256"],
+            **cap_diff,
+        },
+        "artifacts": {
+            "match": prov_a["artifacts_sha256"] == prov_b["artifacts_sha256"],
+            **art_diff,
+        },
+        "runtime_code": {
+            "match": (
+                prov_a["runtime_code_sha256"] == prov_b["runtime_code_sha256"]
+                and prov_a["git_head_sha"] == prov_b["git_head_sha"]
+                and prov_a["git_dirty"] == prov_b["git_dirty"]
+            ),
+            "runtime_code_sha256_a": prov_a["runtime_code_sha256"],
+            "runtime_code_sha256_b": prov_b["runtime_code_sha256"],
+            "git_head_sha_a": prov_a["git_head_sha"],
+            "git_head_sha_b": prov_b["git_head_sha"],
+            "git_dirty_a": prov_a["git_dirty"],
+            "git_dirty_b": prov_b["git_dirty"],
+        },
+        "issues": issues,
+    }
+
+
+def verify_ledger_file(
+    ledger_path: Path,
+    *,
+    check_prf1: bool = True,
+    require_env_provenance_for_promoted: bool = False,
+    forbid_dirty_tree_for_promoted: bool = False,
+) -> Dict[str, Any]:
+    """Verify a JSONL ledger file has valid finite JSON, unique `run_id`s, valid statuses, P/R/F1, and env_provenance."""
     path = Path(ledger_path)
     if not path.is_file():
         raise FileNotFoundError(f"Ledger file does not exist: {path}")
@@ -439,14 +854,24 @@ def verify_ledger_file(ledger_path: Path, *, check_prf1: bool = True) -> Dict[st
         if rid in seen:
             issues.append(f"Row {idx}: duplicate run_id {rid!r}")
         seen.add(rid)
-        _, status_issues = validate_ledger_row_status(rec, row_label=f"Row {idx} ({rid})")
+        row_label = f"Row {idx} ({rid})"
+        status, status_issues = validate_ledger_row_status(rec, row_label=row_label)
         issues.extend(status_issues)
+        issues.extend(
+            _check_row_env_provenance(
+                rec,
+                status=status,
+                row_label=row_label,
+                require_env_provenance_for_promoted=require_env_provenance_for_promoted,
+                forbid_dirty_tree_for_promoted=forbid_dirty_tree_for_promoted,
+            )
+        )
         if check_prf1:
             issues.extend(
                 check_metrics_prf1_consistency(
                     rec.get("metrics"),
                     run_id=rid,
-                    row_label=f"Row {idx} ({rid})",
+                    row_label=row_label,
                 )
             )
     return {"ok": not issues, "row_count": len(rows), "issues": issues}
@@ -470,6 +895,8 @@ def upsert_experiment_run(
     allow_locked_overwrite: bool = False,
     reject_non_finite: bool = True,
     check_prf1: bool = True,
+    require_env_provenance_for_promoted: bool = False,
+    forbid_dirty_tree_for_promoted: bool = False,
 ) -> Dict[str, Any]:
     """Validate and upsert a structured run record keyed by `run_id` into ``ledger_path``."""
     if not isinstance(record, Mapping):
@@ -485,6 +912,12 @@ def upsert_experiment_run(
     if status_issues or status is None:
         raise ValueError("; ".join(status_issues) if status_issues else f"Invalid status for run {run_id!r}.")
 
+    raw_env_prov = record.get("env_provenance")
+    default_dirty = (
+        raw_env_prov["git_dirty"]
+        if isinstance(raw_env_prov, dict) and type(raw_env_prov.get("git_dirty")) is bool
+        else False
+    )
     normalized: Dict[str, Any] = {
         "schema_version": "1.0",
         "run_id": run_id,
@@ -494,7 +927,7 @@ def upsert_experiment_run(
         "status": status,
         "git_commit_sha": str(record.get("git_commit_sha") or ""),
         "git_branch": str(record.get("git_branch") or ""),
-        "git_tree_dirty": bool(record.get("git_tree_dirty", False)),
+        "git_tree_dirty": bool(record.get("git_tree_dirty", default_dirty)),
         "code_diff_sha256": str(record.get("code_diff_sha256") or ""),
         "params": sanitize_value(record.get("params") or {}, reject_non_finite=reject_non_finite),
         "metrics": sanitize_value(record.get("metrics") or {}, reject_non_finite=reject_non_finite),
@@ -505,7 +938,23 @@ def upsert_experiment_run(
     }
     for extra_key, extra_val in record.items():
         if extra_key not in normalized:
-            normalized[extra_key] = sanitize_value(extra_val, reject_non_finite=reject_non_finite)
+            if extra_key == "env_provenance":
+                # Preserve exact JSON types/precision so provenance_sha256 is not altered by float rounding.
+                if extra_val is not None:
+                    json.dumps(extra_val, ensure_ascii=True, allow_nan=False)
+                normalized[extra_key] = extra_val
+            else:
+                normalized[extra_key] = sanitize_value(extra_val, reject_non_finite=reject_non_finite)
+
+    env_issues = _check_row_env_provenance(
+        normalized,
+        status=status,
+        row_label=f"run {run_id!r}",
+        require_env_provenance_for_promoted=require_env_provenance_for_promoted,
+        forbid_dirty_tree_for_promoted=forbid_dirty_tree_for_promoted,
+    )
+    if env_issues:
+        raise ValueError("; ".join(env_issues))
 
     if check_prf1:
         prf1_issues = check_metrics_prf1_consistency(normalized["metrics"], run_id=run_id)
@@ -1275,6 +1724,28 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="PATH",
         help="Atomically render deterministic Markdown summary of --ledger to PATH",
     )
+    parser.add_argument(
+        "--compare",
+        nargs=2,
+        default=None,
+        metavar=("RUN_ID_A", "RUN_ID_B"),
+        help="Compare 4-layer env_provenance between two runs and emit ENV_DRIFT on world mismatch",
+    )
+    parser.add_argument(
+        "--strict-env-match",
+        action="store_true",
+        help="Exit non-zero under --compare when env_world_sha256 differs or env_provenance is missing",
+    )
+    parser.add_argument(
+        "--require-env-provenance",
+        action="store_true",
+        help="Fail --verify if any promoted run lacks a verified env_provenance block",
+    )
+    parser.add_argument(
+        "--forbid-dirty-tree",
+        action="store_true",
+        help="Fail --verify if any promoted run was recorded with a dirty working tree",
+    )
     parser.add_argument("--json", action="store_true", help="Emit structured JSON output")
     return parser
 
@@ -1291,12 +1762,13 @@ def _execute_ledger_cli(ledger_path: Path, args: argparse.Namespace) -> int:
             bool(args.check_split_audit),
             bool(args.check_jumps),
             bool(args.render_markdown),
+            bool(args.compare),
         )
     )
     if not has_action:
         raise ValueError(
             "At least one action flag is required "
-            "(--verify, --list, --verify-locks, --check-split-audit, --check-jumps, or --render-markdown)"
+            "(--verify, --list, --verify-locks, --check-split-audit, --check-jumps, --render-markdown, or --compare)"
         )
     if args.verify_locks and not args.vault_root:
         raise ValueError("--verify-locks requires --vault-root")
@@ -1304,7 +1776,12 @@ def _execute_ledger_cli(ledger_path: Path, args: argparse.Namespace) -> int:
     exit_code = 0
     action_results: Dict[str, Dict[str, Any]] = {}
     if args.verify:
-        res = verify_ledger_file(ledger_path, check_prf1=not args.no_check_prf1)
+        res = verify_ledger_file(
+            ledger_path,
+            check_prf1=not args.no_check_prf1,
+            require_env_provenance_for_promoted=bool(args.require_env_provenance),
+            forbid_dirty_tree_for_promoted=bool(args.forbid_dirty_tree),
+        )
         action_results["verify"] = res
         if not res["ok"]:
             exit_code = 1
@@ -1356,6 +1833,18 @@ def _execute_ledger_cli(ledger_path: Path, args: argparse.Namespace) -> int:
         action_results["render_markdown"] = {"ok": True, "ledger": str(ledger_path), "markdown_path": str(written)}
         if not args.json:
             print(f"Rendered ledger Markdown summary: {written}")
+    if args.compare:
+        cmp_res = compare_ledger_runs(
+            ledger_path,
+            args.compare[0],
+            args.compare[1],
+            strict_env_match=bool(args.strict_env_match),
+        )
+        action_results["compare"] = cmp_res
+        if not cmp_res["ok"]:
+            exit_code = 1
+        if not args.json:
+            print(json.dumps(cmp_res, indent=2, allow_nan=False))
 
     if args.json:
         if len(action_results) == 1:

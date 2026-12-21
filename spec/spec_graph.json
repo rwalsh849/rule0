@@ -168,22 +168,22 @@
     {
       "anti_spec": "Never accept non-64-hex digests, non-boolean git_dirty values, or mismatched provenance_sha256 self-integrity checksums",
       "decision_id": "DEC-011",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never compare two runs across drifted env_world_sha256 silently under --strict-env-match",
       "decision_id": "DEC-011",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never introduce dependencies from ledger_engine onto config_core or any other internal node",
       "decision_id": "DEC-011",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never make env_provenance or dirty-tree blocking mandatory by default (preserve backwards compatibility on legacy ledger rows)",
       "decision_id": "DEC-011",
-      "status": "provisional"
+      "status": "accepted"
     }
   ],
   "capabilities": [
@@ -1093,6 +1093,14 @@
         "test:tests/test_ledger.py"
       ],
       "id": "DEC-011",
+      "negative_verification_tests": [
+        "tests/test_ledger_env_provenance.py::TestEnvProvenanceProfileA::test_cli_compare_and_verify_flags",
+        "tests/test_ledger_env_provenance.py::TestEnvProvenanceProfileA::test_compare_detects_env_drift_and_layer_diffs",
+        "tests/test_ledger_env_provenance.py::TestEnvProvenanceProfileA::test_opt_in_promoted_gates_and_legacy_backwards_compatibility",
+        "tests/test_ledger_env_provenance.py::TestEnvProvenanceProfileA::test_rejects_malformed_hashes_non_bool_dirty_and_bad_artifacts",
+        "tests/test_ledger_env_provenance.py::TestEnvProvenanceProfileA::test_rejects_tampered_provenance_and_capabilities_sha256",
+        "tests/test_ledger_env_provenance.py::TestEnvProvenanceProfileB::test_monorepo_guard_enforces_opt_in_env_provenance_and_dirty_tree"
+      ],
       "path": "spec/decisions/DEC-011.md",
       "reopen_triggers": [
         "Benchmark suites require hashing remote/external artifact registries beyond local files or precomputed 64-hex digests",
@@ -1102,8 +1110,21 @@
         "124"
       ],
       "source_prs": [],
-      "status": "provisional",
-      "title": "Optional 4-Layer Environment Provenance, Promoted Dirty-Tree Guard & ENV_DRIFT Comparator"
+      "status": "accepted",
+      "title": "Optional 4-Layer Environment Provenance, Promoted Dirty-Tree Guard & ENV_DRIFT Comparator",
+      "verification_tests": [
+        "tests/test_ledger_env_provenance.py::TestEnvProvenanceConfigAndIsolation::test_ledger_config_defaults_and_strict_validation",
+        "tests/test_ledger_env_provenance.py::TestEnvProvenanceConfigAndIsolation::test_ledger_engine_has_zero_internal_imports",
+        "tests/test_ledger_env_provenance.py::TestEnvProvenanceProfileA::test_build_verify_and_roundtrip_upsert_preserves_precision",
+        "tests/test_ledger_env_provenance.py::TestEnvProvenanceProfileA::test_cli_compare_and_verify_flags",
+        "tests/test_ledger_env_provenance.py::TestEnvProvenanceProfileA::test_compare_detects_env_drift_and_layer_diffs",
+        "tests/test_ledger_env_provenance.py::TestEnvProvenanceProfileA::test_opt_in_promoted_gates_and_legacy_backwards_compatibility",
+        "tests/test_ledger_env_provenance.py::TestEnvProvenanceProfileA::test_rejects_malformed_hashes_non_bool_dirty_and_bad_artifacts",
+        "tests/test_ledger_env_provenance.py::TestEnvProvenanceProfileA::test_rejects_tampered_provenance_and_capabilities_sha256",
+        "tests/test_ledger_env_provenance.py::TestEnvProvenanceProfileB::test_monorepo_env_world_watch_paths_directory_and_spec_graph_hash",
+        "tests/test_ledger_env_provenance.py::TestEnvProvenanceProfileB::test_monorepo_guard_enforces_opt_in_env_provenance_and_dirty_tree",
+        "tests/test_ledger_env_provenance.py::TestEnvProvenanceProfileB::test_monorepo_legacy_rows_pass_guard_when_flags_false"
+      ]
     }
   ],
   "nodes": [
