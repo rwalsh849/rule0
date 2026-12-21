@@ -129,6 +129,21 @@
       "anti_spec": "Never require reading rule0/*.py source code to implement or pass spec/conformance/ fixtures",
       "decision_id": "DEC-008",
       "status": "provisional"
+    },
+    {
+      "anti_spec": "Never allow status: mitigated hazards or provisional -> accepted ADRs with non-empty anti_specs to pass parity without negative/failure-mode test coverage",
+      "decision_id": "DEC-009",
+      "status": "provisional"
+    },
+    {
+      "anti_spec": "Never duplicate executable spec/conformance/ fixtures outside DEC-008",
+      "decision_id": "DEC-009",
+      "status": "provisional"
+    },
+    {
+      "anti_spec": "Never treat file-level test existence alone as proof that a specific invariant or HAZ-* regression test still exists",
+      "decision_id": "DEC-009",
+      "status": "provisional"
     }
   ],
   "capabilities": [
@@ -204,7 +219,8 @@
         "DEC-004",
         "DEC-005",
         "DEC-007",
-        "DEC-008"
+        "DEC-008",
+        "DEC-009"
       ],
       "id": "CAP-003",
       "owner_node": "spec_engine",
@@ -218,6 +234,7 @@
         "121",
         "127",
         "131",
+        "133",
         "18",
         "34",
         "38",
@@ -361,7 +378,7 @@
     "spec/contracts/CONTRACT-002-release-and-upgrade.md"
   ],
   "coverage": {
-    "issue_count": 20,
+    "issue_count": 21,
     "issues": {
       "111": {
         "capabilities": [
@@ -401,6 +418,14 @@
         ],
         "decisions": [
           "DEC-008"
+        ]
+      },
+      "133": {
+        "capabilities": [
+          "CAP-003"
+        ],
+        "decisions": [
+          "DEC-009"
         ]
       },
       "16": {
@@ -592,6 +617,7 @@
       "127",
       "13",
       "131",
+      "133",
       "16",
       "17",
       "18",
@@ -877,6 +903,36 @@
       "source_prs": [],
       "status": "provisional",
       "title": "Clean-Room Multi-Language Specification Contracts & Conformance Suite"
+    },
+    {
+      "anti_specs": [
+        "Never treat file-level test existence alone as proof that a specific invariant or HAZ-* regression test still exists",
+        "Never allow status: mitigated hazards or provisional -> accepted ADRs with non-empty anti_specs to pass parity without negative/failure-mode test coverage",
+        "Never duplicate executable spec/conformance/ fixtures outside DEC-008"
+      ],
+      "capabilities": [
+        "CAP-003"
+      ],
+      "evidence_refs": [
+        "doc:skills/spec-distill-and-audit/SKILL.md",
+        "doc:spec/capabilities/CAP-003.md",
+        "doc:spec/decisions/DEC-008.md",
+        "doc:standards/SDID.md",
+        "issue:131",
+        "issue:133"
+      ],
+      "id": "DEC-009",
+      "path": "spec/decisions/DEC-009.md",
+      "reopen_triggers": [
+        "Non-Python test runners (TypeScript/Vitest, Go testing, Rust cargo test) require structured test-node resolvers beyond Python AST",
+        "AST negative-assertion heuristics produce >5% false positives on valid adversarial tests requiring explicit opt-in assertion markers"
+      ],
+      "source_issues": [
+        "133"
+      ],
+      "source_prs": [],
+      "status": "provisional",
+      "title": "Three-Way Design-Test-Code Parity — Test-Node AST Traceability, Negative Invariant Checks & Mutation Audit"
     }
   ],
   "nodes": [
