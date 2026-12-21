@@ -501,12 +501,12 @@ class TestSpecGuard(unittest.TestCase):
             l1.parent.mkdir(parents=True)
             l2.parent.mkdir(parents=True)
             l1.write_text(
-                json.dumps({"run_id": "run-watchdog-01", "outcome": "promoted", "timestamp_utc": "2026-01-01T00:00:00Z"}) + "\n",
+                json.dumps({"run_id": "run-watchdog-01", "status": "promoted", "timestamp_utc": "2026-01-01T00:00:00Z"}) + "\n",
                 encoding="utf-8",
             )
             l2.write_text(
-                json.dumps({"run_id": "run-median-deadend", "outcome": "rejected_dead_end", "timestamp_utc": "2026-01-02T00:00:00Z"}) + "\n"
-                + json.dumps({"run_id": "run-suite-b-win", "outcome": "promoted", "timestamp_utc": "2026-01-03T00:00:00Z"}) + "\n",
+                json.dumps({"run_id": "run-median-deadend", "status": "rejected_dead_end", "timestamp_utc": "2026-01-02T00:00:00Z"}) + "\n"
+                + json.dumps({"run_id": "run-suite-b-win", "status": "promoted", "timestamp_utc": "2026-01-03T00:00:00Z"}) + "\n",
                 encoding="utf-8",
             )
             (root / ".agents" / "rule0.json").write_text(
@@ -2216,6 +2216,122 @@ class TestSpecGuard(unittest.TestCase):
             self.assertIn("bad.py:4 (node 'caller') imports `backend.workers` (node 'worker_jobs')", viols[5])
             self.assertIn("bad.py:5 (node 'caller') imports `src.secret_mod` (node 'secret_mod')", viols[6])
             self.assertIn("bad.py:6 (node 'caller') imports `backend.app` (node 'serving_api')", viols[7])
+
+    def test_load_ledger_outcomes_requires_canonical_status_and_fails_closed_on_outcome_drift(self) -> None:
+        # Profile A: single-package layout (src/ + scripts/)
+        with tempfile.TemporaryDirectory() as td:
+            root_a = Path(td)
+            (root_a / "src").mkdir()
+            (root_a / "scripts").mkdir()
+            ledger_a = _write_valid_spec_fixture(root_a, with_ledger=False)
+            ledger_a.parent.mkdir(parents=True, exist_ok=True)
+
+            # 1. Legacy "outcome"-only rows and missing/blank/bad-type/bad-casing "status" fail closed
+            drift_rows = [
+                {"run_id": "run-watchdog-01", "outcome": "promoted"},
+                {"run_id": "run-median-deadend", "outcome": "rejected_dead_end"},
+                {"run_id": "run-blank-status", "status": "  ", "outcome": "promoted"},
+                {"run_id": "run-missing-status"},
+                {"run_id": "run-bad-status-type", "status": 42},
+                {"run_id": "run-bad-status-case", "status": "PROMOTED"},
+                {"run_id": "run-invalid-status", "status": "unknown_state"},
+            ]
+            ledger_a.write_text("\n".join(json.dumps(r) for r in drift_rows) + "\n", encoding="utf-8")
+            res_drift = validate_spec(root_a, ledger_path=ledger_a)
+            self.assertFalse(res_drift["ok"])
+            for rid in (
+                "run-watchdog-01",
+                "run-median-deadend",
+                "run-blank-status",
+                "run-missing-status",
+                "run-bad-status-type",
+                "run-bad-status-case",
+                "run-invalid-status",
+            ):
+                self.assertTrue(
+                    any("[LedgerSchemaDrift]" in e and rid in e for e in res_drift["errors"]),
+                    f"Expected [LedgerSchemaDrift] for {rid} in {res_drift['errors']}",
+                )
+
+            # 2. Conflicting "outcome" + "status" rows fail closed and cannot bypass ADR dead-end gate
+            conflict_rows = [
+                {"run_id": "run-watchdog-01", "status": "rejected_dead_end", "outcome": "promoted"},
+                {"run_id": "run-median-deadend", "status": "rejected_dead_end"},
+                {"run_id": "run-ablation-spoof", "status": "ablation", "outcome": "promoted"},
+                {"run_id": "run-reverse-conflict", "status": "promoted", "outcome": "rejected_dead_end"},
+                {"run_id": "run-bad-outcome-type", "status": "promoted", "outcome": ["promoted"]},
+            ]
+            ledger_a.write_text("\n".join(json.dumps(r) for r in conflict_rows) + "\n", encoding="utf-8")
+            res_conflict = validate_spec(root_a, ledger_path=ledger_a)
+            self.assertFalse(res_conflict["ok"])
+            for rid in ("run-watchdog-01", "run-ablation-spoof", "run-reverse-conflict", "run-bad-outcome-type"):
+                self.assertTrue(
+                    any("[LedgerSchemaDrift]" in e and rid in e for e in res_conflict["errors"]),
+                    f"Expected [LedgerSchemaDrift] for {rid} in {res_conflict['errors']}",
+                )
+            # Stale "outcome": "promoted" MUST NOT mask canonical "status": "rejected_dead_end" on DEC-001
+            self.assertTrue(
+                any("cites only rejected_dead_end ledger run(s): ['run-watchdog-01']" in e for e in res_conflict["errors"]),
+                res_conflict["errors"],
+            )
+
+            # 3. Matching redundant outcome: promoted and benign non-status outcome metadata align with ledger.py
+            aligned_rows = [
+                {"run_id": "run-watchdog-01", "status": "promoted", "outcome": "promoted"},
+                {"run_id": "run-median-deadend", "status": "rejected_dead_end", "outcome": "pass"},
+                {"run_id": "run-ablation-meta", "status": "ablation", "outcome": "pass"},
+            ]
+            ledger_a.write_text("\n".join(json.dumps(r) for r in aligned_rows) + "\n", encoding="utf-8")
+            res_aligned = validate_spec(root_a, ledger_path=ledger_a)
+            self.assertTrue(res_aligned["ok"], res_aligned["errors"])
+
+            # Benign non-status "outcome": "pass" never masks canonical "status": "rejected_dead_end"
+            dec1 = root_a / "spec" / "decisions" / "DEC-001.md"
+            dec1.write_text(
+                dec1.read_text(encoding="utf-8").replace("run-watchdog-01", "run-median-deadend"),
+                encoding="utf-8",
+            )
+            res_dead_meta = validate_spec(root_a, ledger_path=ledger_a)
+            self.assertFalse(res_dead_meta["ok"])
+            self.assertTrue(
+                any("cites only rejected_dead_end ledger run(s): ['run-median-deadend']" in e for e in res_dead_meta["errors"]),
+                res_dead_meta["errors"],
+            )
+
+        # Profile B: monorepo layout (backend/ + frontend/) with spec.ledger_paths glob via --verify-ledger
+        with tempfile.TemporaryDirectory() as td:
+            root_b = Path(td)
+            (root_b / "backend" / "evals" / "suite_1").mkdir(parents=True)
+            (root_b / "frontend" / "src").mkdir(parents=True)
+            (root_b / ".agents").mkdir()
+            _write_valid_spec_fixture(root_b, with_ledger=False)
+            (root_b / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "spec": {"spec_dir": "spec", "ledger_paths": ["backend/evals/*/ledger.jsonl"]},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            mono_ledger = root_b / "backend" / "evals" / "suite_1" / "ledger.jsonl"
+            mono_ledger.write_text(
+                json.dumps({"run_id": "run-watchdog-01", "outcome": "promoted"}) + "\n"
+                + json.dumps({"run_id": "run-median-deadend", "status": "rejected_dead_end"}) + "\n",
+                encoding="utf-8",
+            )
+            rc_fail, out_fail = _run_cli(["--repo-root", str(root_b), "--check", "--verify-ledger", "--json"])
+            self.assertEqual(rc_fail, 1, out_fail)
+            self.assertIn("[LedgerSchemaDrift]", out_fail)
+
+            mono_ledger.write_text(
+                json.dumps({"run_id": "run-watchdog-01", "status": "promoted"}) + "\n"
+                + json.dumps({"run_id": "run-median-deadend", "status": "rejected_dead_end"}) + "\n",
+                encoding="utf-8",
+            )
+            rc_ok, out_ok = _run_cli(["--repo-root", str(root_b), "--check", "--verify-ledger", "--json"])
+            self.assertEqual(rc_ok, 0, out_ok)
+            self.assertTrue(json.loads(out_ok)["ok"])
 
 
 if __name__ == "__main__":
