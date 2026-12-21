@@ -103,22 +103,22 @@
     {
       "anti_spec": "Never certify compliance snapshots from a dirty working tree by default",
       "decision_id": "DEC-007",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never include wall-clock timestamps inside spec_tree_sha256 (break reproducibility across re-exports of the same commit)",
       "decision_id": "DEC-007",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never overload a single version field for spec content identity, human baseline label, and rule0/schema tooling version",
       "decision_id": "DEC-007",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never rely on a hand-maintained spec_version without fail-closed verification of spec_tree_sha256 against the corresponding spec-v* Git tag",
       "decision_id": "DEC-007",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never hardcode fragile regex parsers in rule0/ to approximate non-Python ASTs",
@@ -896,7 +896,8 @@
         "doc:standards/SDID.md",
         "issue:127",
         "test:tests/test_ledger.py",
-        "test:tests/test_spec.py"
+        "test:tests/test_spec.py",
+        "test:tests/test_spec_snapshot.py"
       ],
       "id": "DEC-007",
       "path": "spec/decisions/DEC-007.md",
@@ -908,8 +909,11 @@
         "127"
       ],
       "source_prs": [],
-      "status": "provisional",
-      "title": "Tamper-Evident SDID Compliance Snapshots & Tag-Verified Spec Versioning"
+      "status": "accepted",
+      "title": "Tamper-Evident SDID Compliance Snapshots & Tag-Verified Spec Versioning",
+      "verification_tests": [
+        "tests/test_spec_snapshot.py"
+      ]
     },
     {
       "anti_specs": [
@@ -1222,7 +1226,8 @@
       "path": "spec/schemas/system_graph.schema.json",
       "properties": [
         "nodes",
-        "schema_version"
+        "schema_version",
+        "spec_version"
       ],
       "title": "SDID System Architecture Graph (spec/architecture/system_graph.json)",
       "type": "object"

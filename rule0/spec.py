@@ -56,6 +56,15 @@ from rule0._spec_pending import (
     render_elicit_decision_markdown,
     validate_pending_fragments_impl,
 )
+from rule0._spec_snapshot import (
+    add_snapshot_args,
+    compute_spec_tree_sha256,
+    export_sdid_snapshot,
+    handle_snapshot_cli,
+    validate_snapshot_args,
+    verify_snapshot_ledger,
+    verify_spec_version,
+)
 from rule0._spec_yaml import (
     ParsedMarkdownSpec,
     SpecGuardError,
@@ -1733,6 +1742,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="With --context-for, also inline Markdown bodies of matched CAP-* and DEC-* files",
     )
+    add_snapshot_args(parser)
     parser.add_argument("--json", action="store_true", help="Emit structured JSON output")
     return parser
 
@@ -1771,6 +1781,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         parser.error("--dry-run requires --defrag")
     if args.include_bodies and not args.context_for:
         parser.error("--include-bodies requires --context-for")
+    validate_snapshot_args(parser, args)
 
     if not any(
         [
@@ -1791,6 +1802,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             args.pending_decisions,
             args.fail_on_blocking_decisions is not None,
             args.elicit_decision is not None,
+            args.verify_spec_version,
+            args.export_snapshot,
             bool(args.context_for),
         ]
     ):
@@ -2125,6 +2138,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             else:
                 for err in ctx["errors"]:
                     print(f"SPEC VIOLATION: {err}")
+
+    if args.verify_spec_version or args.export_snapshot:
+        snap_rc = handle_snapshot_cli(
+            args, root, eff_spec_dir, cfg, json_payload,
+            validate_spec_fn=validate_spec, check_index_fresh_fn=check_index_fresh,
+            audit_graph_imports_fn=audit_spec_graph_imports, audit_module_coverage_fn=audit_spec_module_coverage,
+            check_no_pending_fragments_fn=check_no_pending_fragments,
+        )
+        if snap_rc != 0:
+            exit_code = 1
 
     if args.json:
         json_payload["ok"] = exit_code == 0
