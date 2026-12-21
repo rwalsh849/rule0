@@ -143,17 +143,18 @@ Strict YAML-subset frontmatter (unknown keys fail closed):
 - `kind`: `"delta"` | `"no_spec_change"` (required)
 - `targets`: list of existing spec IDs (`CAP-*`, `DEC-*`, `CONTRACT-*`, `HAZ-*`, or `system_graph.json` node IDs); required non-empty for `delta`, optional/empty for `no_spec_change`
 - `source_pr`: optional positive integer or ticket key (used for provenance and non-git fallback ordering)
-- `diff_sha256`: required 64-char lowercase hex SHA-256 for `no_spec_change` (computed via `compute_pending_diff_sha256()` excluding `<pending_dir>`); verified when `--base-ref` is passed to `--check-pending-fragments`
+- `diff_sha256`: required 64-char lowercase hex SHA-256 for `no_spec_change` (computed via `compute_spec_diff_sha256()` / `compute_pending_diff_sha256()` excluding `<spec_dir>` and `<pending_dir>`); verified when `--base-ref` is passed to `--check-pending-fragments` or `--defrag`
 - `rationale`: required non-empty string for `no_spec_change`
 - Optional structured append lists (`delta` only): `evidence_refs`, `anti_specs`, `reopen_triggers`, `source_issues`, `source_prs`
 - Optional Markdown body: prose delta notes for `CAP-*` / `CONTRACT-*` / `DEC-*`
 
 ### Mechanical Validation & Merge-Order `--defrag`
 - `rule0/spec.py --repo-root . --check-pending-fragments [--base-ref <ref>]`: validates fragment schema, target ID existence, path confinement, and (when `--base-ref` is set) `no_spec_change` diff-SHA-256 freshness.
-- `rule0/spec.py --repo-root . --defrag [--dry-run]`:
+- `rule0/spec.py --repo-root . --defrag [--base-ref <ref>] [--dry-run]`:
   1. Orders fragments by **Git first-parent merge/commit order** (`git log -m --first-parent --reverse --diff-filter=A --format= --name-only -- <pending_dir>`), falling back deterministically to `(source_pr, filename)` only for untracked/non-git files.
-  2. Deterministically folds structured append lists (`evidence_refs`, `anti_specs`, `reopen_triggers`, `source_issues`, `source_prs`) into target `DEC-*.md` / `CAP-*.md` / `HAZ-*.md` frontmatter (deduplicated, preserving merge order), removes folded purely-structured and validated `no_spec_change` fragments, and atomically recompiles `spec_graph.json` + `SPEC_INDEX.md` (rolling back target writes if recompilation fails).
-  3. Any fragment carrying a non-empty prose body is **never** silently deleted or overwritten — it is reported in `manual_review_required` (exiting non-zero unless `--dry-run`) so an operator or LLM defrag pass folds the prose safely before deleting the fragment.
+  2. Fails closed whenever any `kind: no_spec_change` fragment is present unless `--base-ref <ref>` is provided and every `no_spec_change` fragment's `diff_sha256` matches `compute_spec_diff_sha256()` (rejecting stale or placeholder digests without unlinking the fragment). On verified defrag (when not `--dry-run`), atomically writes `<spec_dir>/.sdid_ack.json` so subsequent `--check-promotion-gate --check-api-drift --base-ref <ref>` runs succeed cleanly.
+  3. Deterministically folds structured append lists (`evidence_refs`, `anti_specs`, `reopen_triggers`, `source_issues`, `source_prs`) into target `DEC-*.md` / `CAP-*.md` / `HAZ-*.md` frontmatter (deduplicated, preserving merge order), removes folded purely-structured and verified `no_spec_change` fragments, and atomically recompiles `spec_graph.json` + `SPEC_INDEX.md` (rolling back writes if recompilation fails).
+  4. Any fragment carrying a non-empty prose body is **never** silently deleted or overwritten — it is reported in `manual_review_required` (exiting non-zero unless `--dry-run`) so an operator or LLM defrag pass folds the prose safely before deleting the fragment.
 - `rule0/spec.py --repo-root . --fail-on-pending-fragments`: fails closed with `[SpecPendingFragments]` if any unmerged fragment remains in `<pending_dir>`.
 
 ### Promotion-Gate SDID Sync (`rule0/train.py`)
@@ -161,6 +162,6 @@ Opt in via `.agents/rule0.json` under `spec`:
 - `pending_dir`: default `"spec/pending"`
 - `enforce_declared_depends_on`: default `false` (automatically enables `--strict-undeclared-deps` in `--check-graph-imports`)
 - `enforce_polyglot_roots`: default `false` (automatically enables `--check-polyglot-roots` in `--check` / `--check-module-coverage` and promotion gates)
-- `enforce_promotion_sdid_gate`: default `false` (enables fail-closed SDID promotion gating in `rule0/train.py --merge-main` and standalone `rule0/train.py --check-promotion-gate`)
+- `enforce_promotion_sdid_gate`: default `false` (validates pending-fragment schemas during mid-sprint `rule0/train.py` sweeps without blocking on unmerged `<pending_dir>/*.md` — including mid-sprint `--merge-main` `origin/<default_branch> -> integrate/train` syncs — while reporting `promotion_sdid_gate_required: true` until `--check-promotion-gate` passes)
 
-When triggered, `rule0/train.py` runs `spec.py --check --check-index-fresh --check-graph-imports [--strict-undeclared-deps] --check-module-coverage [--disallow-ambiguous-ownership] [--check-polyglot-roots] --fail-on-pending-fragments` (plus `--check-api-drift --base-ref <default_ref>` when `--check-api-drift` is opted in), refusing promotion and rolling back cleanly if any check fails.
+Before promoting `integrate/train -> main`, run `rule0/train.py --check-promotion-gate [--check-api-drift] [--base-ref <default_ref>]` (standalone or combined with the final `--prs` sweep; note `--merge-main` only syncs `origin/<default_branch>` into `integrate/train` mid-sprint and never runs promotion gating). When `--check-promotion-gate` is passed, `rule0/train.py` runs `spec.py --check --check-index-fresh --check-graph-imports --strict-undeclared-deps --check-module-coverage [--disallow-ambiguous-ownership] --check-polyglot-roots --check-pending-fragments --fail-on-pending-fragments` (plus `--check-api-drift --base-ref <default_ref>` when `--check-api-drift` is passed), refusing promotion (and rolling back any combined sweep) if any check fails.

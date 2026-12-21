@@ -984,21 +984,20 @@ def compute_spec_diff_sha256(
     base_ref: str,
     *,
     spec_dir: Optional[str] = None,
+    pending_dir: Optional[str] = None,
     no_spec_change_manifest: Optional[Path | str] = None,
     config: Optional[ProjectConfig] = None,
 ) -> str:
-    """Compute the canonical SHA-256 of `<merge-base>..HEAD` excluding the SDID ack manifest."""
+    """Compute canonical SHA-256 of non-spec `<merge-base>..HEAD` changes excluding spec/pending/ack files."""
     root = Path(repo_root).resolve()
     cfg = config if config is not None else load_config(root)
-    eff_spec_dir = spec_dir if spec_dir is not None else cfg.spec.spec_dir
-    spec_path = resolve_inside_root(eff_spec_dir, root, field="spec_dir", source="api_drift")
-    spec_rel = spec_path.relative_to(root).as_posix()
+    _pending_path, pending_rel, _spec_path, spec_rel = _resolve_pending_dir(root, cfg, spec_dir, pending_dir)
 
     merge_base, err = _resolve_merge_base(root, base_ref)
     if err is not None or merge_base is None:
         raise SpecGuardError(err or f"Unable to resolve merge-base for {base_ref!r}")
 
-    excludes = [f"{spec_rel}/{SDID_ACK_FILENAME}"]
+    excludes = [spec_rel, pending_rel, f"{spec_rel}/{SDID_ACK_FILENAME}"]
     if no_spec_change_manifest is not None:
         mp = Path(no_spec_change_manifest)
         resolved_mp = mp.resolve() if mp.is_absolute() else (root / mp).resolve()
@@ -1230,7 +1229,12 @@ def audit_spec_api_drift_impl(
     if mb_err is not None or merge_base is None:
         return [f"[SpecApiDrift] {mb_err}"]
 
-    excludes = [f"{spec_rel}/{SDID_ACK_FILENAME}"]
+    excludes = [spec_rel, f"{spec_rel}/{SDID_ACK_FILENAME}"]
+    try:
+        _pp, pending_rel_drift, _sp, _sr = _resolve_pending_dir(root, cfg, eff_spec_dir, None)
+        excludes.append(pending_rel_drift)
+    except SpecGuardError as exc:
+        return [f"[SpecApiDrift] {exc}"]
     if no_spec_change_manifest is not None:
         raw_mp = Path(no_spec_change_manifest)
         resolved_mp = raw_mp.resolve() if raw_mp.is_absolute() else (root / raw_mp).resolve()
@@ -1551,19 +1555,10 @@ def compute_pending_diff_sha256(
     pending_dir: Optional[str] = None,
     config: Optional[ProjectConfig] = None,
 ) -> str:
-    """Compute canonical SHA-256 of `<merge-base>..HEAD` excluding `<pending_dir>` and `.sdid_ack.json`."""
-    root = Path(repo_root).resolve()
-    cfg = config if config is not None else load_config(root)
-    _pending_path, pending_rel, _spec_path, spec_rel = _resolve_pending_dir(root, cfg, spec_dir, pending_dir)
-    merge_base, err = _resolve_merge_base(root, base_ref)
-    if err is not None or merge_base is None:
-        raise SpecGuardError(err or f"Unable to resolve merge-base for {base_ref!r}")
-    digest, diff_err = _compute_merge_base_diff_sha256(
-        root, merge_base, exclude_relpaths=(pending_rel, f"{spec_rel}/{SDID_ACK_FILENAME}"),
+    """Compute canonical SHA-256 of `<merge-base>..HEAD` excluding `<spec_dir>`, `<pending_dir>`, and `.sdid_ack.json`."""
+    return compute_spec_diff_sha256(
+        repo_root, base_ref, spec_dir=spec_dir, pending_dir=pending_dir, config=config,
     )
-    if diff_err is not None or digest is None:
-        raise SpecGuardError(diff_err or "Failed computing pending diff SHA-256")
-    return digest
 
 
 def _scan_pending_dir_entries(root: Path, pending_path: Path, pending_rel: str) -> Tuple[List[Tuple[Path, str]], List[str]]:
@@ -1905,6 +1900,40 @@ def _atomic_write_utf8(path: Path, content: str) -> None:
         raise
 
 
+def _restore_backups(backups: Sequence[Tuple[Path, Optional[str]]]) -> None:
+    for b_path, b_text in backups:
+        try:
+            if b_text is None:
+                b_path.unlink(missing_ok=True)
+            else:
+                _atomic_write_utf8(b_path, b_text)
+        except OSError:
+            pass  # rule0-ok: best-effort rollback while surfacing original failure
+
+
+def _resolve_nosc_ack_nodes(ordered_nosc: Sequence[Mapping[str, Any]], validated: Mapping[str, Any]) -> Optional[List[str]]:
+    if any(not f.get("targets") for f in ordered_nosc):
+        return None
+    nodes = validated.get("nodes") or {}
+    caps = validated.get("capabilities") or {}
+    decs = validated.get("decisions") or {}
+    hazards = validated.get("hazards") or {}
+    resolved: Set[str] = set()
+    for frag in ordered_nosc:
+        for tid in frag.get("targets") or ():
+            if tid in nodes:
+                resolved.add(tid)
+            elif tid in caps:
+                resolved.add(caps[tid]["owner_node"])
+            elif tid in decs:
+                resolved.update(caps[cid]["owner_node"] for cid in decs[tid]["capabilities"] if cid in caps)
+            elif tid in hazards:
+                resolved.update(hazards[tid]["affected_nodes"])
+            else:
+                resolved.update(cap["owner_node"] for cap in caps.values() if tid in (cap.get("contracts") or ()) or any(Path(c).stem == tid for c in (cap.get("contracts") or ())))
+    return sorted(resolved) if resolved else None
+
+
 def _defrag_result(
     *,
     ok: bool,
@@ -1917,6 +1946,7 @@ def _defrag_result(
     manual_review_required: Sequence[Dict[str, Any]] = (),
     updated_targets: Sequence[str] = (),
     compiled: Sequence[str] = (),
+    ack_manifest: Optional[str] = None,
 ) -> Dict[str, Any]:
     return {
         "ok": ok,
@@ -1929,6 +1959,7 @@ def _defrag_result(
         "manual_review_required": list(manual_review_required),
         "updated_targets": list(updated_targets),
         "compiled": list(compiled),
+        "ack_manifest": ack_manifest,
     }
 
 
@@ -1939,6 +1970,7 @@ def defrag_pending_fragments_impl(
     compile_index_fn: Callable[..., Dict[str, Any]],
     spec_dir: Optional[str] = None,
     pending_dir: Optional[str] = None,
+    base_ref: Optional[str] = None,
     dry_run: bool = False,
     config: Optional[ProjectConfig] = None,
 ) -> Dict[str, Any]:
@@ -1947,7 +1979,7 @@ def defrag_pending_fragments_impl(
     cfg = config if config is not None else load_config(root)
 
     val_pending = validate_pending_fragments_impl(
-        root, validate_spec_fn=validate_spec_fn, spec_dir=spec_dir, pending_dir=pending_dir, config=cfg,
+        root, validate_spec_fn=validate_spec_fn, spec_dir=spec_dir, pending_dir=pending_dir, base_ref=base_ref, config=cfg,
     )
     pending_rel = val_pending["pending_dir"]
     if not val_pending["ok"]:
@@ -1958,6 +1990,35 @@ def defrag_pending_fragments_impl(
         return _defrag_result(ok=True, dry_run=dry_run, pending_dir=pending_rel)
 
     _pending_path, _pending_rel, _spec_path, spec_rel = _resolve_pending_dir(root, cfg, spec_dir, pending_dir)
+    nosc_frags = [f for f in fragments if f["kind"] == "no_spec_change"]
+    actual_spec_sha: Optional[str] = None
+    if nosc_frags:
+        if base_ref is None or not str(base_ref).strip():
+            nosc_paths = ", ".join(f["path"] for f in nosc_frags)
+            return _defrag_result(
+                ok=False,
+                dry_run=dry_run,
+                pending_dir=pending_rel,
+                errors=[
+                    f"[SpecDefrag] Cannot defrag kind='no_spec_change' fragment(s) ({nosc_paths}) without "
+                    "--base-ref <ref> to verify diff_sha256; re-run with `--defrag --base-ref <ref>`"
+                ],
+            )
+        try:
+            actual_spec_sha = compute_spec_diff_sha256(
+                root, base_ref, spec_dir=spec_rel, pending_dir=pending_rel, config=cfg,
+            )
+        except SpecGuardError as exc:
+            return _defrag_result(ok=False, dry_run=dry_run, pending_dir=pending_rel, errors=[f"[SpecDefrag] {exc}"])
+        sha_errors = [
+            f"[SpecDefrag] {f['path']}: Stale or mismatched diff_sha256 "
+            f"(fragment has {f['diff_sha256']}, expected {actual_spec_sha} against {base_ref})"
+            for f in nosc_frags
+            if f["diff_sha256"] != actual_spec_sha
+        ]
+        if sha_errors:
+            return _defrag_result(ok=False, dry_run=dry_run, pending_dir=pending_rel, errors=sha_errors)
+
     validated = validate_spec_fn(root, spec_dir=spec_rel, config=cfg)
     registry = _build_spec_target_registry(validated)
 
@@ -1971,12 +2032,14 @@ def defrag_pending_fragments_impl(
     target_updates: Dict[str, Dict[str, List[str]]] = {}
     folded_fragments: List[str] = []
     cleared_no_spec_change: List[Dict[str, Any]] = []
+    ordered_nosc: List[Dict[str, Any]] = []
     manual_review_required: List[Dict[str, Any]] = []
     removable_paths: List[Path] = []
 
     for frag in ordered:
         rel = frag["path"]
         if frag["kind"] == "no_spec_change":
+            ordered_nosc.append(frag)
             cleared_no_spec_change.append(
                 {"path": rel, "source_pr": frag["source_pr"], "diff_sha256": frag["diff_sha256"], "rationale": frag["rationale"]}
             )
@@ -2025,17 +2088,32 @@ def defrag_pending_fragments_impl(
             manual_review_required=manual_review_required, updated_targets=[rel for _, rel, _, _ in pending_writes],
         )
 
+    ack_rel: Optional[str] = f"{spec_rel}/{SDID_ACK_FILENAME}" if (ordered_nosc and actual_spec_sha is not None) else None
     compiled: List[str] = []
     if not dry_run:
-        written_backups: List[Tuple[Path, str]] = []
+        written_backups: List[Tuple[Path, Optional[str]]] = []
         try:
             for t_path, _t_rel, orig_text, new_text in pending_writes:
                 _atomic_write_utf8(t_path, new_text)
                 written_backups.append((t_path, orig_text))
+            if ack_rel is not None and actual_spec_sha is not None:
+                ack_path = resolve_inside_root(ack_rel, root, field="sdid_ack", source="defrag")
+                prev_ack = ack_path.read_text(encoding="utf-8") if ack_path.is_file() else None
+                combined_rat = "; ".join(dict.fromkeys(f["rationale"] for f in ordered_nosc if f.get("rationale")))
+                ack_doc: Dict[str, Any] = {
+                    "diff_sha256": actual_spec_sha,
+                    "no_spec_change": combined_rat,
+                    "rationale": combined_rat,
+                    "source_fragments": [f["path"] for f in ordered_nosc],
+                }
+                scoped_nodes = _resolve_nosc_ack_nodes(ordered_nosc, validated)
+                if scoped_nodes is not None:
+                    ack_doc["nodes"] = scoped_nodes
+                _atomic_write_utf8(ack_path, json.dumps(ack_doc, indent=2, ensure_ascii=False, allow_nan=False) + "\n")
+                written_backups.append((ack_path, prev_ack))
             comp = compile_index_fn(root, spec_dir=spec_rel, config=cfg)
             if not comp["ok"]:
-                for b_path, b_text in written_backups:
-                    _atomic_write_utf8(b_path, b_text)
+                _restore_backups(written_backups)
                 return _defrag_result(
                     ok=False, dry_run=False, pending_dir=pending_rel, errors=comp["errors"],
                     ordered_fragments=ordered_paths, manual_review_required=manual_review_required,
@@ -2043,12 +2121,8 @@ def defrag_pending_fragments_impl(
             compiled = list(comp.get("written") or ())
             for rem_path in removable_paths:
                 rem_path.unlink(missing_ok=True)
-        except OSError as exc:
-            for b_path, b_text in written_backups:
-                try:
-                    _atomic_write_utf8(b_path, b_text)
-                except OSError:
-                    pass  # rule0-ok: best-effort rollback while surfacing original write failure
+        except (OSError, SpecGuardError) as exc:
+            _restore_backups(written_backups)
             return _defrag_result(
                 ok=False, dry_run=False, pending_dir=pending_rel,
                 errors=[f"[SpecDefrag] Failed writing defragged files: {exc}"],
@@ -2059,6 +2133,6 @@ def defrag_pending_fragments_impl(
         ok=dry_run or not manual_review_required, dry_run=dry_run, pending_dir=pending_rel,
         ordered_fragments=ordered_paths, folded_fragments=folded_fragments,
         cleared_no_spec_change=cleared_no_spec_change, manual_review_required=manual_review_required,
-        updated_targets=[rel for _, rel, _, _ in pending_writes], compiled=compiled,
+        updated_targets=[rel for _, rel, _, _ in pending_writes], compiled=compiled, ack_manifest=ack_rel,
     )
 

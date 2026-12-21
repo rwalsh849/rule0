@@ -2876,16 +2876,17 @@ def _setup_merge_order_pending_repo(root: Path) -> None:
     _git_run(root, "add", ".")
     _git_run(root, "commit", "-m", "feat: pr 10 pending fragment")
 
-    # Merge PR #20 first, then PR #10 second, then add a valid no_spec_change fragment
+    # Merge PR #20 first, then PR #10 second, then add a valid diff-SHA-bound no_spec_change fragment
     _git_run(root, "checkout", "integrate/train")
     _git_run(root, "merge", "--no-ff", "pr-20", "-m", "Merge PR #20 into integrate/train")
     _git_run(root, "merge", "--no-ff", "pr-10", "-m", "Merge PR #10 into integrate/train")
+    nosc_sha = compute_spec_diff_sha256(root, "main")
     (pending / "m_nosc.md").write_text(
         "---\n"
         "kind: no_spec_change\n"
         "targets: []\n"
         "source_pr: 30\n"
-        f"diff_sha256: {'a' * 64}\n"
+        f"diff_sha256: {nosc_sha}\n"
         'rationale: "Internal comment cleanup only"\n'
         "---\n",
         encoding="utf-8",
@@ -3015,8 +3016,14 @@ class TestSpecPendingFragmentsAndDefrag(unittest.TestCase):
             root = Path(td)
             _setup_merge_order_pending_repo(root)
 
-            # Dry run reports exact merge order without modifying files
-            dry = defrag_pending_fragments(root, dry_run=True)
+            # Missing --base-ref when no_spec_change fragment is present MUST fail closed without unlinking
+            no_base = defrag_pending_fragments(root, dry_run=False)
+            self.assertFalse(no_base["ok"])
+            self.assertTrue(any("--base-ref" in e for e in no_base["errors"]), no_base["errors"])
+            self.assertTrue((root / "spec" / "pending" / "m_nosc.md").is_file())
+
+            # Dry run with --base-ref reports exact merge order without modifying files or writing .sdid_ack.json
+            dry = defrag_pending_fragments(root, base_ref="main", dry_run=True)
             self.assertTrue(dry["ok"], dry["errors"])
             self.assertEqual(
                 dry["ordered_fragments"],
@@ -3024,15 +3031,18 @@ class TestSpecPendingFragmentsAndDefrag(unittest.TestCase):
             )
             self.assertTrue((root / "spec" / "pending" / "z_first.md").is_file())
             self.assertTrue((root / "spec" / "pending" / "a_second.md").is_file())
+            self.assertFalse((root / "spec" / ".sdid_ack.json").exists())
 
-            # Real defrag folds in merge order, deduplicates, removes folded/no_spec_change, and compiles indexes
-            res = defrag_pending_fragments(root, dry_run=False)
+            # Real defrag with --base-ref folds in merge order, deduplicates, writes .sdid_ack.json, and compiles indexes
+            res = defrag_pending_fragments(root, base_ref="main", dry_run=False)
             self.assertTrue(res["ok"], res["errors"])
             self.assertEqual(
                 res["folded_fragments"],
                 ["spec/pending/z_first.md", "spec/pending/a_second.md"],
             )
             self.assertEqual(len(res["cleared_no_spec_change"]), 1)
+            self.assertEqual(res["ack_manifest"], "spec/.sdid_ack.json")
+            self.assertTrue((root / "spec" / ".sdid_ack.json").is_file())
             self.assertEqual(res["manual_review_required"], [])
             self.assertIn("spec/decisions/DEC-001.md", res["updated_targets"])
             self.assertIn("spec/capabilities/CAP-001.md", res["updated_targets"])
@@ -3172,6 +3182,156 @@ class TestSpecPendingFragmentsAndDefrag(unittest.TestCase):
                 with self.assertRaises(SystemExit) as cm:
                     spec_guard_main(["--repo-root", str(root), "--dry-run"])
             self.assertEqual(cm.exception.code, 2)
+
+    def test_defrag_no_spec_change_requires_base_ref_rejects_stale_and_hands_off_sdid_ack_to_promotion_gate(self) -> None:
+        from rule0.train import main as train_main
+
+        for monorepo in (False, True):
+            with self.subTest(monorepo=monorepo), tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                _init_git_spec_repo(root, monorepo=monorepo)
+                src_prefix = "backend" if monorepo else "src"
+                if not monorepo:
+                    (root / ".agents").mkdir(exist_ok=True)
+                    (root / ".agents" / "rule0.json").write_text(
+                        json.dumps(
+                            {
+                                "schema_version": "1.0",
+                                "rule0": {"scan_dirs": ["src"], "strict_src_dirs": ["src"]},
+                                "spec": {"spec_dir": "spec"},
+                            }
+                        ),
+                        encoding="utf-8",
+                    )
+                for pkg in (src_prefix, f"{src_prefix}/core", f"{src_prefix}/edge"):
+                    (root / pkg / "__init__.py").write_text("", encoding="utf-8")
+                self.assertTrue(compile_index(root)["ok"])
+                _git_run(root, "add", ".")
+                _git_run(root, "commit", "-m", "chore: baseline package init and compiled index")
+
+                _git_run(root, "checkout", "-b", "integrate/train")
+                engine_py = root / src_prefix / "core" / "engine.py"
+                engine_py.write_text(
+                    "DEFAULT_TIMEOUT_MS = 777\n\ndef existing_fn() -> int:\n    return DEFAULT_TIMEOUT_MS\n\n"
+                    "def helper_probe_api() -> int:\n    return DEFAULT_TIMEOUT_MS\n",
+                    encoding="utf-8",
+                )
+                _git_run(root, "commit", "-am", "feat: internal helper api and constant tweak")
+
+                pending_dir = root / "spec" / "pending"
+                pending_dir.mkdir(parents=True, exist_ok=True)
+                frag_path = pending_dir / "pr-105.md"
+
+                # 1. Bogus "0"*64 digest: --defrag without --base-ref AND --defrag --base-ref main both fail closed without unlinking
+                frag_path.write_text(
+                    "---\n"
+                    "kind: no_spec_change\n"
+                    "targets: []\n"
+                    "source_pr: 105\n"
+                    f'diff_sha256: "{"0" * 64}"\n'
+                    'rationale: "Internal diagnostic probe; external capability contract unchanged"\n'
+                    "---\n",
+                    encoding="utf-8",
+                )
+                _git_run(root, "add", ".")
+                _git_run(root, "commit", "-m", "chore: add bogus-sha no_spec_change fragment")
+
+                rc_no_base, out_no_base = _run_cli(["--repo-root", str(root), "--defrag", "--json"])
+                self.assertEqual(rc_no_base, 1, out_no_base)
+                self.assertIn("--base-ref", out_no_base)
+                self.assertTrue(frag_path.is_file())
+                self.assertFalse((root / "spec" / ".sdid_ack.json").exists())
+
+                rc_bogus, out_bogus = _run_cli(["--repo-root", str(root), "--defrag", "--base-ref", "main", "--json"])
+                self.assertEqual(rc_bogus, 1, out_bogus)
+                self.assertIn("Stale or mismatched diff_sha256", out_bogus)
+                self.assertTrue(frag_path.is_file())
+                self.assertFalse((root / "spec" / ".sdid_ack.json").exists())
+
+                # 2. Valid diff_sha256 rendered stale by subsequent code edit also fails closed without unlinking
+                valid_sha_1 = compute_pending_diff_sha256(root, "main")
+                frag_path.write_text(
+                    "---\n"
+                    "kind: no_spec_change\n"
+                    "targets: [core_kernel]\n"
+                    "source_pr: 105\n"
+                    f'diff_sha256: "{valid_sha_1}"\n'
+                    'rationale: "Internal diagnostic probe; external capability contract unchanged"\n'
+                    "---\n",
+                    encoding="utf-8",
+                )
+                _git_run(root, "commit", "-am", "chore: stamp valid diff_sha256")
+                engine_py.write_text(
+                    "DEFAULT_TIMEOUT_MS = 888\n\ndef existing_fn() -> int:\n    return DEFAULT_TIMEOUT_MS\n\n"
+                    "def helper_probe_api() -> int:\n    return DEFAULT_TIMEOUT_MS\n",
+                    encoding="utf-8",
+                )
+                _git_run(root, "commit", "-am", "feat: subsequent code change invalidating fragment sha")
+
+                rc_stale, out_stale = _run_cli(["--repo-root", str(root), "--defrag", "--base-ref", "main", "--json"])
+                self.assertEqual(rc_stale, 1, out_stale)
+                self.assertIn("Stale or mismatched diff_sha256", out_stale)
+                self.assertTrue(frag_path.is_file())
+                self.assertFalse((root / "spec" / ".sdid_ack.json").exists())
+
+                # 3. Refresh diff_sha256 -> --defrag --base-ref main unlinks fragment, writes spec/.sdid_ack.json, and promotion gate passes!
+                valid_sha_2 = compute_pending_diff_sha256(root, "main")
+                frag_path.write_text(
+                    "---\n"
+                    "kind: no_spec_change\n"
+                    "targets: [core_kernel]\n"
+                    "source_pr: 105\n"
+                    f'diff_sha256: "{valid_sha_2}"\n'
+                    'rationale: "Internal diagnostic probe; external capability contract unchanged"\n'
+                    "---\n",
+                    encoding="utf-8",
+                )
+                _git_run(root, "commit", "-am", "chore: refresh diff_sha256 after code change")
+
+                rc_ok, out_ok = _run_cli(["--repo-root", str(root), "--defrag", "--base-ref", "main", "--json"])
+                self.assertEqual(rc_ok, 0, out_ok)
+                defrag_doc = json.loads(out_ok)["defrag"]
+                self.assertTrue(defrag_doc["ok"])
+                self.assertEqual(defrag_doc["ack_manifest"], "spec/.sdid_ack.json")
+                self.assertFalse(frag_path.exists())
+                ack_file = root / "spec" / ".sdid_ack.json"
+                self.assertTrue(ack_file.is_file())
+                ack_json = json.loads(ack_file.read_text(encoding="utf-8"))
+                self.assertEqual(ack_json["diff_sha256"], valid_sha_2)
+                self.assertEqual(ack_json["nodes"], ["core_kernel"])
+
+                # Promotion gate + --check-api-drift passes immediately right after --defrag AND after committing defrag
+                gate_out_1 = io.StringIO()
+                with contextlib.redirect_stdout(gate_out_1):
+                    rc_gate_1 = train_main(
+                        ["--repo-dir", str(root), "--check-promotion-gate", "--check-api-drift", "--base-ref", "main"]
+                    )
+                self.assertEqual(rc_gate_1, 0, gate_out_1.getvalue())
+                self.assertTrue(json.loads(gate_out_1.getvalue())["promotion_sdid_ok"])
+
+                _git_run(root, "add", "-A")
+                _git_run(root, "commit", "-m", "chore(sdid): commit defragged spec and sdid ack")
+                gate_out_2 = io.StringIO()
+                with contextlib.redirect_stdout(gate_out_2):
+                    rc_gate_2 = train_main(
+                        ["--repo-dir", str(root), "--check-promotion-gate", "--check-api-drift", "--base-ref", "main"]
+                    )
+                self.assertEqual(rc_gate_2, 0, gate_out_2.getvalue())
+
+                # Any subsequent unacknowledged code edit invalidates spec/.sdid_ack.json fail-closed
+                engine_py.write_text(
+                    "DEFAULT_TIMEOUT_MS = 999\n\ndef existing_fn() -> int:\n    return DEFAULT_TIMEOUT_MS\n\n"
+                    "def helper_probe_api() -> int:\n    return DEFAULT_TIMEOUT_MS\n",
+                    encoding="utf-8",
+                )
+                _git_run(root, "commit", "-am", "feat: unacknowledged post-defrag drift")
+                gate_err = io.StringIO()
+                with contextlib.redirect_stderr(gate_err):
+                    rc_gate_fail = train_main(
+                        ["--repo-dir", str(root), "--check-promotion-gate", "--check-api-drift", "--base-ref", "main"]
+                    )
+                self.assertEqual(rc_gate_fail, 1)
+                self.assertIn("[SpecApiDrift]", gate_err.getvalue())
 
 
 if __name__ == "__main__":

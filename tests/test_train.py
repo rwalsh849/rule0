@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 
 from rule0.config import load_config
-from rule0.train import CommandResult, TrainSweepError, build_parser, run_promotion_sdid_gate, run_sweep
+from rule0.train import CommandResult, TrainSweepError, build_parser, main as train_main, run_promotion_sdid_gate, run_sweep
 
 
 class TestTrainSweep(unittest.TestCase):
@@ -332,12 +333,22 @@ class TestTrainSweep(unittest.TestCase):
     def test_promotion_sdid_gate_argv_seam_rollback_and_cli_validation(self) -> None:
         from rule0.spec import build_parser as build_spec_parser
 
-        # Parser validation: --check-promotion-gate works without --prs; --check-api-drift requires promotion flag
+        # Parser validation: --check-promotion-gate works without --prs; --check-api-drift and --base-ref require --check-promotion-gate
         t_parser = build_parser()
-        parsed_gate = t_parser.parse_args(["--check-promotion-gate", "--check-api-drift"])
+        parsed_gate = t_parser.parse_args(["--check-promotion-gate", "--check-api-drift", "--base-ref", "origin/main"])
         self.assertTrue(parsed_gate.check_promotion_gate)
         self.assertTrue(parsed_gate.check_api_drift)
+        self.assertEqual(parsed_gate.base_ref, "origin/main")
         self.assertIsNone(parsed_gate.prs)
+
+        for bad_argv in (
+            ["--prs", "1", "--merge-main", "--check-api-drift"],
+            ["--prs", "1", "--merge-main", "--base-ref", "origin/main"],
+            ["--prs", "1", "--base-ref", "origin/main"],
+        ):
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as cm:
+                train_main(bad_argv)
+            self.assertEqual(cm.exception.code, 2)
 
         with tempfile.TemporaryDirectory() as td:
             root = Path(td).resolve()
@@ -362,7 +373,6 @@ class TestTrainSweep(unittest.TestCase):
             )
             cfg = load_config(root, config_path=cfg_path, require_config=True)
 
-            # 1. Passing sweep with --merge-main emits valid spec.py promotion gate argv
             captured: list[list[str]] = []
 
             def ok_runner(cmd, cwd, env):
@@ -383,10 +393,31 @@ class TestTrainSweep(unittest.TestCase):
                     return CommandResult(0, stdout="merged222\n")
                 return CommandResult(0, stdout="ok")
 
-            res = run_sweep(
+            # 1. Mid-sprint --merge-main with enforce_promotion_sdid_gate=True does NOT run promotion gate (--fail-on-pending-fragments)
+            mid_res = run_sweep(
                 prs=[95],
                 base="integrate/train",
                 merge_main=True,
+                skip_retarget=True,
+                repo_dir=root,
+                config=cfg,
+                runner=ok_runner,
+            )
+            self.assertEqual(mid_res["status"], "swept")
+            self.assertIsNone(mid_res["promotion_sdid_gate"])
+            self.assertTrue(mid_res["promotion_sdid_gate_required"])
+            mid_spec_cmds = [c for c in captured if len(c) >= 2 and Path(str(c[1])).name == "spec.py"]
+            self.assertEqual(len(mid_spec_cmds), 1, captured)
+            mid_parsed = build_spec_parser().parse_args(mid_spec_cmds[0][2:])
+            self.assertTrue(mid_parsed.check_pending_fragments)
+            self.assertFalse(mid_parsed.fail_on_pending_fragments)
+
+            # 2. Explicit --check-promotion-gate emits full spec.py promotion gate argv
+            captured.clear()
+            res = run_sweep(
+                prs=[95],
+                base="integrate/train",
+                check_promotion_gate=True,
                 check_api_drift=True,
                 skip_retarget=True,
                 repo_dir=root,
@@ -395,6 +426,7 @@ class TestTrainSweep(unittest.TestCase):
             )
             self.assertEqual(res["status"], "swept")
             self.assertTrue(res["promotion_sdid_gate"]["promotion_sdid_ok"])
+            self.assertFalse(res["promotion_sdid_gate_required"])
             spec_cmds = [c for c in captured if len(c) >= 2 and Path(str(c[1])).name == "spec.py"]
             self.assertEqual(len(spec_cmds), 1, captured)
             spec_args = spec_cmds[0][2:]
@@ -406,6 +438,7 @@ class TestTrainSweep(unittest.TestCase):
                 "--check-module-coverage",
                 "--disallow-ambiguous-ownership",
                 "--check-polyglot-roots",
+                "--check-pending-fragments",
                 "--fail-on-pending-fragments",
                 "--check-api-drift",
                 "--base-ref",
@@ -418,7 +451,7 @@ class TestTrainSweep(unittest.TestCase):
             self.assertTrue(parsed_spec.check_polyglot_roots)
             self.assertEqual(parsed_spec.base_ref, "origin/main")
 
-            # 2. Failing promotion SDID gate refuses promotion, prints --defrag remediation, and rolls back
+            # 3. Failing --check-promotion-gate refuses promotion, prints --defrag --base-ref remediation, and rolls back
             fail_calls: list[list[str]] = []
 
             def fail_spec_runner(cmd, cwd, env):
@@ -431,7 +464,7 @@ class TestTrainSweep(unittest.TestCase):
                 run_sweep(
                     prs=[95],
                     base="integrate/train",
-                    merge_main=True,
+                    check_promotion_gate=True,
                     skip_retarget=True,
                     repo_dir=root,
                     config=cfg,
@@ -439,7 +472,7 @@ class TestTrainSweep(unittest.TestCase):
                 )
             self.assertEqual(ctx.exception.details["stage"], "promotion_sdid_gate")
             self.assertEqual(ctx.exception.details["rolled_back_to"], "base111")
-            self.assertIn("--defrag", str(ctx.exception))
+            self.assertIn("--defrag --base-ref origin/main", str(ctx.exception))
             self.assertTrue(any(c == ["git", "reset", "--hard", "base111"] for c in fail_calls))
 
     def test_promotion_sdid_gate_real_spec_blocks_pending_undeclared_polyglot_and_passes_clean(self) -> None:
@@ -526,7 +559,19 @@ class TestTrainSweep(unittest.TestCase):
             self.assertTrue(compile_index(root)["ok"])
             cfg = load_config(root, require_config=True)
 
-            # Fails closed reporting pending fragments, undeclared import, and polyglot root
+            # Fails closed reporting pending fragments, undeclared import, and polyglot root (both with explicit and default spec toggles)
+            default_cfg_doc = {
+                "schema_version": "1.0",
+                "rule0": {"scan_dirs": ["src"], "strict_src_dirs": ["src"]},
+                "spec": {"spec_dir": "spec", "pending_dir": "spec/pending"},
+            }
+            (root / ".agents" / "rule0.json").write_text(json.dumps(default_cfg_doc), encoding="utf-8")
+            default_cfg = load_config(root, require_config=True)
+            with self.assertRaises(TrainSweepError) as ctx_def:
+                run_promotion_sdid_gate(repo_dir=root, config=default_cfg, base_ref="origin/main")
+            for tag in ("[SpecPendingFragments]", "[SpecUndeclaredImport]", "[SpecUnmappedSourceRoot]", "--defrag"):
+                self.assertIn(tag, str(ctx_def.exception))
+
             with self.assertRaises(TrainSweepError) as ctx:
                 run_promotion_sdid_gate(repo_dir=root, config=cfg, base_ref="origin/main")
             err_msg = str(ctx.exception)
@@ -541,6 +586,161 @@ class TestTrainSweep(unittest.TestCase):
             self.assertTrue(defrag_pending_fragments(root)["ok"])
             gate_ok = run_promotion_sdid_gate(repo_dir=root, config=cfg, base_ref="origin/main")
             self.assertTrue(gate_ok["promotion_sdid_ok"])
+
+    def test_merge_main_mid_sprint_sync_allows_pending_fragments_while_promotion_gate_blocks(self) -> None:
+        from rule0.spec import compile_index, defrag_pending_fragments
+
+        def _git(cwd: Path, *args: str) -> str:
+            return subprocess.run(
+                ["git", "-C", str(cwd), *args],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=15.0,
+            ).stdout.strip()
+
+        for monorepo in (False, True):
+            with self.subTest(monorepo=monorepo), tempfile.TemporaryDirectory() as td:
+                base_tmp = Path(td).resolve()
+                origin_bare = base_tmp / "origin.git"
+                work_repo = base_tmp / "work"
+                work_repo.mkdir()
+                _git(base_tmp, "init", "--bare", str(origin_bare))
+
+                src_root = "backend" if monorepo else "src"
+                scan_dirs = ["backend"] if monorepo else ["src", "scripts"]
+                (work_repo / ".agents").mkdir()
+                (work_repo / ".agents" / "rule0.json").write_text(
+                    json.dumps(
+                        {
+                            "schema_version": "1.0",
+                            "rule0": {"scan_dirs": scan_dirs, "strict_src_dirs": [src_root]},
+                            "train": {"compileall_targets": [src_root]},
+                            "spec": {
+                                "spec_dir": "spec",
+                                "pending_dir": "spec/pending",
+                                "enforce_promotion_sdid_gate": True,
+                            },
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                for d in ("spec/architecture", "spec/schemas", "spec/capabilities", "spec/decisions", "spec/contracts", f"{src_root}/core"):
+                    (work_repo / d).mkdir(parents=True, exist_ok=True)
+                if monorepo:
+                    (work_repo / "frontend").mkdir(parents=True, exist_ok=True)
+                else:
+                    (work_repo / "scripts").mkdir(parents=True, exist_ok=True)
+                for pkg in (src_root, f"{src_root}/core"):
+                    (work_repo / pkg / "__init__.py").write_text("", encoding="utf-8")
+                for gov in ("AGENTS.md", "standards/RULE0.md", "skills/rule0-diff-audit/SKILL.md", "adapters/antigravity/hooks.json", "docs/agents/DOMAIN_PROBES.md"):
+                    gp = work_repo / gov
+                    gp.parent.mkdir(parents=True, exist_ok=True)
+                    gp.write_text("# stub\n", encoding="utf-8")
+                (work_repo / "spec" / "architecture" / "system_graph.json").write_text(
+                    json.dumps(
+                        {
+                            "nodes": [
+                                {
+                                    "id": "core_kernel",
+                                    "name": "Core",
+                                    "tier": "core",
+                                    "purpose": "Core",
+                                    "depends_on": [],
+                                    "forbidden_deps": [],
+                                    "capabilities": ["CAP-001"],
+                                    "module_globs": [f"{src_root}/core/*.py"],
+                                }
+                            ]
+                        },
+                        indent=2,
+                    ),
+                    encoding="utf-8",
+                )
+                (work_repo / "spec" / "capabilities" / "CAP-001.md").write_text(
+                    "---\nid: CAP-001\ntitle: Core\nstatus: active\nowner_node: core_kernel\ntier: core\n"
+                    "schemas: []\ndecisions: [DEC-001]\ncontracts: []\nsource_issues: []\nsource_prs: []\n---\n"
+                    "## Purpose & Behavior\nCore.\n## Fail-Closed Invariants\nStrict.\n## Abstract Operator Affordances\nCLI.\n",
+                    encoding="utf-8",
+                )
+                (work_repo / "spec" / "decisions" / "DEC-001.md").write_text(
+                    "---\nid: DEC-001\ntitle: Core ADR\nstatus: accepted\nevidence_refs: [pr:1]\n"
+                    'reopen_triggers: ["Change"]\nanti_specs: []\ncapabilities: [CAP-001]\nsource_issues: []\nsource_prs: [1]\n---\n'
+                    "## Context & Evidence\nCtx.\n## Decision\nDec.\n## Anti-Specs (Do Not Rebuild)\nNone.\n",
+                    encoding="utf-8",
+                )
+                (work_repo / src_root / "core" / "engine.py").write_text("VAL = 1\n", encoding="utf-8")
+                self.assertTrue(compile_index(work_repo)["ok"])
+
+                _git(work_repo, "init", "-b", "main")
+                _git(work_repo, "config", "user.email", "test@example.com")
+                _git(work_repo, "config", "user.name", "Test")
+                _git(work_repo, "remote", "add", "origin", str(origin_bare))
+                _git(work_repo, "add", ".")
+                _git(work_repo, "commit", "-m", "chore: initial main")
+                _git(work_repo, "push", "-u", "origin", "main")
+
+                # Start integrate/train with an existing unmerged pending fragment
+                _git(work_repo, "checkout", "-b", "integrate/train")
+                (work_repo / "spec" / "pending").mkdir(parents=True)
+                (work_repo / "spec" / "pending" / "pr-90.md").write_text(
+                    "---\nkind: delta\ntargets: [DEC-001]\nsource_pr: 90\nsource_prs: [90]\n---\n",
+                    encoding="utf-8",
+                )
+                _git(work_repo, "add", ".")
+                _git(work_repo, "commit", "-m", "feat: existing train fragment pr-90")
+                _git(work_repo, "push", "-u", "origin", "integrate/train")
+
+                # Create PR #91 ref on bare origin carrying another valid pending fragment
+                _git(work_repo, "checkout", "-b", "feat-pr-91")
+                (work_repo / "spec" / "pending" / "pr-91.md").write_text(
+                    "---\nkind: delta\ntargets: [CAP-001]\nsource_pr: 91\nsource_prs: [91]\n---\n",
+                    encoding="utf-8",
+                )
+                _git(work_repo, "add", ".")
+                _git(work_repo, "commit", "-m", "feat: pr-91 pending fragment")
+                _git(work_repo, "push", "origin", "HEAD:refs/pull/91/head")
+
+                # Advance origin/main out-of-band so --merge-main must merge origin/main INTO integrate/train
+                _git(work_repo, "checkout", "main")
+                (work_repo / "README.md").write_text("# Hotfix on main\n", encoding="utf-8")
+                _git(work_repo, "add", "README.md")
+                _git(work_repo, "commit", "-m", "fix: out-of-band hotfix on main")
+                _git(work_repo, "push", "origin", "main")
+                _git(work_repo, "checkout", "integrate/train")
+
+                cfg = load_config(work_repo, require_config=True)
+                sweep_res = run_sweep(
+                    prs=[91],
+                    base="integrate/train",
+                    merge_main=True,
+                    skip_retarget=True,
+                    skip_full_tests=True,
+                    repo_dir=work_repo,
+                    config=cfg,
+                )
+                self.assertEqual(sweep_res["status"], "swept")
+                self.assertEqual(sweep_res["origin_main_ahead"], 1)
+                self.assertEqual(sweep_res["merged_prs"], [91])
+                self.assertIsNone(sweep_res["promotion_sdid_gate"])
+                self.assertTrue(sweep_res["promotion_sdid_gate_required"])
+                self.assertTrue((work_repo / "README.md").is_file())
+                self.assertTrue((work_repo / "spec" / "pending" / "pr-90.md").is_file())
+                self.assertTrue((work_repo / "spec" / "pending" / "pr-91.md").is_file())
+
+                # Explicit --check-promotion-gate blocks while fragments remain, then passes after --defrag
+                err_buf = io.StringIO()
+                with redirect_stderr(err_buf):
+                    rc_block = train_main(["--repo-dir", str(work_repo), "--check-promotion-gate"])
+                self.assertEqual(rc_block, 1)
+                self.assertIn("[SpecPendingFragments]", err_buf.getvalue())
+
+                self.assertTrue(defrag_pending_fragments(work_repo)["ok"])
+                out_buf = io.StringIO()
+                with redirect_stdout(out_buf):
+                    rc_pass = train_main(["--repo-dir", str(work_repo), "--check-promotion-gate"])
+                self.assertEqual(rc_pass, 0, out_buf.getvalue())
+                self.assertTrue(json.loads(out_buf.getvalue())["promotion_sdid_ok"])
 
 
 if __name__ == "__main__":

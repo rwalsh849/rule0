@@ -1655,11 +1655,11 @@ def check_no_pending_fragments(
 
 
 def defrag_pending_fragments(
-    repo_root: Path, *, spec_dir: Optional[str] = None, pending_dir: Optional[str] = None, dry_run: bool = False, config: Optional[ProjectConfig] = None,
+    repo_root: Path, *, spec_dir: Optional[str] = None, pending_dir: Optional[str] = None, base_ref: Optional[str] = None, dry_run: bool = False, config: Optional[ProjectConfig] = None,
 ) -> Dict[str, Any]:
     """Fold pending fragments in Git merge/commit order into `spec/` and recompile indexes."""
     return defrag_pending_fragments_impl(
-        repo_root, validate_spec_fn=validate_spec, compile_index_fn=compile_index, spec_dir=spec_dir, pending_dir=pending_dir, dry_run=dry_run, config=config,
+        repo_root, validate_spec_fn=validate_spec, compile_index_fn=compile_index, spec_dir=spec_dir, pending_dir=pending_dir, base_ref=base_ref, dry_run=dry_run, config=config,
     )
 
 
@@ -1778,7 +1778,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--check-graph-imports", action="store_true", help="Enforce system_graph.json forbidden_deps against Python AST imports using node module_globs")
     parser.add_argument("--strict-undeclared-deps", action="store_true", help="With --check-graph-imports, also fail closed on cross-node imports not declared in depends_on")
     parser.add_argument("--check-api-drift", action="store_true", help="Fail closed when owned modules add public functions/classes or change UPPER_SNAKE_CASE constants without spec sync")
-    parser.add_argument("--base-ref", type=str, default=None, help="Base git ref for --check-api-drift or --check-pending-fragments (resolved via git merge-base <ref> HEAD)")
+    parser.add_argument("--base-ref", type=str, default=None, help="Base git ref for --check-api-drift, --check-pending-fragments, or --defrag (resolved via git merge-base <ref> HEAD)")
     parser.add_argument("--no-spec-change-manifest", type=str, default=None, help="Optional diff-SHA-256-bound JSON manifest acknowledging no_spec_change (default: <spec_dir>/.sdid_ack.json)")
     parser.add_argument("--check-polyglot-roots", action="store_true", help="Fail closed when top-level polyglot source roots contain unmapped non-Python source files")
     parser.add_argument("--pending-dir", type=str, default=None, help="Pending fragments directory relative to --repo-root (default: spec.pending_dir or <spec_dir>/pending)")
@@ -1834,8 +1834,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         parser.error("--strict-undeclared-deps requires --check-graph-imports")
     if args.check_api_drift and not args.base_ref:
         parser.error("--check-api-drift requires --base-ref")
-    if args.base_ref and not (args.check_api_drift or args.check_pending_fragments):
-        parser.error("--base-ref requires --check-api-drift or --check-pending-fragments")
+    if args.base_ref and not (args.check_api_drift or args.check_pending_fragments or args.defrag):
+        parser.error("--base-ref requires --check-api-drift, --check-pending-fragments, or --defrag")
     if args.no_spec_change_manifest and not args.check_api_drift:
         parser.error("--no-spec-change-manifest requires --check-api-drift")
     if args.dry_run and not args.defrag:
@@ -2096,7 +2096,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             f"OK: 0 pending fragments remain in {args.pending_dir or cfg.spec.pending_dir}",
         )
     if args.defrag:
-        d_res = defrag_pending_fragments(root, spec_dir=eff_spec_dir, pending_dir=args.pending_dir, dry_run=args.dry_run, config=cfg)
+        d_res = defrag_pending_fragments(root, spec_dir=eff_spec_dir, pending_dir=args.pending_dir, base_ref=args.base_ref, dry_run=args.dry_run, config=cfg)
         if not d_res["ok"]:
             exit_code = 1
         if args.json:
