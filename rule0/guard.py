@@ -919,6 +919,10 @@ def audit_repo_rule0_invariants(
                         audit_ledger_split_provenance(
                             lp,
                             legacy_run_ids=cfg.ledger.split_audit_legacy_run_ids,
+                            required_phases=cfg.ledger.split_audit_required_phases,
+                            exempt_phases=cfg.ledger.split_audit_exempt_phases,
+                            required_run_kinds=cfg.ledger.split_audit_required_run_kinds,
+                            exempt_run_kinds=cfg.ledger.split_audit_exempt_run_kinds,
                         )
                     )
                 if cfg.ledger.check_prf1_consistency:

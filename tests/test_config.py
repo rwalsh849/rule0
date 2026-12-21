@@ -494,6 +494,64 @@ class TestConfig(unittest.TestCase):
             with self.assertRaises(ConfigError):
                 load_config(root, require_config=True)
 
+    def test_ledger_split_audit_scoping_parsing_and_overlap_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cfg_path = root / ".agents" / "rule0.json"
+            cfg_path.parent.mkdir(parents=True)
+
+            # Defaults are empty tuples (backwards-compatible: all promoted rows enforced)
+            default_ledger = load_config(root).ledger
+            self.assertEqual(default_ledger.split_audit_required_phases, ())
+            self.assertEqual(default_ledger.split_audit_exempt_phases, ())
+            self.assertEqual(default_ledger.split_audit_required_run_kinds, ())
+            self.assertEqual(default_ledger.split_audit_exempt_run_kinds, ())
+
+            # Valid disjoint configuration with whitespace trimming
+            cfg_path.write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "ledger": {
+                            "require_split_audit_for_promoted": True,
+                            "split_audit_required_phases": [" ml_train ", "ml_eval"],
+                            "split_audit_exempt_phases": ["physics_sim"],
+                            "split_audit_required_run_kinds": ["ml_eval"],
+                            "split_audit_exempt_run_kinds": ["system_bench", "fault_matrix"],
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            lcfg = load_config(root, require_config=True).ledger
+            self.assertEqual(lcfg.split_audit_required_phases, ("ml_train", "ml_eval"))
+            self.assertEqual(lcfg.split_audit_exempt_phases, ("physics_sim",))
+            self.assertEqual(lcfg.split_audit_required_run_kinds, ("ml_eval",))
+            self.assertEqual(lcfg.split_audit_exempt_run_kinds, ("system_bench", "fault_matrix"))
+
+            # Fail-closed on contradictory overlaps and bad types
+            bad_ledger_configs = [
+                {
+                    "split_audit_required_phases": ["ml_eval", "ml_train"],
+                    "split_audit_exempt_phases": [" ml_eval "],
+                },
+                {
+                    "split_audit_required_run_kinds": ["ml_eval"],
+                    "split_audit_exempt_run_kinds": ["system_bench", "ml_eval"],
+                },
+                {"split_audit_required_phases": "ml_eval"},
+                {"split_audit_exempt_phases": [""]},
+                {"split_audit_required_run_kinds": [123]},
+                {"split_audit_exempt_run_kinds": ["   "]},
+            ]
+            for bad in bad_ledger_configs:
+                cfg_path.write_text(
+                    json.dumps({"schema_version": "1.0", "ledger": bad}),
+                    encoding="utf-8",
+                )
+                with self.assertRaises(ConfigError, msg=f"Expected ConfigError for {bad!r}"):
+                    load_config(root, require_config=True)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1850,6 +1850,164 @@ class TestRule0GuardDualProfile(unittest.TestCase):
             self.assertIn("_else_secret", joined_allow)
             self.assertIn("_secret", joined_allow)
 
+    def test_guard_scoped_ledger_split_audit_and_schema_drift_profiles_a_and_b(self) -> None:
+        from rule0.config import ConfigError, LedgerConfig, ProjectConfig, Rule0Config
+        from rule0.split_audit import compute_split_audit_sha256
+
+        def _clean_sa() -> dict:
+            blk = {
+                "schema_version": "1.0",
+                "zero_leakage_verified": True,
+                "hash_algorithm": "sha256",
+                "train_count": 60,
+                "eval_count": 15,
+                "train_groups": ["site_1"],
+                "eval_groups": ["site_2"],
+                "train_split_manifest_sha256": "aaa",
+                "eval_split_manifest_sha256": "bbb",
+                "content_hash_overlaps": 0,
+                "group_overlaps": 0,
+                "perceptual_overlaps": 0,
+                "issues": [],
+            }
+            blk["audit_sha256"] = compute_split_audit_sha256(blk)
+            return blk
+
+        # Profile A: single-package (src/ + scripts/) with mixed ML + non-ML ledger
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            (root / ".agents").mkdir()
+            (root / "src").mkdir()
+            (root / "scripts").mkdir()
+            (root / "experiments").mkdir()
+            (root / "src" / "app.py").write_text("X = 1\n", encoding="utf-8")
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "rule0": {"scan_dirs": ["src", "scripts"], "strict_src_dirs": ["src"]},
+                        "ledger": {
+                            "require_split_audit_for_promoted": True,
+                            "split_audit_exempt_phases": ["physics_sim"],
+                            "split_audit_exempt_run_kinds": ["system_bench"],
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            ledger = root / "experiments" / "ledger.jsonl"
+            ledger.write_text(
+                "\n".join(
+                    [
+                        json.dumps(
+                            {
+                                "run_id": "ml-promo",
+                                "status": "promoted",
+                                "phase": "ml_eval",
+                                "run_kind": "ml_eval",
+                                "split_audit": _clean_sa(),
+                            }
+                        ),
+                        json.dumps(
+                            {
+                                "run_id": "sim-promo",
+                                "status": "promoted",
+                                "phase": "physics_sim",
+                                "run_kind": "sim",
+                            }
+                        ),
+                        json.dumps(
+                            {
+                                "run_id": "latency-promo",
+                                "status": "promoted",
+                                "phase": "bench",
+                                "run_kind": "system_bench",
+                            }
+                        ),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(audit_repo_rule0_invariants(root, use_cache=False), [])
+
+            # Adding an in-scope ML promoted row missing split_audit fails closed
+            with ledger.open("a", encoding="utf-8") as fh:
+                fh.write(
+                    json.dumps({"run_id": "ml-missing", "status": "promoted", "phase": "ml_eval"}) + "\n"
+                )
+            viols = audit_repo_rule0_invariants(root, use_cache=False)
+            self.assertEqual(len(viols), 1, viols)
+            self.assertIn("[LedgerSplitAuditMissing]", viols[0])
+            self.assertIn("ml-missing", viols[0])
+
+            # Programmatic overlapping config fails closed via [LedgerAuditFailClosed]
+            bad_cfg = ProjectConfig(
+                rule0=Rule0Config(scan_dirs=("src",), strict_src_dirs=("src",)),
+                ledger=LedgerConfig(
+                    require_split_audit_for_promoted=True,
+                    split_audit_required_phases=("ml_eval",),
+                    split_audit_exempt_phases=("ml_eval",),
+                ),
+            )
+            bad_viols = audit_repo_rule0_invariants(root, config=bad_cfg, use_cache=False)
+            self.assertTrue(any("[LedgerAuditFailClosed]" in v for v in bad_viols), bad_viols)
+
+            # Config file with contradictory overlap fails closed with ConfigError
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "ledger": {
+                            "require_split_audit_for_promoted": True,
+                            "split_audit_required_run_kinds": ["ml_eval"],
+                            "split_audit_exempt_run_kinds": ["ml_eval"],
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with self.assertRaises(ConfigError):
+                audit_repo_rule0_invariants(root, use_cache=False)
+
+        # Profile B: monorepo (backend/ + frontend/) with spec.ledger_paths glob + outcome schema drift
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            (root / ".agents").mkdir()
+            (root / "backend").mkdir()
+            (root / "frontend" / "src").mkdir(parents=True)
+            (root / "backend" / "evals").mkdir()
+            (root / "backend" / "svc.py").write_text("OK = True\n", encoding="utf-8")
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "rule0": {"scan_dirs": ["backend"], "strict_src_dirs": ["backend"]},
+                        "spec": {"ledger_paths": ["backend/evals/*.jsonl"]},
+                        "ledger": {
+                            "require_split_audit_for_promoted": True,
+                            "split_audit_required_run_kinds": ["ml_eval"],
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            mono_ledger = root / "backend" / "evals" / "mixed.jsonl"
+            mono_ledger.write_text(
+                "\n".join(
+                    [
+                        json.dumps({"run_id": "sys-promo", "status": "promoted", "run_kind": "system_bench"}),
+                        json.dumps({"run_id": "legacy-outcome-drift", "outcome": "promoted", "run_kind": "ml_eval"}),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            viols_b = audit_repo_rule0_invariants(root, use_cache=False)
+            self.assertEqual(len(viols_b), 1, viols_b)
+            self.assertIn("[LedgerSchemaDrift]", viols_b[0])
+            self.assertIn("legacy-outcome-drift", viols_b[0])
+
 
 if __name__ == "__main__":
     unittest.main()
