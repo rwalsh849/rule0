@@ -2425,6 +2425,156 @@ class TestRule0GuardDualProfile(unittest.TestCase):
             healed_base = json.loads(baseline_file.read_text(encoding="utf-8"))
             self.assertIn("conv-corrupt", healed_base)
 
+    def test_enforce_polyglot_roots_wired_into_guard_check(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / ".agents").mkdir()
+            (root / "src").mkdir()
+            (root / "src" / "app.py").write_text("VALUE = 1\n", encoding="utf-8")
+            (root / "rust" / "src").mkdir(parents=True)
+            (root / "rust" / "Cargo.toml").write_text('[package]\nname = "demo"\n', encoding="utf-8")
+            (root / "rust" / "src" / "lib.rs").write_text("pub fn answer() -> i32 { 42 }\n", encoding="utf-8")
+            (root / "spec" / "architecture").mkdir(parents=True)
+            graph_path = root / "spec" / "architecture" / "system_graph.json"
+            core_node = {
+                "id": "core",
+                "name": "Core",
+                "tier": "core",
+                "purpose": "Core Python modules.",
+                "depends_on": [],
+                "forbidden_deps": [],
+                "capabilities": [],
+                "module_globs": ["src/**"],
+            }
+            graph_path.write_text(
+                json.dumps({"schema_version": "1.0", "nodes": [core_node]}),
+                encoding="utf-8",
+            )
+            cfg_path = root / ".agents" / "rule0.json"
+
+            # Default enforce_polyglot_roots=False ignores unmapped rust/
+            cfg_path.write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "rule0": {"scan_dirs": ["src"], "strict_src_dirs": ["src"]},
+                        "spec": {"spec_dir": "spec", "enforce_polyglot_roots": False},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            self.assertEqual(audit_repo_rule0_invariants(root, use_cache=False), [])
+
+            # Enabling enforce_polyglot_roots=True surfaces [SpecUnmappedSourceRoot] in guard.py --check
+            cfg_path.write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "rule0": {"scan_dirs": ["src"], "strict_src_dirs": ["src"]},
+                        "spec": {"spec_dir": "spec", "enforce_polyglot_roots": True},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            viols = audit_repo_rule0_invariants(root, use_cache=False)
+            self.assertTrue(
+                any("[SpecUnmappedSourceRoot]" in v and "rust/" in v for v in viols),
+                msg=f"Expected [SpecUnmappedSourceRoot] for rust/, got: {viols}",
+            )
+
+            # Mapping rust/** in system_graph.json clears the violation
+            native_node = {
+                "id": "native",
+                "name": "Native",
+                "tier": "core",
+                "purpose": "Native Rust modules.",
+                "depends_on": [],
+                "forbidden_deps": [],
+                "capabilities": [],
+                "module_globs": ["rust/**"],
+            }
+            graph_path.write_text(
+                json.dumps({"schema_version": "1.0", "nodes": [core_node, native_node]}),
+                encoding="utf-8",
+            )
+            self.assertEqual(audit_repo_rule0_invariants(root, use_cache=False), [])
+
+    def test_new_module_spec_touch_accepts_pending_dir_default_and_custom(self) -> None:
+        # 1. Profile A with default spec/pending/
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _init_git_repo(root)
+            (root / ".agents").mkdir()
+            (root / "src").mkdir()
+            (root / "spec" / "architecture").mkdir(parents=True)
+            (root / "spec" / "pending").mkdir(parents=True)
+            (root / "src" / "existing.py").write_text("X = 1\n", encoding="utf-8")
+            graph_file = root / "spec" / "architecture" / "system_graph.json"
+            graph_file.write_text('{"nodes": []}\n', encoding="utf-8")
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "rule0": {"scan_dirs": ["src"], "strict_src_dirs": ["src"]},
+                        "spec": {"spec_dir": "spec", "require_spec_touch_on_new_module": True},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            _git_commit_all(root, "init")
+
+            # New module + pending fragment ONLY (no system_graph.json) still fails closed
+            (root / "src" / "feature.py").write_text("F = 1\n", encoding="utf-8")
+            (root / "spec" / "pending" / "feat-1.md").write_text("---\nid: feat-1\n---\n", encoding="utf-8")
+            v_no_graph = audit_diff_rule0_invariants(root, base_ref="HEAD")
+            self.assertTrue(
+                any("[Diff SpecDrift]" in v and "system_graph.json" in v for v in v_no_graph),
+                msg=f"Expected missing system_graph.json failure, got: {v_no_graph}",
+            )
+
+            # Adding system_graph.json alongside spec/pending/<slug>.md passes!
+            graph_file.write_text('{"nodes": [{"id": "FEAT"}]}\n', encoding="utf-8")
+            self.assertEqual(audit_diff_rule0_invariants(root, base_ref="HEAD"), [])
+
+        # 2. Profile B with custom pending_dir OUTSIDE spec_dir
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _init_git_repo(root)
+            (root / ".agents").mkdir()
+            (root / "backend" / "app").mkdir(parents=True)
+            (root / "docs" / "spec" / "architecture").mkdir(parents=True)
+            (root / "pending_fragments").mkdir(parents=True)
+            (root / "backend" / "app" / "main.py").write_text("APP = 1\n", encoding="utf-8")
+            graph_file = root / "docs" / "spec" / "architecture" / "system_graph.json"
+            graph_file.write_text('{"nodes": []}\n', encoding="utf-8")
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "rule0": {"scan_dirs": ["backend/app"], "strict_src_dirs": ["backend/app"]},
+                        "spec": {
+                            "spec_dir": "docs/spec",
+                            "pending_dir": "pending_fragments",
+                            "require_spec_touch_on_new_module": True,
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            _git_commit_all(root, "init custom pending_dir")
+
+            (root / "backend" / "app" / "payments.py").write_text("PAY = 1\n", encoding="utf-8")
+            graph_file.write_text('{"nodes": [{"id": "PAY"}]}\n', encoding="utf-8")
+            # Without pending fragment -> fails closed
+            v_miss = audit_diff_rule0_invariants(root, base_ref="HEAD")
+            self.assertTrue(
+                any("[Diff SpecDrift]" in v and "pending_fragments/" in v for v in v_miss),
+                msg=f"Expected pending_fragments/ in error message, got: {v_miss}",
+            )
+            # With custom pending_dir fragment -> passes!
+            (root / "pending_fragments" / "pay-pr.md").write_text("---\nid: pay-pr\n---\n", encoding="utf-8")
+            self.assertEqual(audit_diff_rule0_invariants(root, base_ref="HEAD"), [])
+
 
 if __name__ == "__main__":
     unittest.main()
