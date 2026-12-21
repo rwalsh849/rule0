@@ -261,7 +261,17 @@ class TestTestAudit(unittest.TestCase):
                 encoding="utf-8",
             )
             with self.assertRaises(FileNotFoundError):
-                test_audit_main(["--repo-root", str(root), "--junit-xml", str(ok_xml), "--fail-on-budget"])
+                load_timing_baseline(root / "missing_base.json")
+            miss_out = io.StringIO()
+            miss_err = io.StringIO()
+            with redirect_stdout(miss_out), redirect_stderr(miss_err):
+                rc_miss = test_audit_main(
+                    ["--repo-root", str(root), "--junit-xml", str(ok_xml), "--fail-on-budget"]
+                )
+            self.assertEqual(rc_miss, 1)
+            self.assertIn("ERROR:", miss_err.getvalue())
+            self.assertIn("missing_base.json", miss_err.getvalue())
+            self.assertNotIn("Traceback", miss_err.getvalue())
 
     def test_static_scan_catches_aliased_subprocess_imports_and_fixtures(self) -> None:
         with tempfile.TemporaryDirectory() as td:
