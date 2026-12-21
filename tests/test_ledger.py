@@ -1109,6 +1109,212 @@ class TestLedgerCore(unittest.TestCase):
             self.assertTrue(md_doc["ok"])
             self.assertTrue(md_target.is_file())
 
+    def test_missing_ledger_fails_closed_across_all_actions_and_preserves_markdown(self) -> None:
+        from contextlib import redirect_stderr, redirect_stdout
+        import io
+        import json as _json
+
+        from rule0.ledger import (
+            _execute_ledger_cli,
+            build_parser,
+            main as ledger_main,
+            write_ledger_markdown,
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td).resolve()
+            prof_a_missing = base / "profile_a" / "experiments" / "missing.jsonl"
+            prof_b_missing = base / "profile_b" / "backend" / "evals" / "suite_1" / "missing.jsonl"
+            prof_a_missing.parent.mkdir(parents=True)
+            prof_b_missing.parent.mkdir(parents=True)
+            vault_dir = base / "vault"
+            vault_dir.mkdir()
+
+            for missing_ledger in (prof_a_missing, prof_b_missing):
+                existing_md = missing_ledger.parent / "EXISTING_SUMMARY.md"
+                sentinel = "# Sentinel Existing Summary\n\nTotal runs: `7` — DO NOT OVERWRITE!\n"
+                existing_md.write_text(sentinel, encoding="utf-8")
+                new_md = missing_ledger.parent / "NEW_SUMMARY.md"
+
+                # Direct library helpers fail closed with FileNotFoundError and preserve existing_md
+                with self.assertRaises(FileNotFoundError):
+                    detect_suspicious_metric_jumps(missing_ledger)
+                with self.assertRaises(FileNotFoundError):
+                    write_ledger_markdown(missing_ledger, existing_md)
+                self.assertEqual(existing_md.read_text(encoding="utf-8"), sentinel)
+                with self.assertRaises(FileNotFoundError):
+                    verify_locked_checkpoints(
+                        missing_ledger.parent,
+                        vault_root=vault_dir,
+                        ledger_filename=missing_ledger.name,
+                    )
+
+                # Direct _execute_ledger_cli raises FileNotFoundError on every missing-ledger flag combination
+                missing_argvs = [
+                    ["--ledger", str(missing_ledger), "--render-markdown", str(existing_md)],
+                    ["--ledger", str(missing_ledger), "--render-markdown", str(new_md)],
+                    ["--ledger", str(missing_ledger), "--check-jumps"],
+                    ["--ledger", str(missing_ledger), "--list"],
+                    ["--ledger", str(missing_ledger), "--verify-locks", "--vault-root", str(vault_dir)],
+                    ["--ledger", str(missing_ledger)],
+                ]
+                for argv in missing_argvs:
+                    parsed = build_parser().parse_args(argv)
+                    with self.assertRaises(FileNotFoundError):
+                        _execute_ledger_cli(Path(parsed.ledger).resolve(), parsed)
+
+                    out_txt = io.StringIO()
+                    err_txt = io.StringIO()
+                    with redirect_stdout(out_txt), redirect_stderr(err_txt):
+                        rc_txt = ledger_main(argv)
+                    self.assertEqual(rc_txt, 1, argv)
+                    self.assertEqual(out_txt.getvalue(), "", argv)
+                    self.assertIn("ERROR: Ledger file does not exist", err_txt.getvalue(), argv)
+
+                    out_js = io.StringIO()
+                    err_js = io.StringIO()
+                    with redirect_stdout(out_js), redirect_stderr(err_js):
+                        rc_js = ledger_main([*argv, "--json"])
+                    self.assertEqual(rc_js, 1, argv)
+                    self.assertEqual(err_js.getvalue(), "", argv)
+                    err_doc = _json.loads(out_js.getvalue())
+                    self.assertFalse(err_doc["ok"])
+                    self.assertIn("Ledger file does not exist", err_doc["error"])
+
+                self.assertEqual(existing_md.read_text(encoding="utf-8"), sentinel)
+                self.assertFalse(new_md.exists())
+
+            # Existing ledger with zero action flags also fails closed instead of printing empty output
+            valid_ledger = base / "profile_a" / "experiments" / "valid.jsonl"
+            upsert_experiment_run({"run_id": "r-ok", "status": "baseline"}, ledger_path=valid_ledger)
+            out_no_act = io.StringIO()
+            err_no_act = io.StringIO()
+            with redirect_stdout(out_no_act), redirect_stderr(err_no_act):
+                rc_no_act = ledger_main(["--ledger", str(valid_ledger), "--json"])
+            self.assertEqual(rc_no_act, 1)
+            self.assertEqual(err_no_act.getvalue(), "")
+            no_act_doc = _json.loads(out_no_act.getvalue())
+            self.assertFalse(no_act_doc["ok"])
+            self.assertIn("At least one action flag is required", no_act_doc["error"])
+
+    def test_multi_flag_json_emits_single_valid_json_document(self) -> None:
+        from contextlib import redirect_stderr, redirect_stdout
+        import io
+        import json as _json
+
+        from rule0.ledger import main as ledger_main
+
+        def _clean_sa() -> dict:
+            blk = {
+                "schema_version": "1.0",
+                "zero_leakage_verified": True,
+                "hash_algorithm": "sha256",
+                "train_count": 50,
+                "eval_count": 10,
+                "train_groups": ["g_train"],
+                "eval_groups": ["g_eval"],
+                "train_split_manifest_sha256": "aaa",
+                "eval_split_manifest_sha256": "bbb",
+                "content_hash_overlaps": 0,
+                "group_overlaps": 0,
+                "perceptual_overlaps": 0,
+                "issues": [],
+            }
+            blk["audit_sha256"] = compute_split_audit_sha256(blk)
+            return blk
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            bench = root / "experiments"
+            vault = root / "vault"
+            (root / "models").mkdir(parents=True)
+            (root / "models" / "w.bin").write_bytes(b"weights-v1")
+            ledger = bench / "ledger.jsonl"
+
+            upsert_experiment_run(
+                {"run_id": "base-1", "status": "baseline", "metrics": {"acc": 0.70}, "split_audit": _clean_sa()},
+                ledger_path=ledger,
+            )
+            upsert_experiment_run(
+                {"run_id": "promo-1", "status": "promoted", "metrics": {"acc": 0.96}, "split_audit": _clean_sa()},
+                ledger_path=ledger,
+            )
+            lock_checkpoint(
+                "golden-v1",
+                run_id="promo-1",
+                component="detector",
+                artifact_relpaths=["models/w.bin"],
+                bench_dir=bench,
+                repo_root=root,
+                vault_root=vault,
+            )
+
+            # 1. All 6 action flags combined with --json emit ONE single valid JSON object (ok=True)
+            md_out = bench / "SUMMARY.md"
+            buf_all = io.StringIO()
+            err_all = io.StringIO()
+            with redirect_stdout(buf_all), redirect_stderr(err_all):
+                rc_all = ledger_main(
+                    [
+                        "--ledger",
+                        str(ledger),
+                        "--verify",
+                        "--list",
+                        "--verify-locks",
+                        "--vault-root",
+                        str(vault),
+                        "--require-vault",
+                        "--check-split-audit",
+                        "--check-jumps",
+                        "--jump-threshold-pp",
+                        "10.0",
+                        "--render-markdown",
+                        str(md_out),
+                        "--json",
+                    ]
+                )
+            self.assertEqual(rc_all, 0, buf_all.getvalue())
+            self.assertEqual(err_all.getvalue(), "")
+            doc_all = _json.loads(buf_all.getvalue())
+            self.assertTrue(doc_all["ok"])
+            self.assertEqual(doc_all["ledger"], str(ledger.resolve()))
+            self.assertEqual(doc_all["verify"]["row_count"], 2)
+            self.assertEqual(doc_all["list"]["row_count"], 2)
+            self.assertEqual(doc_all["verify_locks"]["lock_count"], 1)
+            self.assertTrue(doc_all["check_split_audit"]["ok"])
+            self.assertEqual(doc_all["check_jumps"]["advisory_count"], 1)
+            self.assertEqual(doc_all["render_markdown"]["markdown_path"], str(md_out))
+            self.assertTrue(md_out.is_file())
+
+            # 2. Failing check combined with passing checks under --json still emits ONE single JSON object (ok=False)
+            upsert_experiment_run(
+                {"run_id": "promo-unverified", "status": "promoted", "metrics": {"acc": 0.97}},
+                ledger_path=ledger,
+            )
+            buf_fail = io.StringIO()
+            with redirect_stdout(buf_fail):
+                rc_fail = ledger_main(
+                    ["--ledger", str(ledger), "--verify", "--list", "--check-split-audit", "--json"]
+                )
+            self.assertEqual(rc_fail, 1)
+            doc_fail = _json.loads(buf_fail.getvalue())
+            self.assertFalse(doc_fail["ok"])
+            self.assertTrue(doc_fail["verify"]["ok"])
+            self.assertEqual(doc_fail["list"]["row_count"], 3)
+            self.assertFalse(doc_fail["check_split_audit"]["ok"])
+            self.assertTrue(doc_fail["check_split_audit"]["violations"])
+
+            # 3. Precondition error mid-combination (--verify + --verify-locks without --vault-root) emits ONE error JSON object
+            buf_pre = io.StringIO()
+            err_pre = io.StringIO()
+            with redirect_stdout(buf_pre), redirect_stderr(err_pre):
+                rc_pre = ledger_main(["--ledger", str(ledger), "--verify", "--verify-locks", "--json"])
+            self.assertEqual(rc_pre, 1)
+            self.assertEqual(err_pre.getvalue(), "")
+            doc_pre = _json.loads(buf_pre.getvalue())
+            self.assertFalse(doc_pre["ok"])
+            self.assertIn("--verify-locks requires --vault-root", doc_pre["error"])
+
 
 if __name__ == "__main__":
     unittest.main()
