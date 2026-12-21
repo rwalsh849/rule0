@@ -26,6 +26,7 @@ Any single CLI (`guard.py`, `spec.py`, `ledger.py`, `queue.py`) also runs standa
 
 | Level | Module | Purpose |
 | :--- | :--- | :--- |
+| **Level 1** | `cli.py` | Unified `rule0` CLI entrypoint (`init`, `sync`, `guard`/`check`, and subcommand dispatch) |
 | **Level 1** | `config.py` | Fail-closed `.agents/rule0.json` loader & schema contract |
 | **Level 1** | `hook_python.py` | Python 3.9 → 3.12 re-exec bootstrap for hook environments |
 | **Level 1** | `guard.py` | AST/diff Rule 0 guard, air-gap, brownfield ratchets, `--baseline-report`, `--advise` |
@@ -73,15 +74,18 @@ sh .rule0/enforcement/git-hooks/install_hooks.sh
 
 #### Alternative — Install via `pip` / `uvx` (No Submodule)
 
-If your team prefers avoiding Git submodules, install the console scripts (`rule0-guard`, `rule0-test-audit`, `rule0-spec`, `rule0-ledger`, `rule0-split-audit`, `rule0-queue`, `rule0-train`, `rule0-worktree`, `rule0-bootstrap`) directly from the pinned tag:
+If your team prefers avoiding Git submodules, install the unified `rule0` CLI (plus all standalone `rule0-*` console scripts) directly from the pinned tag — wheels bundle `standards/`, `skills/`, `enforcement/git-hooks/`, and `examples/` for Option A materialized onboarding (`rule0 init` / `rule0 sync`):
 
 ```bash
 pip install "git+https://github.com/rwalsh849/rule0.git@v0.18.0"
+rule0 init --repo-root . --level 1   # writes .agents/rule0.json, .agents/rule0/ assets, and Git hooks
+rule0 check --repo-root .            # runs guard --check and warns if .agents/rule0/VERSION lags
+rule0 sync --repo-root .             # refreshes materialized .agents/rule0/ assets after upgrading rule0
 # or run ephemerally with uvx:
-uvx --from "git+https://github.com/rwalsh849/rule0.git@v0.18.0" rule0-guard --repo-root . --check
+uvx --from "git+https://github.com/rwalsh849/rule0.git@v0.18.0" rule0 check --repo-root .
 ```
 
-*(Note: `pip` / `uvx` installs the pure-stdlib Python CLIs only; Markdown `standards/`, `skills/`, and portable Git hooks still come from mounting `.rule0/`. To call the hosted CI workflow without a submodule, pass `rule0_path: ""` and optionally `rule0_ref: v0.18.0`.)*
+*(Note: `rule0 init --level 1|2|3` materializes only the chosen Level's `standards/` and `skills/` into a version-stamped `.agents/rule0/` directory and installs non-clobbering Git hooks; existing `.rule0/` Git submodule installs remain fully supported. To call the hosted CI workflow without a submodule, pass `rule0_path: ""` and optionally `rule0_ref: v0.18.0`.)*
 
 *(Language scope: built-in AST rules in `rule0/guard.py` target Python source trees; polyglot repositories enforce language-native rules via `extra_check_commands` such as `tsc`/`eslint`/`clippy`, `spec.source_extensions`, and `rule0-test-audit --junit-xml`. In Antigravity, the optional `Stop` hook is a single-bounce nudge to avoid infinite loops — portable Git hooks and CI remain the airtight gates.)*
 
@@ -117,7 +121,7 @@ Traditional Spec-Driven Development (SDD) assumes you can write a perfect specif
 
 ## Layout
 
-- `rule0/` — Pure-stdlib Python `>= 3.12` package (`config.py`, `hook_python.py`, `guard.py`, `test_audit.py`, `spec.py`, `ledger.py`, `split_audit.py`, `tracker.py`, `queue.py`, `train.py`, `worktree.py`, `bootstrap.py`).
+- `rule0/` — Pure-stdlib Python `>= 3.12` package (`cli.py`, `config.py`, `hook_python.py`, `guard.py`, `test_audit.py`, `spec.py`, `ledger.py`, `split_audit.py`, `tracker.py`, `queue.py`, `train.py`, `worktree.py`, `bootstrap.py`).
 - `spec/` — `rule0`'s own dogfooded 5-layer SDID specification (`architecture/system_graph.json`, `schemas/`, `capabilities/`, `decisions/` including agent-toolkit and public-library principles, `contracts/`, and compiled `SPEC_INDEX.md` / `spec_graph.json`).
 - `standards/` — Harness-agnostic engineering policies (`RULE0.md`, `SDID.md`, `GITHUB_WORKFLOW.md`, `LOOKING_FOR_TROUBLE.md`, `WORK_QUEUE_AND_TRAIN.md`, `EXPERIMENT_LEDGER.md`, `ML_HILL_CLIMBING.md`, `EVAL_AND_OUTPUT_AUDIT.md`, `RELEASE_AND_DEPLOY.md`, `LONG_JOB_MONITORING.md`).
 - `skills/` — Open Agent Skills (`SKILL.md` with YAML frontmatter, written in capability terms for any harness, including `adopt-rule0`, `upgrade-rule0`, `looking-for-trouble`, `rule0-diff-audit`, `session-shutdown-check`, `close-the-worktree`, `pr-integration-train`, `work-queue`, `spec-distill-and-audit`, and `presentation-prep`).

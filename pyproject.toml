@@ -7,14 +7,49 @@ name = "rule0"
 version = "0.18.0"
 description = "Harness-agnostic Rule 0 AST/diff enforcement, Spec-Driven Iterative Development (SDID) spec guard, experiment ledger, and SDLC tooling."
 readme = "README.md"
-license = { file = "LICENSE" }
+license = { text = "Apache-2.0" }
+authors = [
+    { name = "Richard Walsh" },
+]
+keywords = [
+    "ai-agents",
+    "code-quality",
+    "static-analysis",
+    "ast",
+    "sdid",
+    "spec-driven-development",
+    "git-hooks",
+    "governance",
+    "sdlc",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: Apache Software License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Quality Assurance",
+    "Topic :: Software Development :: Testing",
+]
 requires-python = ">=3.12"
 dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/rwalsh849/rule0"
+Repository = "https://github.com/rwalsh849/rule0"
+Documentation = "https://github.com/rwalsh849/rule0#readme"
+Issues = "https://github.com/rwalsh849/rule0/issues"
+Changelog = "https://github.com/rwalsh849/rule0/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
 
 [project.scripts]
+rule0 = "rule0.cli:main"
 rule0-guard = "rule0.guard:main"
 rule0-spec = "rule0.spec:main"
 rule0-ledger = "rule0.ledger:main"

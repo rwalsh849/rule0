@@ -6,6 +6,7 @@
 
 | ID | Name | Tier | Depends On | Forbidden Deps | Capabilities | Purpose |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `cli_entrypoint` | Unified Top-Level CLI & Option A Asset Materializer | `interface` | config_core, guard_engine, spec_engine, ledger_engine, queue_tracker, train_engine, worktree_runtime | - | CAP-008 | Provide the unified `rule0` CLI entrypoint (`rule0 --help`, `rule0 --version`, zero-duplication subcommand dispatch) and Option A `rule0 init` / `rule0 sync` asset materialization from bundled wheel resources. |
 | `config_core` | Fail-Closed Config Core | `core` | - | ledger_engine, spec_engine, guard_engine, queue_tracker, train_engine, worktree_runtime | CAP-001 | Load and strictly validate `.agents/rule0.json` / `.rule0.json` manifests into immutable typed dataclasses, and provide the zero-dependency Python 3.9->3.12 hook re-exec bootstrap (`rule0/hook_python.py`). |
 | `guard_engine` | Rule 0 AST/Diff Guard & Advisor | `service` | config_core, spec_engine, ledger_engine | queue_tracker, train_engine, worktree_runtime | CAP-002 | Enforce deterministic AST/diff invariants, brownfield one-way ratchets, dev-governance air-gap, unit-test timing bloat & inefficiency audits (`rule0/test_audit.py`), external check commands, lifecycle hooks, and read-only `--advise` discovery. |
 | `ledger_engine` | Experiment Ledger & Checkpoint Vault | `data` | - | config_core, spec_engine, guard_engine, queue_tracker, train_engine, worktree_runtime | CAP-004 | Maintain append-only finite JSONL experiment ledgers, split-leakage provenance audits (`rule0/split_audit.py`), deterministic Markdown summaries, and SHA-256 integrity-checked checkpoint vaults with zero internal dependencies. |
@@ -33,17 +34,18 @@
 | `CAP-005` | Pluggable Multi-Worker Issue Tracker & Work Queue | `active` | `queue_tracker` | `service` | spec/schemas/issue_record.schema.json, spec/schemas/rule0_config.schema.json | DEC-001, DEC-004, DEC-006 | spec/contracts/CONTRACT-001-plugin-security.md |
 | `CAP-006` | Rolling `--no-ff` Integration Train Orchestrator | `active` | `train_engine` | `service` | spec/schemas/rule0_config.schema.json | DEC-001, DEC-004 | - |
 | `CAP-007` | Safe Worktree Lifecycle & Session Bootstrap | `active` | `worktree_runtime` | `runtime` | spec/schemas/rule0_config.schema.json | DEC-001, DEC-004, DEC-006 | spec/contracts/CONTRACT-002-release-and-upgrade.md |
+| `CAP-008` | Unified Top-Level CLI & Option A Asset Materialization | `active` | `cli_entrypoint` | `interface` | spec/schemas/rule0_config.schema.json | DEC-001, DEC-006 | spec/contracts/CONTRACT-002-release-and-upgrade.md |
 
 ## Decisions & Reopen Triggers
 
 | ID | Title | Status | Capabilities | Evidence Refs | Reopen Triggers |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `DEC-001` | Pure Python Standard Library & Zero-Second Startup | `accepted` | CAP-001, CAP-002, CAP-003, CAP-004, CAP-005, CAP-006, CAP-007 | doc:AGENTS.md, doc:pyproject.toml, test:tests/test_config.py | A core requirement cannot be implemented reliably or safely in Python >= 3.12 stdlib (e.g., cryptographic primitives or a cross-platform parser with unacceptable maintenance cost); Consumers stop needing sub-second startup inside Git hooks and ephemeral remote sandboxes |
+| `DEC-001` | Pure Python Standard Library & Zero-Second Startup | `accepted` | CAP-001, CAP-002, CAP-003, CAP-004, CAP-005, CAP-006, CAP-007, CAP-008 | doc:AGENTS.md, doc:pyproject.toml, test:tests/test_config.py | A core requirement cannot be implemented reliably or safely in Python >= 3.12 stdlib (e.g., cryptographic primitives or a cross-platform parser with unacceptable maintenance cost); Consumers stop needing sub-second startup inside Git hooks and ephemeral remote sandboxes |
 | `DEC-002` | Harness-Agnostic Core, Thin Adapters & Modular Adoption Ladder | `accepted` | CAP-001, CAP-002, CAP-003 | doc:HARNESS_INTEGRATION.md, doc:README.md, doc:adapters/antigravity/rules/AGENTS.md, test:tests/test_config.py | Evidence shows teams struggle to pick Level 1 vs Level 2 vs Level 3 without a unified wizard; A core rule cannot be enforced at the CLI/Git/CI boundary and only works inside one proprietary harness |
 | `DEC-003` | Non-Intrusive Discovery & Brownfield One-Way Ratchets | `accepted` | CAP-002 | doc:skills/upgrade-rule0/SKILL.md, doc:standards/RULE0.md, test:tests/test_guard.py | Developers repeatedly miss critical safety checks solely because --advise is never invoked during upgrades or ssc; A brownfield team proves a category ratchet cap cannot burn down without blocking an urgent P0 security fix |
 | `DEC-004` | Fail-Closed Defaults, Zero Shims & Path/Shell Safety | `accepted` | CAP-001, CAP-002, CAP-003, CAP-004, CAP-005, CAP-006, CAP-007 | doc:spec/contracts/CONTRACT-001-plugin-security.md, doc:standards/RULE0.md, test:tests/test_config.py, test:tests/test_guard.py, test:tests/test_queue.py, test:tests/test_spec.py | A verified external wire boundary cannot fail closed and has an explicit, bounded recovery contract approved in a DEC-* ADR |
 | `DEC-005` | Polyglot Support via Native Ecosystem Linters | `accepted` | CAP-002, CAP-003 | doc:HARNESS_INTEGRATION.md, doc:standards/SDID.md, test:tests/test_guard.py, test:tests/test_spec.py | A major non-Python ecosystem lacks a native linter capable of expressing Rule 0 invariants AND a pure-stdlib parser becomes maintainable without false-positive churn |
-| `DEC-006` | Public Library Stewardship — Current Users First, Environment Respect & Clean Extension Seams | `accepted` | CAP-001, CAP-002, CAP-005, CAP-007 | doc:AGENTS.md, doc:CHANGELOG.md, doc:CONTRIBUTING.md, doc:spec/contracts/CONTRACT-002-release-and-upgrade.md, test:tests/test_guard.py, test:tests/test_self_checks.py | Breaking changes become frequent enough that a major version migration tool or automated codemod is warranted; A consumer environment requires a new non-destructive hook or CI integration pattern |
+| `DEC-006` | Public Library Stewardship — Current Users First, Environment Respect & Clean Extension Seams | `accepted` | CAP-001, CAP-002, CAP-005, CAP-007, CAP-008 | doc:AGENTS.md, doc:CHANGELOG.md, doc:CONTRIBUTING.md, doc:spec/contracts/CONTRACT-002-release-and-upgrade.md, test:tests/test_guard.py, test:tests/test_self_checks.py | Breaking changes become frequent enough that a major version migration tool or automated codemod is warranted; A consumer environment requires a new non-destructive hook or CI integration pattern |
 
 ## Pending Decisions & Open Questions
 
@@ -92,6 +94,8 @@
 | `issue` | `4` | CAP-001, CAP-002, CAP-003 | - |
 | `issue` | `44` | CAP-002 | - |
 | `issue` | `6` | CAP-003 | - |
+| `issue` | `68` | CAP-008 | - |
+| `issue` | `72` | CAP-008 | - |
 | `pr` | `1` | CAP-007 | - |
 | `pr` | `10` | CAP-003 | - |
 | `pr` | `14` | CAP-003 | DEC-004 |

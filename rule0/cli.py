@@ -1,0 +1,738 @@
+"""Unified top-level `rule0` CLI entrypoint and Option A asset materializer (pure stdlib).
+
+Provides:
+  - `rule0 --help` / `rule0 --version`
+  - Zero-duplication subcommand dispatch to all `rule0` CLIs (`guard`/`check`, `spec`,
+    `test-audit`, `ledger`, `split-audit`, `queue`, `train`, `worktree`, `bootstrap`)
+  - `rule0 init --level 1|2|3` and `rule0 sync` implementing Option A materialized,
+    version-stamped `.agents/rule0/` assets loaded via `importlib.resources.files("rule0")`
+    (falling back cleanly to a source/submodule checkout).
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib.resources
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+import sys
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+if __package__ in (None, ""):
+    _THIS_DIR = str(Path(__file__).resolve().parent)
+    _THIS_ROOT = str(Path(__file__).resolve().parent.parent)
+    # Remove script directory so modules like `rule0/queue.py` cannot shadow stdlib `queue`.
+    sys.path[:] = [p for p in sys.path if p and str(Path(p).resolve()) != _THIS_DIR]
+    if _THIS_ROOT not in sys.path:
+        sys.path.insert(0, _THIS_ROOT)
+
+from rule0 import __version__
+from rule0.config import ConfigError, ProjectConfig, Rule0Config, load_config
+
+_REQUIRED_ASSET_DIRS: Tuple[str, ...] = (
+    "standards",
+    "skills",
+    "enforcement/git-hooks",
+    "examples",
+)
+_SKIP_ASSET_DIRS = frozenset({"__pycache__", ".git", ".pytest_cache"})
+_SKIP_ASSET_FILES = frozenset({".DS_Store"})
+_SKIP_ASSET_SUFFIXES = frozenset({".pyc", ".pyo"})
+
+ASSETS_RELDIR = ".agents/rule0"
+CONFIG_RELPATH = ".agents/rule0.json"
+VERSION_RELPATH = ".agents/rule0/VERSION"
+MANIFEST_RELPATH = ".agents/rule0/MANIFEST.json"
+MANAGED_HOOK_MARKER = "# rule0-managed-hook:"
+
+LEVEL_ASSETS: Dict[int, Dict[str, Tuple[str, ...]]] = {
+    1: {
+        "standards": ("RULE0.md",),
+        "skills": ("rule0-diff-audit",),
+    },
+    2: {
+        "standards": (
+            "RULE0.md",
+            "SDID.md",
+            "EXPERIMENT_LEDGER.md",
+            "ML_HILL_CLIMBING.md",
+            "EVAL_AND_OUTPUT_AUDIT.md",
+        ),
+        "skills": (
+            "rule0-diff-audit",
+            "spec-distill-and-audit",
+            "looking-for-trouble",
+        ),
+    },
+}
+
+_DELEGATED_DESCRIPTIONS: Tuple[Tuple[str, str], ...] = (
+    ("guard", "Run Rule 0 AST/diff guard, baseline report, advise, or lifecycle hooks"),
+    ("check", "Alias for `rule0 guard` (defaults to --check when no guard action flag is given)"),
+    ("spec", "Validate/compile 5-layer SDID `spec/` trees and retrieve `--context-for`"),
+    ("test-audit", "Audit unit-test timing budgets, JUnit XML reports, and static anti-patterns"),
+    ("ledger", "Append/verify experiment ledger rows, P/R/F1 guard, and checkpoint vault"),
+    ("split-audit", "Audit train/eval split manifests for data leakage"),
+    ("queue", "Coordinate multi-worker issue queue with file-overlap and DAG locking"),
+    ("train", "Run rolling `--no-ff` integration train sweeps and promotion gates"),
+    ("worktree", "Audit and safely clean merged Git worktrees"),
+    ("bootstrap", "Run `SessionStart` worktree status and opt-in safe sync"),
+)
+_DELEGATED_NAMES: frozenset[str] = frozenset(name for name, _ in _DELEGATED_DESCRIPTIONS)
+
+_GUARD_ACTION_FLAGS: frozenset[str] = frozenset(
+    {
+        "-h",
+        "--help",
+        "--check",
+        "--check-diff",
+        "--stamp-diff",
+        "--list-swallowers",
+        "--list-data-swallowers",
+        "--check-bundle",
+        "--baseline-report",
+        "--advise",
+    }
+)
+
+
+def _atomic_write_text(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(f"{path.name}.tmp.{os.getpid()}")
+    tmp_path.write_text(content, encoding="utf-8")
+    os.replace(tmp_path, path)
+
+
+def resolve_bundled_assets_root() -> Path:
+    """Resolve packaged Option A assets via `importlib.resources`, falling back to a source checkout.
+
+    Fails closed with `FileNotFoundError` if required asset directories are absent in both locations.
+    """
+    pkg_root = importlib.resources.files("rule0")
+    bundled = pkg_root.joinpath("_bundled_assets")
+    if bundled.is_dir():
+        bundled_path = Path(str(bundled)).resolve()
+        if all((bundled_path / rel).is_dir() for rel in _REQUIRED_ASSET_DIRS):
+            return bundled_path
+
+    checkout_root = Path(__file__).resolve().parent.parent
+    if all((checkout_root / rel).is_dir() for rel in _REQUIRED_ASSET_DIRS):
+        return checkout_root
+
+    missing = [rel for rel in _REQUIRED_ASSET_DIRS if not (checkout_root / rel).is_dir()]
+    raise FileNotFoundError(
+        f"Bundled rule0 assets not found in package (_bundled_assets) or source checkout "
+        f"({checkout_root}); missing: {', '.join(missing)}"
+    )
+
+
+def _resolve_level_assets(assets_root: Path, level: int) -> Tuple[List[str], List[str]]:
+    """Return `(standards_filenames, skill_dir_names)` for adoption level 1, 2, or 3."""
+    if level not in (1, 2, 3):
+        raise ValueError(f"Unsupported adoption level {level!r}; expected 1, 2, or 3.")
+
+    standards_dir = assets_root / "standards"
+    skills_dir = assets_root / "skills"
+    if not standards_dir.is_dir() or not skills_dir.is_dir():
+        raise FileNotFoundError(
+            f"Bundled assets root {assets_root} is missing 'standards/' or 'skills/'."
+        )
+
+    if level in LEVEL_ASSETS:
+        spec_entry = LEVEL_ASSETS[level]
+        standards = list(spec_entry["standards"])
+        skills = list(spec_entry["skills"])
+        for std_name in standards:
+            if not (standards_dir / std_name).is_file():
+                raise FileNotFoundError(
+                    f"Required Level {level} standard missing from bundled assets: standards/{std_name}"
+                )
+        for skill_name in skills:
+            if not (skills_dir / skill_name).is_dir():
+                raise FileNotFoundError(
+                    f"Required Level {level} skill missing from bundled assets: skills/{skill_name}"
+                )
+        return standards, skills
+
+    standards = sorted(p.name for p in standards_dir.glob("*.md") if p.is_file())
+    skills = sorted(
+        p.name
+        for p in skills_dir.iterdir()
+        if p.is_dir() and not p.name.startswith(".") and p.name not in _SKIP_ASSET_DIRS
+    )
+    if not standards or not skills:
+        raise FileNotFoundError(
+            f"Level 3 bundled assets under {assets_root} contained empty standards or skills."
+        )
+    return standards, skills
+
+
+def materialize_assets(repo_root: Path, *, level: int, assets_root: Optional[Path] = None) -> Dict[str, Any]:
+    """Materialize the chosen level's `standards/` and `skills/` into `.agents/rule0/` with version stamp."""
+    root = Path(repo_root).resolve()
+    src_root = assets_root.resolve() if assets_root is not None else resolve_bundled_assets_root()
+    standards, skills = _resolve_level_assets(src_root, level)
+
+    dest_root = root / ASSETS_RELDIR
+    dest_standards = dest_root / "standards"
+    dest_skills = dest_root / "skills"
+    dest_root.mkdir(parents=True, exist_ok=True)
+
+    # Replace only materialized standards/ and skills/ subtrees so downgrades/syncs leave no stale files.
+    for managed_sub in (dest_standards, dest_skills):
+        if managed_sub.exists():
+            shutil.rmtree(managed_sub)
+    dest_standards.mkdir(parents=True, exist_ok=True)
+    dest_skills.mkdir(parents=True, exist_ok=True)
+
+    materialized_files: List[str] = []
+
+    for std_name in standards:
+        src_file = src_root / "standards" / std_name
+        dst_file = dest_standards / std_name
+        shutil.copy2(src_file, dst_file)
+        materialized_files.append(f"standards/{std_name}")
+
+    for skill_name in skills:
+        src_skill_dir = src_root / "skills" / skill_name
+        for cur_root, dirnames, filenames in os.walk(src_skill_dir):
+            dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_ASSET_DIRS)
+            cur_path = Path(cur_root)
+            for fname in sorted(filenames):
+                if fname in _SKIP_ASSET_FILES or Path(fname).suffix.lower() in _SKIP_ASSET_SUFFIXES:
+                    continue
+                src_file = cur_path / fname
+                rel_inside_skill = src_file.relative_to(src_skill_dir).as_posix()
+                dst_file = dest_skills / skill_name / rel_inside_skill
+                dst_file.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src_file, dst_file)
+                materialized_files.append(f"skills/{skill_name}/{rel_inside_skill}")
+
+    materialized_files = sorted(materialized_files)
+    _atomic_write_text(root / VERSION_RELPATH, f"{__version__}\n")
+
+    manifest: Dict[str, Any] = {
+        "schema_version": "1.0",
+        "version": __version__,
+        "level": level,
+        "files": materialized_files,
+    }
+    _atomic_write_text(root / MANIFEST_RELPATH, json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+    return manifest
+
+
+def _run_git(repo_root: Path, args: Sequence[str], timeout: float = 10.0) -> Tuple[int, str, str]:
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(repo_root), *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=timeout,
+        )
+        return proc.returncode, (proc.stdout or "").strip(), (proc.stderr or "").strip()
+    except (OSError, subprocess.SubprocessError) as exc:
+        err_msg = str(exc)
+        return 1, "", err_msg
+
+
+def _resolve_git_hooks_dir(repo_root: Path) -> Tuple[Optional[Path], Optional[str]]:
+    """Return `(hooks_dir, core_hooks_path)` if `repo_root` is a Git repo, else `(None, None)`."""
+    if not (repo_root / ".git").exists():
+        return None, None
+    rc_top, _, _ = _run_git(repo_root, ["rev-parse", "--git-common-dir"])
+    if rc_top != 0:
+        return None, None
+    rc_cfg, existing_hooks_path, _ = _run_git(repo_root, ["config", "--local", "--get", "core.hooksPath"])
+    core_hooks_path = existing_hooks_path if rc_cfg == 0 and existing_hooks_path else None
+    rc_dir, common_dir_raw, _ = _run_git(repo_root, ["rev-parse", "--git-common-dir"])
+    if rc_dir != 0 or not common_dir_raw:
+        return None, core_hooks_path
+    common_dir = Path(common_dir_raw)
+    if not common_dir.is_absolute():
+        common_dir = (repo_root / common_dir).resolve()
+    return common_dir / "hooks", core_hooks_path
+
+
+def _is_rule0_managed_hook(hook_path: Path) -> bool:
+    if hook_path.is_symlink() or not hook_path.is_file():
+        return False
+    try:
+        content = hook_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return MANAGED_HOOK_MARKER in content
+
+
+def _render_managed_hook(hook_name: str) -> str:
+    if hook_name == "pre-commit":
+        guard_args = '--repo-root "$REPO_ROOT" --check --check-diff --staged'
+    elif hook_name == "pre-push":
+        guard_args = '--repo-root "$REPO_ROOT" --check --no-cache --check-diff'
+    else:
+        raise ValueError(f"Unsupported managed hook name: {hook_name}")
+    return (
+        "#!/usr/bin/env sh\n"
+        f"{MANAGED_HOOK_MARKER} v1\n"
+        "# Installed by `rule0 init` and refreshed by `rule0 sync`.\n"
+        "set -eu\n\n"
+        'REPO_ROOT="$(git rev-parse --show-toplevel)"\n'
+        "if command -v rule0 >/dev/null 2>&1; then\n"
+        f"  exec rule0 guard {guard_args}\n"
+        "fi\n"
+        'PY_BIN="python3"\n'
+        'if ! command -v "$PY_BIN" >/dev/null 2>&1; then\n'
+        '  PY_BIN="python"\n'
+        "fi\n"
+        f'exec "$PY_BIN" -m rule0.cli guard {guard_args}\n'
+    )
+
+
+def _check_hooks_preflight(repo_root: Path, *, mode: str) -> Tuple[Optional[Path], List[str], Optional[str]]:
+    """Inspect `.git/hooks/` and `core.hooksPath` before writing hooks.
+
+    Returns `(hooks_dir, notes, error_message)`.
+    In `init` mode, existing non-rule0 hooks or non-submodule `core.hooksPath` fail closed.
+    In `sync` mode, only already-managed hooks are refreshed; custom hooks are left untouched.
+    """
+    hooks_dir, core_hooks_path = _resolve_git_hooks_dir(repo_root)
+    notes: List[str] = []
+    if hooks_dir is None:
+        notes.append("Not a Git repository; skipped Git hook setup.")
+        return None, notes, None
+
+    if core_hooks_path is not None:
+        norm = core_hooks_path.replace("\\", "/")
+        if norm.startswith(".rule0/") or "/.rule0/" in norm:
+            notes.append(f"Preserved existing submodule core.hooksPath ({core_hooks_path}).")
+            return None, notes, None
+        if mode == "sync":
+            notes.append(f"Preserved custom core.hooksPath ({core_hooks_path}); skipped hook overwrite.")
+            return None, notes, None
+        return (
+            None,
+            notes,
+            f"Refusing to clobber existing core.hooksPath ({core_hooks_path!r}). "
+            "Re-run with --skip-hooks and invoke 'rule0 guard --repo-root . --check --check-diff' "
+            "from your existing hook manager or .pre-commit-config.yaml.",
+        )
+
+    if mode == "init":
+        conflicts: List[str] = []
+        for hook_name in ("pre-commit", "pre-push"):
+            cand = hooks_dir / hook_name
+            if (cand.exists() or cand.is_symlink()) and not _is_rule0_managed_hook(cand):
+                conflicts.append(hook_name)
+        if conflicts:
+            joined = ", ".join(conflicts)
+            return (
+                None,
+                notes,
+                f"Refusing to clobber existing non-rule0 Git hook(s) in {hooks_dir}: {joined}. "
+                "Re-run with --skip-hooks and wire 'rule0 guard --repo-root . --check --check-diff' "
+                "into your existing hook or .pre-commit-config.yaml.",
+            )
+
+    return hooks_dir, notes, None
+
+
+def _write_managed_hooks(hooks_dir: Path, *, only_existing_managed: bool) -> List[str]:
+    hooks_dir.mkdir(parents=True, exist_ok=True)
+    written: List[str] = []
+    for hook_name in ("pre-commit", "pre-push"):
+        hook_path = hooks_dir / hook_name
+        exists = hook_path.exists() or hook_path.is_symlink()
+        if only_existing_managed:
+            if not _is_rule0_managed_hook(hook_path):
+                continue
+        elif exists and not _is_rule0_managed_hook(hook_path):
+            continue
+        _atomic_write_text(hook_path, _render_managed_hook(hook_name))
+        cur_mode = hook_path.stat().st_mode
+        hook_path.chmod(cur_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        written.append(hook_name)
+    return written
+
+
+def _discover_starter_scan_dirs(repo_root: Path) -> Tuple[List[str], List[str]]:
+    """Discover clean repo-local `scan_dirs` and `strict_src_dirs` for starter `.agents/rule0.json`."""
+    from rule0 import guard
+
+    if (repo_root / "backend" / "app").is_dir():
+        scan_dirs = [d for d in ("backend/app", "backend/pipeline", "scripts") if (repo_root / d).is_dir()]
+        return scan_dirs, ["backend/app"]
+
+    if (repo_root / "src").is_dir():
+        scan_dirs = [d for d in ("src", "scripts") if (repo_root / d).is_dir()]
+        return scan_dirs, ["src"]
+
+    probe = guard.build_brownfield_baseline_report(repo_root, config=ProjectConfig(repo_name=repo_root.name))
+    suggested = [str(d) for d in (probe.get("suggested_scan_dirs") or ()) if isinstance(d, str) and d.strip()]
+    if suggested:
+        return suggested, [suggested[0]]
+    if (repo_root / "scripts").is_dir():
+        return ["scripts"], ["scripts"]
+    return ["src", "scripts"], ["src"]
+
+
+def _build_starter_config_dict(
+    repo_root: Path,
+    *,
+    level: int,
+    scan_dirs: Sequence[str],
+    strict_src_dirs: Sequence[str],
+    baseline_report: Dict[str, Any],
+) -> Dict[str, Any]:
+    rule0_section: Dict[str, Any] = {
+        "scan_dirs": list(scan_dirs),
+        "strict_src_dirs": list(strict_src_dirs),
+        "enforce_dependabot_gate": False,
+    }
+    suggested_caps = baseline_report.get("suggested_ratchet_caps")
+    if isinstance(suggested_caps, dict) and suggested_caps:
+        rule0_section["ratchet_caps"] = {str(k): int(v) for k, v in sorted(suggested_caps.items())}
+        suggested_clean = baseline_report.get("suggested_locked_clean_paths")
+        if isinstance(suggested_clean, list) and suggested_clean:
+            rule0_section["locked_clean_paths"] = [str(p) for p in suggested_clean]
+
+    cfg_dict: Dict[str, Any] = {
+        "schema_version": "1.0",
+        "repo_name": repo_root.name,
+        "rule0": rule0_section,
+    }
+    if level >= 2:
+        cfg_dict["spec"] = {"spec_dir": "spec"}
+        cfg_dict["ledger"] = {
+            "default_ledger_relpath": "experiments/ledger.jsonl",
+            "default_markdown_relpath": "experiments/LEDGER.md",
+            "provenance_watch_paths": list(scan_dirs),
+        }
+    if level >= 3:
+        cfg_dict["queue"] = {
+            "integration_branch": "integrate/train",
+            "drift_cap_prs": 10,
+        }
+        cfg_dict["train"] = {
+            "base_branch": "integrate/train",
+            "drift_cap_prs": 10,
+            "compileall_targets": list(scan_dirs),
+        }
+        cfg_dict["worktree"] = {
+            "protected_branches": ["main"],
+        }
+    return cfg_dict
+
+
+def _run_init(args: argparse.Namespace) -> int:
+    from rule0 import guard
+
+    root = Path(args.repo_root).resolve() if args.repo_root else Path.cwd().resolve()
+    if not root.is_dir():
+        print(f"ERROR: Target repository root does not exist: {root}", file=sys.stderr)
+        return 2
+
+    cfg_path = root / CONFIG_RELPATH
+    if cfg_path.exists() and not args.force:
+        print(
+            f"ERROR: {CONFIG_RELPATH} already exists in {root}; "
+            "re-run with --force to overwrite or run 'rule0 sync' to refresh materialized assets.",
+            file=sys.stderr,
+        )
+        return 1
+
+    hooks_dir: Optional[Path] = None
+    hook_notes: List[str] = []
+    if not args.skip_hooks:
+        hooks_dir, hook_notes, hook_err = _check_hooks_preflight(root, mode="init")
+        if hook_err is not None:
+            print(f"ERROR: {hook_err}", file=sys.stderr)
+            return 1
+
+    try:
+        assets_root = resolve_bundled_assets_root()
+    except FileNotFoundError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+
+    scan_dirs, strict_src_dirs = _discover_starter_scan_dirs(root)
+    probe_cfg = ProjectConfig(
+        repo_name=root.name,
+        rule0=Rule0Config(
+            scan_dirs=tuple(scan_dirs),
+            strict_src_dirs=tuple(strict_src_dirs),
+            enforce_dependabot_gate=False,
+        ),
+    )
+    baseline_report = guard.build_brownfield_baseline_report(root, config=probe_cfg)
+    starter_dict = _build_starter_config_dict(
+        root,
+        level=args.level,
+        scan_dirs=scan_dirs,
+        strict_src_dirs=strict_src_dirs,
+        baseline_report=baseline_report,
+    )
+
+    _atomic_write_text(cfg_path, json.dumps(starter_dict, indent=2) + "\n")
+    try:
+        load_config(root, config_path=cfg_path, require_config=True)
+    except ConfigError as exc:
+        print(f"ERROR: Generated {CONFIG_RELPATH} failed validation: {exc}", file=sys.stderr)
+        return 1
+
+    try:
+        manifest = materialize_assets(root, level=args.level, assets_root=assets_root)
+    except (FileNotFoundError, ValueError, OSError) as exc:
+        print(f"ERROR: Failed materializing assets: {exc}", file=sys.stderr)
+        return 1
+
+    installed_hooks: List[str] = []
+    if hooks_dir is not None:
+        installed_hooks = _write_managed_hooks(hooks_dir, only_existing_managed=False)
+
+    summary: Dict[str, Any] = {
+        "repo_root": str(root),
+        "version": __version__,
+        "level": args.level,
+        "config_path": CONFIG_RELPATH,
+        "assets_dir": ASSETS_RELDIR,
+        "materialized_files": manifest["files"],
+        "installed_hooks": installed_hooks,
+        "hook_notes": hook_notes,
+        "baseline_summary": {
+            "total_files_scanned": baseline_report["total_files_scanned"],
+            "clean_file_count": baseline_report["clean_file_count"],
+            "dirty_file_count": baseline_report["dirty_file_count"],
+            "suggested_ratchet_caps": baseline_report["suggested_ratchet_caps"],
+        },
+    }
+    if args.json:
+        print(json.dumps(summary, indent=2))
+    else:
+        print(
+            f"Initialized rule0 {__version__} (Level {args.level}) in {root}: "
+            f"wrote {CONFIG_RELPATH} and materialized {len(manifest['files'])} file(s) into {ASSETS_RELDIR}/"
+        )
+        print(
+            f"Baseline: {baseline_report['total_files_scanned']} file(s) scanned "
+            f"({baseline_report['clean_file_count']} clean, {baseline_report['dirty_file_count']} with debt)"
+        )
+        if installed_hooks:
+            print(f"Installed Git hooks: {', '.join(installed_hooks)}")
+        for note in hook_notes:
+            print(f"NOTE: {note}")
+    return 0
+
+
+def _read_manifest_level(manifest_path: Path, explicit_level: Optional[int]) -> Tuple[Optional[int], Optional[str]]:
+    if manifest_path.is_file():
+        try:
+            raw_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            err_msg = f"Failed reading/parsing {MANIFEST_RELPATH}: {exc}"
+            return None, err_msg
+        if not isinstance(raw_data, dict):
+            return None, f"{MANIFEST_RELPATH} must contain a JSON object."
+        recorded_level = raw_data.get("level")
+        if (
+            not isinstance(recorded_level, int)
+            or isinstance(recorded_level, bool)
+            or recorded_level not in (1, 2, 3)
+        ):
+            return None, f"{MANIFEST_RELPATH} has invalid 'level' ({recorded_level!r}); expected 1, 2, or 3."
+        return (explicit_level if explicit_level is not None else recorded_level), None
+
+    if explicit_level is not None:
+        return explicit_level, None
+    return (
+        None,
+        f"Missing {MANIFEST_RELPATH}; run 'rule0 init --level 1|2|3' first or pass '--level 1|2|3' explicitly.",
+    )
+
+
+def _run_sync(args: argparse.Namespace) -> int:
+    root = Path(args.repo_root).resolve() if args.repo_root else Path.cwd().resolve()
+    if not root.is_dir():
+        print(f"ERROR: Target repository root does not exist: {root}", file=sys.stderr)
+        return 2
+
+    level, level_err = _read_manifest_level(root / MANIFEST_RELPATH, args.level)
+    if level_err is not None or level is None:
+        print(f"ERROR: {level_err}", file=sys.stderr)
+        return 1
+
+    try:
+        assets_root = resolve_bundled_assets_root()
+        manifest = materialize_assets(root, level=level, assets_root=assets_root)
+    except (FileNotFoundError, ValueError, OSError) as exc:
+        print(f"ERROR: Failed syncing assets: {exc}", file=sys.stderr)
+        return 1
+
+    refreshed_hooks: List[str] = []
+    hook_notes: List[str] = []
+    if not args.skip_hooks:
+        hooks_dir, hook_notes, hook_err = _check_hooks_preflight(root, mode="sync")
+        if hook_err is not None:
+            print(f"ERROR: {hook_err}", file=sys.stderr)
+            return 1
+        if hooks_dir is not None:
+            refreshed_hooks = _write_managed_hooks(hooks_dir, only_existing_managed=True)
+
+    summary: Dict[str, Any] = {
+        "repo_root": str(root),
+        "version": __version__,
+        "level": level,
+        "assets_dir": ASSETS_RELDIR,
+        "materialized_files": manifest["files"],
+        "refreshed_hooks": refreshed_hooks,
+        "hook_notes": hook_notes,
+    }
+    if args.json:
+        print(json.dumps(summary, indent=2))
+    else:
+        print(
+            f"Synced rule0 {__version__} (Level {level}) in {root}: "
+            f"refreshed {len(manifest['files'])} file(s) in {ASSETS_RELDIR}/"
+        )
+        if refreshed_hooks:
+            print(f"Refreshed rule0-managed Git hooks: {', '.join(refreshed_hooks)}")
+        for note in hook_notes:
+            print(f"NOTE: {note}")
+    return 0
+
+
+def _dispatch_delegated(command: str, rest: Sequence[str]) -> int:
+    argv_list = list(rest)
+    if command == "guard":
+        from rule0 import guard
+
+        return guard.main(argv_list)
+    if command == "check":
+        from rule0 import guard
+
+        has_action = any(tok in _GUARD_ACTION_FLAGS for tok in argv_list)
+        eff_argv = argv_list if has_action else ["--check", *argv_list]
+        return guard.main(eff_argv)
+    if command == "spec":
+        from rule0 import spec
+
+        return spec.main(argv_list)
+    if command == "test-audit":
+        from rule0 import test_audit
+
+        return test_audit.main(argv_list)
+    if command == "ledger":
+        from rule0 import ledger
+
+        return ledger.main(argv_list)
+    if command == "split-audit":
+        from rule0 import split_audit
+
+        return split_audit.main(argv_list)
+    if command == "queue":
+        from rule0 import queue
+
+        return queue.main(argv_list)
+    if command == "train":
+        from rule0 import train
+
+        return train.main(argv_list)
+    if command == "worktree":
+        from rule0 import worktree
+
+        return worktree.main(argv_list)
+    if command == "bootstrap":
+        from rule0 import bootstrap
+
+        return bootstrap.main(argv_list)
+    raise ValueError(f"Unknown delegated subcommand: {command!r}")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="rule0",
+        description="Unified pure-stdlib Rule 0, SDID, experiment ledger, and SDLC CLI.",
+    )
+    parser.add_argument(
+        "-V",
+        "--version",
+        action="version",
+        version=f"rule0 {__version__}",
+    )
+    subparsers = parser.add_subparsers(dest="command", metavar="<subcommand>")
+
+    init_parser = subparsers.add_parser(
+        "init",
+        help="Initialize `.agents/rule0.json`, Option A `.agents/rule0/` assets, and Git hooks",
+    )
+    init_parser.add_argument("--repo-root", type=str, default=None, help="Target repository root (default: cwd)")
+    init_parser.add_argument(
+        "--level",
+        type=int,
+        choices=(1, 2, 3),
+        default=1,
+        help="Incremental adoption level to materialize (1, 2, or 3; default: 1)",
+    )
+    init_parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Overwrite an existing `.agents/rule0.json`",
+    )
+    init_parser.add_argument(
+        "--skip-hooks",
+        action="store_true",
+        help="Skip installing Git hooks in `.git/hooks/`",
+    )
+    init_parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON summary")
+
+    sync_parser = subparsers.add_parser(
+        "sync",
+        help="Refresh version-stamped `.agents/rule0/` assets and managed Git hooks after upgrading `rule0`",
+    )
+    sync_parser.add_argument("--repo-root", type=str, default=None, help="Target repository root (default: cwd)")
+    sync_parser.add_argument(
+        "--level",
+        type=int,
+        choices=(1, 2, 3),
+        default=None,
+        help="Optional override adoption level (defaults to `.agents/rule0/MANIFEST.json`)",
+    )
+    sync_parser.add_argument(
+        "--skip-hooks",
+        action="store_true",
+        help="Skip refreshing rule0-managed Git hooks",
+    )
+    sync_parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON summary")
+
+    for sub_name, sub_help in _DELEGATED_DESCRIPTIONS:
+        sub_p = subparsers.add_parser(sub_name, add_help=False, help=sub_help)
+        sub_p.add_argument("args", nargs=argparse.REMAINDER)
+
+    return parser
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    parser = build_parser()
+    if not raw_argv:
+        parser.print_help()
+        return 0
+    if raw_argv[0] in _DELEGATED_NAMES:
+        return _dispatch_delegated(raw_argv[0], raw_argv[1:])
+
+    args = parser.parse_args(raw_argv)
+    if args.command == "init":
+        return _run_init(args)
+    if args.command == "sync":
+        return _run_sync(args)
+    parser.print_help()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

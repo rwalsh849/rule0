@@ -294,6 +294,29 @@
       "status": "active",
       "tier": "runtime",
       "title": "Safe Worktree Lifecycle & Session Bootstrap"
+    },
+    {
+      "contracts": [
+        "spec/contracts/CONTRACT-002-release-and-upgrade.md"
+      ],
+      "decisions": [
+        "DEC-001",
+        "DEC-006"
+      ],
+      "id": "CAP-008",
+      "owner_node": "cli_entrypoint",
+      "path": "spec/capabilities/CAP-008.md",
+      "schemas": [
+        "spec/schemas/rule0_config.schema.json"
+      ],
+      "source_issues": [
+        "68",
+        "72"
+      ],
+      "source_prs": [],
+      "status": "active",
+      "tier": "interface",
+      "title": "Unified Top-Level CLI & Option A Asset Materialization"
     }
   ],
   "contracts": [
@@ -301,7 +324,7 @@
     "spec/contracts/CONTRACT-002-release-and-upgrade.md"
   ],
   "coverage": {
-    "issue_count": 13,
+    "issue_count": 15,
     "issues": {
       "13": {
         "capabilities": [
@@ -386,6 +409,18 @@
       "6": {
         "capabilities": [
           "CAP-003"
+        ],
+        "decisions": []
+      },
+      "68": {
+        "capabilities": [
+          "CAP-008"
+        ],
+        "decisions": []
+      },
+      "72": {
+        "capabilities": [
+          "CAP-008"
         ],
         "decisions": []
       }
@@ -492,7 +527,9 @@
       "39",
       "4",
       "44",
-      "6"
+      "6",
+      "68",
+      "72"
     ],
     "source_prs": [
       "1",
@@ -520,7 +557,8 @@
         "CAP-004",
         "CAP-005",
         "CAP-006",
-        "CAP-007"
+        "CAP-007",
+        "CAP-008"
       ],
       "evidence_refs": [
         "doc:AGENTS.md",
@@ -680,7 +718,8 @@
         "CAP-001",
         "CAP-002",
         "CAP-005",
-        "CAP-007"
+        "CAP-007",
+        "CAP-008"
       ],
       "evidence_refs": [
         "doc:AGENTS.md",
@@ -707,6 +746,28 @@
     }
   ],
   "nodes": [
+    {
+      "capabilities": [
+        "CAP-008"
+      ],
+      "depends_on": [
+        "config_core",
+        "guard_engine",
+        "spec_engine",
+        "ledger_engine",
+        "queue_tracker",
+        "train_engine",
+        "worktree_runtime"
+      ],
+      "forbidden_deps": [],
+      "id": "cli_entrypoint",
+      "module_globs": [
+        "rule0/cli.py"
+      ],
+      "name": "Unified Top-Level CLI & Option A Asset Materializer",
+      "purpose": "Provide the unified `rule0` CLI entrypoint (`rule0 --help`, `rule0 --version`, zero-duplication subcommand dispatch) and Option A `rule0 init` / `rule0 sync` asset materialization from bundled wheel resources.",
+      "tier": "interface"
+    },
     {
       "capabilities": [
         "CAP-001"
