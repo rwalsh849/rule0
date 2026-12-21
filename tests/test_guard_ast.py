@@ -20,7 +20,11 @@ from rule0._guard_ast import (
     scan_python_file,
 )
 from rule0.config import load_config
-from rule0.guard import audit_diff_rule0_invariants, audit_repo_rule0_invariants
+from rule0.guard import (
+    audit_diff_rule0_invariants,
+    audit_repo_rule0_invariants,
+    find_silent_data_swallowers,
+)
 
 
 def _parse_first_handler(src: str) -> ast.ExceptHandler:
@@ -469,6 +473,232 @@ class TestGuardAstTightenedHeuristics(unittest.TestCase):
             diff_b = audit_diff_rule0_invariants(root_b, base_ref="HEAD")
             self.assertEqual(len([v for v in diff_b if "[Diff BroadExcept]" in v]), 2, diff_b)
             self.assertEqual(len([v for v in diff_b if "[Diff SilentSwallower]" in v]), 1, diff_b)
+
+    def test_inner_try_finally_yield_in_handlers_and_orelse_escapes_without_exit(self) -> None:
+        escaping_try_finally_bodies = [
+            (
+                "handler_yield_before_finally_raise",
+                "        try:\n            risky()\n        except ValueError:\n            yield 1\n        finally:\n            raise\n",
+            ),
+            (
+                "handler_yield_from_before_finally_raise",
+                "        try:\n            risky()\n        except ValueError:\n            yield from g\n        finally:\n            raise\n",
+            ),
+            (
+                "orelse_yield_before_finally_raise",
+                "        try:\n            risky()\n        except ValueError:\n            raise\n        else:\n            yield 1\n        finally:\n            raise\n",
+            ),
+            (
+                "orelse_yield_from_before_finally_exit",
+                "        try:\n            risky()\n        except ValueError:\n            raise\n        else:\n            yield from g\n        finally:\n            sys.exit(1)\n",
+            ),
+            (
+                "handler_lambda_default_yield_before_finally_raise",
+                "        try:\n            risky()\n        except ValueError:\n            _ = lambda a=(yield 1): a\n        finally:\n            raise\n",
+            ),
+            (
+                "handler_if_header_yield_before_finally_raise",
+                "        try:\n            risky()\n        except ValueError:\n            if (yield 1):\n                pass\n        finally:\n            raise\n",
+            ),
+        ]
+        for label, body in escaping_try_finally_bodies:
+            src = (
+                "import json, sys\n"
+                "def gen(g, risky):\n"
+                "    try:\n"
+                "        return json.loads('{')\n"
+                "    except Exception:\n"
+                f"{body}"
+            )
+            with self.subTest(case=label):
+                handler = _parse_first_handler(src)
+                self.assertFalse(handler_raises_or_exits(handler), f"Expected handler not to always exit for {label}")
+                res = scan_python_file(Path("m.py"), "m.py", in_strict_src=True, cfg=self.cfg, source_override=src)
+                self.assertEqual(len(res["broad"]), 1, f"Expected [BroadExcept] for {label}")
+
+        non_yielding_try_finally_bodies = [
+            (
+                "handler_pass_orelse_pass_finally_raise",
+                "        try:\n            risky()\n        except ValueError:\n            pass\n        else:\n            pass\n        finally:\n            raise\n",
+            ),
+            (
+                "handler_nested_def_yield_finally_raise",
+                "        try:\n            risky()\n        except ValueError:\n            def _inner():\n                yield 1\n        finally:\n            raise\n",
+            ),
+            (
+                "orelse_lambda_body_yield_finally_raise",
+                "        try:\n            risky()\n        except ValueError:\n            pass\n        else:\n            _ = lambda: (yield 1)\n        finally:\n            raise\n",
+            ),
+        ]
+        for label, body in non_yielding_try_finally_bodies:
+            src = f"def f(risky):\n    try:\n        return 1\n    except Exception:\n{body}"
+            with self.subTest(safe_case=label):
+                handler = _parse_first_handler(src)
+                self.assertTrue(handler_raises_or_exits(handler), f"Expected handler to always exit for {label}")
+                res = scan_python_file(Path("m.py"), "m.py", in_strict_src=True, cfg=self.cfg, source_override=src)
+                self.assertEqual(res["broad"], [], f"Unexpected [BroadExcept] for {label}")
+
+    def test_value_error_around_json_loads_and_load_detected_without_false_positives(self) -> None:
+        must_flag_snippets = [
+            (
+                "bare_value_error_json_loads",
+                "import json\ndef f(s):\n    try:\n        return json.loads(s)\n    except ValueError:\n        return None\n",
+            ),
+            (
+                "tuple_oserror_value_error_json_load",
+                "import json\ndef f(fp):\n    try:\n        return json.load(fp)\n    except (OSError, ValueError):\n        return {}\n",
+            ),
+            (
+                "json_module_alias",
+                "import json as _json\ndef f(s):\n    try:\n        return _json.loads(s)\n    except ValueError:\n        pass\n",
+            ),
+            (
+                "from_json_import_loads_and_builtins_value_error",
+                "import builtins\nfrom json import loads as parse_json\ndef f(s):\n    try:\n        return parse_json(s)\n    except builtins.ValueError:\n        return []\n",
+            ),
+            (
+                "listcomp_json_loads",
+                "import json\ndef f(lines):\n    try:\n        return [json.loads(x) for x in lines]\n    except ValueError:\n        return []\n",
+            ),
+            (
+                "inner_try_finally_without_handler",
+                "import json\ndef f(s, cleanup):\n    try:\n        try:\n            return json.loads(s)\n        finally:\n            cleanup()\n    except ValueError:\n        return None\n",
+            ),
+            (
+                "inner_try_reraises_json_decode_error",
+                "import json\ndef f(s):\n    try:\n        try:\n            return json.loads(s)\n        except json.JSONDecodeError:\n            raise\n    except ValueError:\n        return None\n",
+            ),
+            (
+                "combined_json_decode_and_value_error_not_duplicated",
+                "import json\ndef f(s):\n    try:\n        return json.loads(s)\n    except (json.JSONDecodeError, ValueError):\n        return None\n",
+            ),
+        ]
+        for label, src in must_flag_snippets:
+            with self.subTest(must_flag=label):
+                res = scan_python_file(Path("m.py"), "m.py", in_strict_src=True, cfg=self.cfg, source_override=src)
+                self.assertEqual(len(res["data_swallow"]), 1, f"Expected exactly 1 data_swallow for {label}: {res}")
+
+        must_allow_snippets = [
+            (
+                "int_parse_without_json_in_try",
+                "import json\ndef f(s):\n    _ = json.loads('{}')\n    try:\n        return int(s)\n    except ValueError:\n        return 0\n",
+            ),
+            (
+                "json_loads_only_in_else_clause",
+                "import json\ndef f(s):\n    try:\n        n = int(s)\n    except ValueError:\n        return 0\n    else:\n        return json.loads(str(n))\n",
+            ),
+            (
+                "json_loads_only_in_finally_clause",
+                "import json\ndef f(s):\n    try:\n        return int(s)\n    except ValueError:\n        return 0\n    finally:\n        json.loads('{}')\n",
+            ),
+            (
+                "non_json_loads_import_and_receiver",
+                "import json\nfrom pickle import loads\ndef f(buf, serializer):\n    try:\n        return loads(buf)\n    except ValueError:\n        pass\n    try:\n        return serializer.loads(buf)\n    except ValueError:\n        return None\n",
+            ),
+            (
+                "shadowed_json_name_from_other_pkg",
+                "from custom_pkg import json\ndef f(s):\n    try:\n        return json.loads(s)\n    except ValueError:\n        return None\n",
+            ),
+            (
+                "earlier_json_decode_error_handler_already_catches",
+                "import json\ndef f(s):\n    try:\n        doc = json.loads(s)\n        return int(doc['count'])\n    except json.JSONDecodeError as exc:\n        raise RuntimeError('corrupt') from exc\n    except ValueError:\n        return 0\n",
+            ),
+            (
+                "inner_try_handles_json_decode_error_without_reraise",
+                "import json, logging\nlogger = logging.getLogger(__name__)\ndef f(raw_count, raw_meta):\n    try:\n        n = int(raw_count)\n        try:\n            meta = json.loads(raw_meta)\n        except json.JSONDecodeError as exc:\n            logger.warning('bad meta: %s', exc)\n            meta = {}\n        return n, meta\n    except ValueError:\n        return 0, {}\n",
+            ),
+            (
+                "value_error_logs_warning",
+                "import json, logging\nlogger = logging.getLogger(__name__)\ndef f(s):\n    try:\n        return json.loads(s)\n    except ValueError as exc:\n        logger.warning('corrupt payload: %s', exc)\n        return {}\n",
+            ),
+            (
+                "value_error_reraises",
+                "import json\ndef f(s):\n    try:\n        return json.loads(s)\n    except ValueError as exc:\n        raise RuntimeError('bad json') from exc\n",
+            ),
+            (
+                "value_error_rule0_ok_opt_out",
+                "import json\ndef f(s):\n    try:\n        return json.loads(s)\n    except ValueError:  # rule0-ok: external wire probe\n        return None\n",
+            ),
+        ]
+        for label, src in must_allow_snippets:
+            with self.subTest(must_allow=label):
+                res = scan_python_file(Path("m.py"), "m.py", in_strict_src=True, cfg=self.cfg, source_override=src)
+                self.assertEqual(res["data_swallow"], [], f"Unexpected data_swallow for {label}: {res['data_swallow']}")
+
+        # Dual-profile end-to-end check (`--check`, `--list-data-swallowers`, and monorepo `--check-diff`)
+        with tempfile.TemporaryDirectory() as td:
+            root_a = Path(td) / "prof_a_json_ve"
+            (root_a / ".agents").mkdir(parents=True)
+            (root_a / "src").mkdir()
+            (root_a / "scripts").mkdir()
+            (root_a / "AGENTS.md").write_text("# Clean\n", encoding="utf-8")
+            (root_a / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "rule0": {"scan_dirs": ["src", "scripts"], "strict_src_dirs": ["src"]},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (root_a / "src" / "loader.py").write_text(
+                "import json\n"
+                "def swallow_json(raw):\n"
+                "    try:\n"
+                "        return json.loads(raw)\n"
+                "    except (OSError, ValueError):\n"
+                "        return {}\n"
+                "def parse_port(raw):\n"
+                "    try:\n"
+                "        return int(raw)\n"
+                "    except ValueError:\n"
+                "        return 8080\n",
+                encoding="utf-8",
+            )
+            viols_a = audit_repo_rule0_invariants(root_a, use_cache=False)
+            self.assertEqual(len(viols_a), 1, viols_a)
+            self.assertIn("[SilentSwallower] src/loader.py:5 `except (OSError, ValueError):`", viols_a[0])
+            items_a, errs_a = find_silent_data_swallowers(root_a, ["src"])
+            self.assertEqual(errs_a, [])
+            self.assertEqual(len(items_a), 1)
+            self.assertEqual(items_a[0]["line"], 5)
+
+            root_b = Path(td) / "prof_b_json_ve"
+            (root_b / ".agents").mkdir(parents=True)
+            (root_b / "backend" / "app").mkdir(parents=True)
+            (root_b / "frontend" / "src").mkdir(parents=True)
+            (root_b / "AGENTS.md").write_text("# Clean Monorepo\n", encoding="utf-8")
+            (root_b / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "rule0": {
+                            "scan_dirs": ["backend/app", "frontend/src"],
+                            "strict_src_dirs": ["backend/app"],
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (root_b / "backend" / "app" / "api.py").write_text("OK = True\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(root_b), "init", "-b", "main"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(root_b), "config", "user.email", "t@e.com"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(root_b), "config", "user.name", "T"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(root_b), "add", "-A"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(root_b), "commit", "-m", "init"], check=True, capture_output=True)
+
+            (root_b / "backend" / "app" / "api.py").write_text(
+                "from json import load\n"
+                "def read_doc(fp):\n"
+                "    try:\n"
+                "        return load(fp)\n"
+                "    except ValueError:\n"
+                "        return None\n",
+                encoding="utf-8",
+            )
+            diff_b = audit_diff_rule0_invariants(root_b, base_ref="HEAD")
+            self.assertEqual(len(diff_b), 1, diff_b)
+            self.assertIn("[Diff SilentSwallower] backend/app/api.py:5 `except ValueError:`", diff_b[0])
 
 
 if __name__ == "__main__":
