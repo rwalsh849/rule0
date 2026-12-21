@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rule0"
-version = "0.19.0"
+version = "0.20.0"
 description = "Harness-agnostic Rule 0 AST/diff enforcement, Spec-Driven Iterative Development (SDID) spec guard, experiment ledger, and SDLC tooling."
 readme = "README.md"
 license = "Apache-2.0"
