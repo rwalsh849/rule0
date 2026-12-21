@@ -3049,6 +3049,125 @@ class TestRule0GuardDualProfile(unittest.TestCase):
                 self.assertEqual(rc_stamped, 0)
                 self.assertEqual(res_stamped, {})
 
+    def test_check_diff_enforces_spec_first_blocks_unspecd_and_allows_provisional_and_exempt_tiers(self) -> None:
+        profiles = (
+            ("profile_a", ["src", "scripts"], ["src"], "src"),
+            ("profile_b", ["backend/app", "frontend"], ["backend/app"], "backend/app"),
+        )
+        for label, scan_dirs, strict_dirs, strict_root in profiles:
+            with self.subTest(profile=label), tempfile.TemporaryDirectory() as td:
+                root = Path(td).resolve()
+                _init_git_repo(root, branch="main")
+                for rel in (
+                    ".agents",
+                    "spec/architecture",
+                    "spec/schemas",
+                    "spec/capabilities",
+                    "spec/decisions",
+                    "spec/contracts",
+                    f"{strict_root}/core",
+                    f"{strict_root}/research",
+                    f"{strict_root}/unowned",
+                ):
+                    (root / rel).mkdir(parents=True, exist_ok=True)
+                for d in scan_dirs:
+                    (root / d).mkdir(parents=True, exist_ok=True)
+                (root / ".agents" / "rule0.json").write_text(
+                    json.dumps(
+                        {
+                            "schema_version": "1.0",
+                            "rule0": {"scan_dirs": scan_dirs, "strict_src_dirs": strict_dirs},
+                            "spec": {
+                                "spec_dir": "spec",
+                                "workflow_mode": "spec_first",
+                                "spec_first_tiers": ["core"],
+                                "require_spec_touch_on_new_module": False,
+                            },
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                graph_path = root / "spec" / "architecture" / "system_graph.json"
+                base_graph = {
+                    "nodes": [
+                        {
+                            "id": "core_kernel",
+                            "name": "Core Kernel",
+                            "tier": "core",
+                            "purpose": "Core domain logic.",
+                            "depends_on": [],
+                            "forbidden_deps": [],
+                            "capabilities": ["CAP-001"],
+                            "module_globs": [f"{strict_root}/core/*.py"],
+                        },
+                        {
+                            "id": "research_lab",
+                            "name": "Research Lab",
+                            "tier": "eval",
+                            "purpose": "Exempt exploratory research tier.",
+                            "depends_on": [],
+                            "forbidden_deps": [],
+                            "capabilities": [],
+                            "module_globs": [f"{strict_root}/research/*.py"],
+                        },
+                    ]
+                }
+                graph_path.write_text(json.dumps(base_graph, indent=2), encoding="utf-8")
+                (root / "spec" / "capabilities" / "CAP-001.md").write_text(
+                    "---\nid: CAP-001\ntitle: Core Kernel\nstatus: active\nowner_node: core_kernel\ntier: core\n"
+                    "schemas: []\ndecisions: [DEC-001]\ncontracts: []\nsource_issues: []\nsource_prs: []\n---\n"
+                    "## Purpose & Behavior\nCore.\n## Fail-Closed Invariants\nStrict.\n## Abstract Operator Affordances\nCLI.\n",
+                    encoding="utf-8",
+                )
+                (root / "spec" / "decisions" / "DEC-001.md").write_text(
+                    "---\nid: DEC-001\ntitle: Core Provisional Design\nstatus: provisional\nevidence_refs: [issue:1]\n"
+                    'reopen_triggers: ["Requirements change"]\nanti_specs: []\ncapabilities: [CAP-001]\nsource_issues: [1]\nsource_prs: []\n---\n'
+                    "## Context & Evidence\nCtx.\n## Decision\nProvisional design.\n## Anti-Specs (Do Not Rebuild)\nNone.\n",
+                    encoding="utf-8",
+                )
+                (root / strict_root / "core" / "existing.py").write_text("def base_fn() -> int:\n    return 1\n", encoding="utf-8")
+                _git_commit_all(root, "chore: baseline spec with provisional DEC-001")
+
+                subprocess.run(["git", "-C", str(root), "checkout", "-b", "feat/spec-first"], check=True, capture_output=True, timeout=10.0)
+
+                # 1. Pre-existing provisional spec allows implementing new module under core + exempt eval tier module
+                (root / strict_root / "core" / "impl.py").write_text("def implemented_fn() -> int:\n    return 2\n", encoding="utf-8")
+                (root / strict_root / "research" / "exp.py").write_text("def probe() -> int:\n    return 3\n", encoding="utf-8")
+                _git_commit_all(root, "feat: implement against pre-existing provisional spec & exempt tier")
+                self.assertEqual(audit_diff_rule0_invariants(root, base_ref="main"), [])
+                self.assertEqual(audit_diff_rule0_invariants(root, staged=True), [])
+
+                # 2. Adding a new unspec'd strict_src module fails closed with [SpecFirstMissingSpec]
+                unowned_py = root / strict_root / "unowned" / "sneaky.py"
+                unowned_py.write_text("def unspecd() -> int:\n    return 4\n", encoding="utf-8")
+                _git_commit_all(root, "feat: unspecd module")
+                viols_unowned = audit_diff_rule0_invariants(root, base_ref="main")
+                self.assertTrue(any("[SpecFirstMissingSpec]" in v and "sneaky.py" in v for v in viols_unowned), viols_unowned)
+
+                # Verify CLI `--check-diff --base-ref main` also exits 1 with [SpecFirstMissingSpec]
+                cli_out = io.StringIO()
+                with redirect_stdout(cli_out):
+                    rc_fail = guard_main(["--repo-root", str(root), "--check-diff", "--base-ref", "main"])
+                self.assertEqual(rc_fail, 1)
+                self.assertIn("[SpecFirstMissingSpec]", cli_out.getvalue())
+
+                # 3. Removing unowned module but sneaking a brand-new CAP-002 in the same diff as core code also fails closed
+                unowned_py.unlink()
+                base_graph["nodes"][0]["capabilities"].append("CAP-002")
+                graph_path.write_text(json.dumps(base_graph, indent=2), encoding="utf-8")
+                (root / "spec" / "capabilities" / "CAP-002.md").write_text(
+                    "---\nid: CAP-002\ntitle: Same-PR Cap\nstatus: active\nowner_node: core_kernel\ntier: core\n"
+                    "schemas: []\ndecisions: []\ncontracts: []\nsource_issues: []\nsource_prs: []\n---\n"
+                    "## Purpose & Behavior\nCap2.\n## Fail-Closed Invariants\nStrict.\n## Abstract Operator Affordances\nCLI.\n",
+                    encoding="utf-8",
+                )
+                _git_commit_all(root, "feat: sneak CAP-002 in same diff")
+                viols_same_pr_cap = audit_diff_rule0_invariants(root, base_ref="main")
+                self.assertTrue(
+                    any("[SpecFirstMissingSpec]" in v and "CAP-002.md" in v for v in viols_same_pr_cap),
+                    viols_same_pr_cap,
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

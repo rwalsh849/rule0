@@ -1649,6 +1649,11 @@ def audit_diff_rule0_invariants(
     if cfg.spec.require_spec_touch_on_new_module:
         violations.extend(_audit_diff_new_module_spec_touch(root, cfg, eff_base=eff_base, staged=staged))
 
+    if cfg.spec.workflow_mode == "spec_first" and not staged:
+        from rule0.spec import audit_spec_first_diff
+
+        violations.extend(audit_spec_first_diff(root, base_ref=base_ref or eff_base, config=cfg))
+
     if r0.extra_checks_module:
         try:
             plugin = _load_extra_checks_plugin(root, r0.extra_checks_module)

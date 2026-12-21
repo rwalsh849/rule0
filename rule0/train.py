@@ -508,6 +508,7 @@ def run_promotion_sdid_gate(
     config: Optional[ProjectConfig] = None,
     base_ref: Optional[str] = None,
     check_api_drift: bool = False,
+    fail_on_unacked_accepted_amendment: bool = False,
     python_exe: Optional[str] = None,
     runner: CommandRunner = default_command_runner,
 ) -> Dict[str, Any]:
@@ -540,9 +541,37 @@ def run_promotion_sdid_gate(
         spec_cmd.append("--disallow-ambiguous-ownership")
     spec_cmd.extend(["--check-polyglot-roots", "--check-pending-fragments", "--fail-on-pending-fragments"])
     if check_api_drift:
-        spec_cmd.extend(["--check-api-drift", "--base-ref", eff_base_ref])
+        spec_cmd.append("--check-api-drift")
+    spec_cmd.extend(["--check-accepted-amendments", "--base-ref", eff_base_ref])
+    if fail_on_unacked_accepted_amendment:
+        spec_cmd.append("--fail-on-unacked-accepted-amendment")
+    spec_cmd.append("--json")
 
     spec_res = runner(spec_cmd, resolved_repo, None)
+    raw_out = (spec_res.stdout or "").strip()
+    spec_payload: Optional[Dict[str, Any]] = None
+    parse_error: Optional[str] = None
+    if raw_out:
+        try:
+            loaded = json.loads(raw_out)
+        except json.JSONDecodeError as exc:
+            parse_error = f"spec.py --json returned invalid JSON: {exc}"
+        else:
+            if isinstance(loaded, dict):
+                spec_payload = loaded
+            else:
+                parse_error = f"spec.py --json returned {type(loaded).__name__}, expected JSON object"
+    else:
+        parse_error = "spec.py --json produced empty stdout"
+
+    am_block = spec_payload.get("check_accepted_amendments") if isinstance(spec_payload, dict) else None
+    amended_accepted_specs: List[Dict[str, Any]] = (
+        list(am_block.get("amended_accepted_specs") or ()) if isinstance(am_block, dict) else []
+    )
+    conformance_promotions: List[Dict[str, Any]] = (
+        list(am_block.get("conformance_promotions") or ()) if isinstance(am_block, dict) else []
+    )
+
     if spec_res.returncode != 0:
         remediation = (
             f"Promotion SDID gate refused promotion. If unmerged fragments remain in {cfg.spec.pending_dir!r}, "
@@ -556,6 +585,38 @@ def run_promotion_sdid_gate(
                 "promotion_sdid_ok": False,
                 "spec_command": spec_cmd,
                 "remediation": remediation,
+                "amended_accepted_specs": amended_accepted_specs,
+                "conformance_promotions": conformance_promotions,
+            },
+        )
+    if spec_payload is None:
+        raise TrainSweepError(
+            f"Promotion SDID gate failed closed: {parse_error}",
+            details={
+                "stage": "promotion_sdid_gate",
+                "promotion_sdid_ok": False,
+                "spec_command": spec_cmd,
+            },
+        )
+    if not isinstance(am_block, dict):
+        raise TrainSweepError(
+            "Promotion SDID gate failed closed: spec.py --json output missing 'check_accepted_amendments' object.",
+            details={
+                "stage": "promotion_sdid_gate",
+                "promotion_sdid_ok": False,
+                "spec_command": spec_cmd,
+            },
+        )
+    if not am_block.get("ok", False):
+        raise TrainSweepError(
+            "Promotion SDID gate check_accepted_amendments failed: "
+            + "; ".join(str(e) for e in (am_block.get("errors") or ())),
+            details={
+                "stage": "promotion_sdid_gate",
+                "promotion_sdid_ok": False,
+                "spec_command": spec_cmd,
+                "amended_accepted_specs": amended_accepted_specs,
+                "conformance_promotions": conformance_promotions,
             },
         )
     return {
@@ -564,6 +625,9 @@ def run_promotion_sdid_gate(
         "command": spec_cmd,
         "base_ref": eff_base_ref,
         "check_api_drift": bool(check_api_drift),
+        "fail_on_unacked_accepted_amendment": bool(fail_on_unacked_accepted_amendment),
+        "amended_accepted_specs": amended_accepted_specs,
+        "conformance_promotions": conformance_promotions,
     }
 
 
@@ -581,6 +645,7 @@ def run_sweep(
     merge_main: bool = False,
     check_promotion_gate: bool = False,
     check_api_drift: bool = False,
+    fail_on_unacked_accepted_amendment: bool = False,
     base_ref: Optional[str] = None,
     drift_cap_prs: Optional[int] = None,
     repo_dir: Optional[Path] = None,
@@ -675,6 +740,7 @@ def run_sweep(
                 config=cfg,
                 base_ref=base_ref or str(sync_info["default_ref"]),
                 check_api_drift=check_api_drift,
+                fail_on_unacked_accepted_amendment=fail_on_unacked_accepted_amendment,
                 python_exe=py,
                 runner=runner,
             )
@@ -994,10 +1060,11 @@ def _should_run_promotion_sdid_gate(
     cfg: ProjectConfig,
     *,
     check_api_drift: bool,
+    fail_on_unacked_accepted_amendment: bool = False,
 ) -> bool:
     """Return True when SDID promotion-gate checks should run for ``resolved_repo``."""
     scfg = cfg.spec
-    if check_api_drift:
+    if check_api_drift or fail_on_unacked_accepted_amendment:
         return True
     if (
         scfg.enforce_promotion_sdid_gate
@@ -1017,6 +1084,7 @@ def promote_main(
     base: Optional[str] = None,
     dry_run: bool = False,
     check_api_drift: bool = False,
+    fail_on_unacked_accepted_amendment: bool = False,
     base_ref: Optional[str] = None,
     repo_dir: Optional[Path] = None,
     config: Optional[ProjectConfig] = None,
@@ -1129,12 +1197,18 @@ def promote_main(
         )
 
     promotion_gate_ok: Optional[bool]
-    if _should_run_promotion_sdid_gate(resolved_repo, cfg, check_api_drift=check_api_drift):
+    if _should_run_promotion_sdid_gate(
+        resolved_repo,
+        cfg,
+        check_api_drift=check_api_drift,
+        fail_on_unacked_accepted_amendment=fail_on_unacked_accepted_amendment,
+    ):
         promotion_gate = run_promotion_sdid_gate(
             repo_dir=resolved_repo,
             config=cfg,
             base_ref=default_ref,
             check_api_drift=check_api_drift,
+            fail_on_unacked_accepted_amendment=fail_on_unacked_accepted_amendment,
             python_exe=py,
             runner=runner,
         )
@@ -1145,6 +1219,7 @@ def promote_main(
             "reason": "no_spec_dir_or_sdid_gates",
         }
         promotion_gate_ok = None
+    amended_accepted_specs: List[Dict[str, Any]] = list(promotion_gate.get("amended_accepted_specs") or ())
 
     refs_info = discover_promotion_issue_references(
         repo_dir=resolved_repo,
@@ -1180,6 +1255,7 @@ def promote_main(
             "merged_prs": merged_prs,
             "promotion_gate_ok": promotion_gate_ok,
             "promotion_sdid_gate": promotion_gate,
+            "amended_accepted_specs": amended_accepted_specs,
             "pushed": False,
             "planned_resolve_issues": closing_issues,
             "resolved_issues": [],
@@ -1256,6 +1332,7 @@ def promote_main(
         "merged_prs": merged_prs,
         "promotion_gate_ok": promotion_gate_ok,
         "promotion_sdid_gate": promotion_gate,
+        "amended_accepted_specs": amended_accepted_specs,
         "pushed": pushed,
         "resolved_issues": resolved_issues,
         "already_resolved_issues": already_resolved_issues,
@@ -1277,6 +1354,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--check-promotion-gate", action="store_true", help="Run fail-closed SDID promotion gate checks before promoting <base> to the default branch")
     parser.add_argument("--promote-main", action="store_true", help="Explicitly fast-forward <base> onto <default_branch> after passing promotion gates and auto-resolve closing-keyword issues (supports --dry-run)")
     parser.add_argument("--check-api-drift", action="store_true", help="With --check-promotion-gate or --promote-main, also enforce spec.py --check-api-drift against --base-ref (or origin/<default_branch>)")
+    parser.add_argument("--fail-on-unacked-accepted-amendment", action="store_true", help="With --check-promotion-gate or --promote-main, fail closed if an already-accepted spec changed without evidence-backed rationale")
     parser.add_argument("--base-ref", default=None, help="Optional base git ref for --check-promotion-gate / --promote-main / --check-api-drift (default: origin/<default_branch>)")
     parser.add_argument("--drift-cap-prs", type=int, default=None)
     parser.add_argument("--repo-dir", default=".")
@@ -1296,6 +1374,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         parser.error("--prs is required unless --check-promotion-gate or --promote-main is specified")
     if args.check_api_drift and not (args.check_promotion_gate or args.promote_main):
         parser.error("--check-api-drift requires --check-promotion-gate or --promote-main")
+    if args.fail_on_unacked_accepted_amendment and not (args.check_promotion_gate or args.promote_main):
+        parser.error("--fail-on-unacked-accepted-amendment requires --check-promotion-gate or --promote-main")
     if args.base_ref and not (args.check_promotion_gate or args.promote_main):
         parser.error("--base-ref requires --check-promotion-gate or --promote-main")
     try:
@@ -1306,6 +1386,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 base=args.base,
                 dry_run=args.dry_run,
                 check_api_drift=args.check_api_drift,
+                fail_on_unacked_accepted_amendment=args.fail_on_unacked_accepted_amendment,
                 base_ref=args.base_ref,
                 repo_dir=repo_path,
                 config=cfg,
@@ -1316,6 +1397,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 config=cfg,
                 base_ref=args.base_ref,
                 check_api_drift=args.check_api_drift,
+                fail_on_unacked_accepted_amendment=args.fail_on_unacked_accepted_amendment,
             )
         else:
             summary = run_sweep(
@@ -1331,6 +1413,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 merge_main=args.merge_main,
                 check_promotion_gate=args.check_promotion_gate,
                 check_api_drift=args.check_api_drift,
+                fail_on_unacked_accepted_amendment=args.fail_on_unacked_accepted_amendment,
                 base_ref=args.base_ref,
                 drift_cap_prs=args.drift_cap_prs,
                 repo_dir=repo_path,

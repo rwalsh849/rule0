@@ -576,7 +576,7 @@ def _resolve_train_config_branches(
 
 def _parse_git_push_args(sub_args: Sequence[str]) -> Tuple[List[str], Dict[str, bool]]:
     """Parse ``git push`` refspecs and key flags (excluding the remote positional arg)."""
-    flags: Dict[str, bool] = {"tags": False, "mirror": False, "all": False, "delete": False}
+    flags: Dict[str, bool] = {"tags": False, "mirror": False, "all": False, "branches": False, "delete": False}
     has_repo_flag = False
     positionals: List[str] = []
     i = 0
@@ -604,6 +604,10 @@ def _parse_git_push_args(sub_args: Sequence[str]) -> Tuple[List[str], Dict[str, 
             continue
         if tok == "--all":
             flags["all"] = True
+            i += 1
+            continue
+        if tok == "--branches":
+            flags["branches"] = True
             i += 1
             continue
         if tok in ("-d", "--delete"):
@@ -641,9 +645,18 @@ def _check_raw_default_branch_push(
     )
 
     refspecs, flags = _parse_git_push_args(sub_args)
-    if flags["mirror"] and (train_mode_active or is_train_branch):
+    bulk_push_flag = (
+        "--mirror"
+        if flags["mirror"]
+        else "--all"
+        if flags["all"]
+        else "--branches"
+        if flags["branches"]
+        else None
+    )
+    if bulk_push_flag and (train_mode_active or is_train_branch):
         return (
-            f"[PR Integration Gate] Raw `git push --mirror` targeting default branch `{primary_default}` "
+            f"[PR Integration Gate] Raw `git push {bulk_push_flag}` targeting default branch `{primary_default}` "
             "is blocked while integration-train mode is active. "
             "Promote atomically via `python3 rule0/train.py --promote-main` (preview first with `--dry-run`)."
         )
