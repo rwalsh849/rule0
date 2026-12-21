@@ -1873,6 +1873,280 @@ class TestSpecGuard(unittest.TestCase):
             res_off = validate_spec(root, ledger_path=ledger)
             self.assertTrue(res_off["ok"], res_off["errors"])
 
+    def test_spec_graph_imports_no_phantom_paths_from_package_strict_src_dirs(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write_valid_spec_fixture(root, with_ledger=False)
+            (root / ".agents").mkdir(exist_ok=True)
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "rule0": {
+                            "scan_dirs": ["backend", "wiki_core"],
+                            "strict_src_dirs": ["backend/app", "wiki_core"],
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            graph_path = root / "spec" / "architecture" / "system_graph.json"
+            graph = json.loads(graph_path.read_text(encoding="utf-8"))
+            graph["nodes"] = [
+                {
+                    "id": "wiki_core_engine",
+                    "name": "Wiki Core",
+                    "tier": "core",
+                    "purpose": "Wiki core.",
+                    "depends_on": [],
+                    "forbidden_deps": ["serving_api_boundary"],
+                    "capabilities": ["CAP-001"],
+                    "module_globs": ["wiki_core/**"],
+                },
+                {
+                    "id": "serving_api_boundary",
+                    "name": "Serving API",
+                    "tier": "runtime",
+                    "purpose": "Serving API.",
+                    "depends_on": [],
+                    "forbidden_deps": [],
+                    "capabilities": [],
+                    "module_globs": ["backend/app/**"],
+                },
+            ]
+            graph_path.write_text(json.dumps(graph, indent=2), encoding="utf-8")
+
+            (root / "backend" / "app").mkdir(parents=True)
+            (root / "wiki_core").mkdir(parents=True)
+            (root / "backend" / "__init__.py").write_text("", encoding="utf-8")
+            (root / "backend" / "app" / "__init__.py").write_text("", encoding="utf-8")
+            (root / "backend" / "app" / "server.py").write_text("APP = 1\n", encoding="utf-8")
+            (root / "wiki_core" / "__init__.py").write_text("", encoding="utf-8")
+            (root / "wiki_core" / "sdk.py").write_text("SDK = 1\n", encoding="utf-8")
+            (root / "wiki_core" / "sub.py").write_text("def helper():\n    return 1\n", encoding="utf-8")
+            (root / "wiki_core" / "cli.py").write_text(
+                "from typing import Any\n"
+                "import requests\n"
+                "import wiki_core.sdk\n"
+                "from .sub import helper\n",
+                encoding="utf-8",
+            )
+
+            self.assertEqual(audit_spec_graph_imports(root), [])
+
+            (root / "wiki_core" / "bad.py").write_text(
+                "from backend.app import server\n",
+                encoding="utf-8",
+            )
+            viols = audit_spec_graph_imports(root)
+            self.assertTrue(viols)
+            self.assertTrue(
+                all("[SpecForbiddenImport]" in v and "wiki_core/bad.py" in v and "serving_api_boundary" in v for v in viols),
+                viols,
+            )
+            self.assertTrue(any("backend.app.server" in v for v in viols), viols)
+
+    def test_spec_graph_imports_subpackage_and_stdlib_shadowing_no_false_positive(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write_valid_spec_fixture(root, with_ledger=False)
+            (root / ".agents").mkdir(exist_ok=True)
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "rule0": {
+                            "scan_dirs": ["backend"],
+                            "strict_src_dirs": ["backend/app", "backend/pipeline"],
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            graph_path = root / "spec" / "architecture" / "system_graph.json"
+            graph = json.loads(graph_path.read_text(encoding="utf-8"))
+            graph["nodes"] = [
+                {
+                    "id": "mcp_interface",
+                    "name": "MCP Interface",
+                    "tier": "interface",
+                    "purpose": "MCP API.",
+                    "depends_on": [],
+                    "forbidden_deps": ["deploy_bridge", "sqlite_storage"],
+                    "capabilities": ["CAP-001"],
+                    "module_globs": ["backend/app/**"],
+                },
+                {
+                    "id": "deploy_bridge",
+                    "name": "Deploy Bridge",
+                    "tier": "infra",
+                    "purpose": "Deploy tooling.",
+                    "depends_on": [],
+                    "forbidden_deps": [],
+                    "capabilities": [],
+                    "module_globs": ["backend/pipeline/**"],
+                },
+                {
+                    "id": "sqlite_storage",
+                    "name": "SQLite Storage",
+                    "tier": "data",
+                    "purpose": "Forbidden stdlib sqlite3 boundary.",
+                    "depends_on": [],
+                    "forbidden_deps": [],
+                    "capabilities": [],
+                    "module_globs": ["sqlite3.py", "sqlite3/__init__.py"],
+                },
+            ]
+            graph_path.write_text(json.dumps(graph, indent=2), encoding="utf-8")
+
+            (root / "backend" / "app").mkdir(parents=True)
+            (root / "backend" / "pipeline").mkdir(parents=True)
+            (root / "backend" / "__init__.py").write_text("", encoding="utf-8")
+            (root / "backend" / "app" / "__init__.py").write_text("", encoding="utf-8")
+            pipe_init = root / "backend" / "pipeline" / "__init__.py"
+            pipe_init.write_text("", encoding="utf-8")
+            (root / "backend" / "pipeline" / "secrets.py").write_text("TOKEN = 'x'\n", encoding="utf-8")
+            (root / "backend" / "app" / "mcp.py").write_text("import secrets\n", encoding="utf-8")
+
+            self.assertEqual(audit_spec_graph_imports(root), [])
+
+            # Ancestor backend/__init__.py still disqualifies backend/pipeline as a sys.path root
+            pipe_init.unlink()
+            self.assertEqual(audit_spec_graph_imports(root), [])
+
+            # Real forbidden import and virtual stdlib boundary glob still fail closed
+            pipe_init.write_text("", encoding="utf-8")
+            (root / "backend" / "app" / "bad_secrets.py").write_text(
+                "from backend.pipeline import secrets\n", encoding="utf-8"
+            )
+            viols_secrets = audit_spec_graph_imports(root)
+            self.assertTrue(viols_secrets)
+            self.assertTrue(
+                all("[SpecForbiddenImport]" in v and "backend/app/bad_secrets.py" in v and "deploy_bridge" in v for v in viols_secrets),
+                viols_secrets,
+            )
+            self.assertTrue(any("backend.pipeline.secrets" in v for v in viols_secrets), viols_secrets)
+
+            (root / "backend" / "app" / "bad_sqlite.py").write_text(
+                "import sqlite3\n", encoding="utf-8"
+            )
+            viols_all = audit_spec_graph_imports(root)
+            self.assertTrue(
+                any(
+                    "[SpecForbiddenImport]" in v and "bad_sqlite.py" in v and "sqlite_storage" in v
+                    for v in viols_all
+                ),
+                viols_all,
+            )
+
+    def test_spec_graph_imports_non_package_source_root_stdlib_guard_and_pep517_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write_valid_spec_fixture(root, with_ledger=False)
+            (root / ".agents").mkdir(exist_ok=True)
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "rule0": {
+                            "scan_dirs": ["src", "backend"],
+                            "strict_src_dirs": ["src", "backend"],
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            graph_path = root / "spec" / "architecture" / "system_graph.json"
+            graph = json.loads(graph_path.read_text(encoding="utf-8"))
+            graph["nodes"] = [
+                {
+                    "id": "caller",
+                    "name": "Caller",
+                    "tier": "service",
+                    "purpose": "Caller.",
+                    "depends_on": [],
+                    "forbidden_deps": ["forbidden_secrets", "forbidden_pkg", "forbidden_backend"],
+                    "capabilities": ["CAP-001"],
+                    "module_globs": ["src/caller/**"],
+                },
+                {
+                    "id": "forbidden_secrets",
+                    "name": "Forbidden Secrets",
+                    "tier": "infra",
+                    "purpose": "Secrets helper.",
+                    "depends_on": [],
+                    "forbidden_deps": [],
+                    "capabilities": [],
+                    "module_globs": ["src/secrets.py"],
+                },
+                {
+                    "id": "forbidden_pkg",
+                    "name": "Forbidden Pkg",
+                    "tier": "domain",
+                    "purpose": "PEP 517 forbidden package.",
+                    "depends_on": [],
+                    "forbidden_deps": [],
+                    "capabilities": [],
+                    "module_globs": ["src/forbidden_pkg/**"],
+                },
+                {
+                    "id": "forbidden_backend",
+                    "name": "Forbidden Backend",
+                    "tier": "adapter",
+                    "purpose": "Backend forbidden module.",
+                    "depends_on": [],
+                    "forbidden_deps": [],
+                    "capabilities": [],
+                    "module_globs": ["backend/app/**"],
+                },
+            ]
+            graph_path.write_text(json.dumps(graph, indent=2), encoding="utf-8")
+
+            # Non-package source roots: neither src/ nor backend/ has __init__.py
+            (root / "src" / "caller").mkdir(parents=True)
+            (root / "src" / "forbidden_pkg").mkdir(parents=True)
+            (root / "backend" / "app").mkdir(parents=True)
+            (root / "src" / "secrets.py").write_text("SECRET = 1\n", encoding="utf-8")
+            (root / "src" / "forbidden_pkg" / "mod.py").write_text("def func():\n    return 1\n", encoding="utf-8")
+            (root / "backend" / "app" / "forbidden.py").write_text("def run():\n    return 1\n", encoding="utf-8")
+            (root / "src" / "caller" / "helper.py").write_text("OK = True\n", encoding="utf-8")
+            (root / "src" / "caller" / "main.py").write_text(
+                "import secrets\n"
+                "from typing import Any\n"
+                "import third_party_lib\n"
+                "from . import helper\n",
+                encoding="utf-8",
+            )
+
+            self.assertEqual(audit_spec_graph_imports(root), [])
+
+            (root / "src" / "caller" / "bad_pep517.py").write_text(
+                "from forbidden_pkg.mod import func\n", encoding="utf-8"
+            )
+            (root / "src" / "caller" / "bad_backend.py").write_text(
+                "from app.forbidden import run\n", encoding="utf-8"
+            )
+            (root / "src" / "caller" / "bad_explicit.py").write_text(
+                "import src.secrets\n", encoding="utf-8"
+            )
+            (root / "src" / "caller" / "bad_rel.py").write_text(
+                "from ..forbidden_pkg import mod\n", encoding="utf-8"
+            )
+
+            viols = audit_spec_graph_imports(root)
+            self.assertTrue(
+                any("bad_pep517.py" in v and "forbidden_pkg" in v for v in viols), viols
+            )
+            self.assertTrue(
+                any("bad_backend.py" in v and "forbidden_backend" in v for v in viols), viols
+            )
+            self.assertTrue(
+                any("bad_explicit.py" in v and "forbidden_secrets" in v for v in viols), viols
+            )
+            self.assertTrue(
+                any("bad_rel.py" in v and "forbidden_pkg" in v for v in viols), viols
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -10,6 +10,7 @@ import fnmatch
 import os
 from pathlib import Path
 import re
+import sys
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from rule0._spec_yaml import (
@@ -126,24 +127,52 @@ def _walk_spec_py_files(base_dir: Path, skip_dirs: Set[str]) -> List[Path]:
     return _walk_spec_source_files(base_dir, skip_dirs, (".py",))
 
 
+def _is_non_package_source_root(root: Path, norm_root: str) -> bool:
+    """Return True only when ``norm_root`` is a repo-local directory with no ``__init__.py`` on itself or ancestors."""
+    parts = [p for p in norm_root.replace("\\", "/").split("/") if p]
+    if not parts or any(p in (".", "..") for p in parts):
+        return False
+    cand_dir = root.joinpath(*parts)
+    if not cand_dir.is_dir():
+        return False
+    try:
+        ensure_path_inside_root(cand_dir, root, source="source_roots")
+    except SpecGuardError:
+        return False
+    cur = root
+    for part in parts:
+        cur = cur / part
+        if (cur / "__init__.py").is_file():
+            return False
+    return True
+
+
 def _module_to_candidate_relpaths(
     mod_name: str,
     source_roots: Sequence[str] = (),
+    *,
+    repo_root: Optional[Path] = None,
+    is_relative: bool = False,
 ) -> Tuple[str, ...]:
     parts = [p for p in mod_name.split(".") if p]
     if not parts:
         return ()
     joined = "/".join(parts)
     candidates: List[str] = [f"{joined}.py", f"{joined}/__init__.py"]
+    if is_relative or not source_roots or parts[0] in sys.stdlib_module_names:
+        return tuple(candidates)
     seen: Set[str] = set(candidates)
     for raw_root in source_roots:
         prefix = str(raw_root or "").replace("\\", "/").strip("/")
         if not prefix or prefix == ".":
             continue
         for cand in (f"{prefix}/{joined}.py", f"{prefix}/{joined}/__init__.py"):
-            if cand not in seen:
-                seen.add(cand)
-                candidates.append(cand)
+            if cand in seen:
+                continue
+            if repo_root is not None and not (repo_root / cand).is_file():
+                continue
+            seen.add(cand)
+            candidates.append(cand)
     return tuple(candidates)
 
 
@@ -222,7 +251,12 @@ def audit_spec_graph_imports_impl(
     source_roots: List[str] = []
     for raw_src_root in (*cfg.rule0.strict_src_dirs, *cfg.rule0.scan_dirs):
         norm_root = str(raw_src_root or "").replace("\\", "/").strip("/")
-        if norm_root and norm_root != "." and norm_root not in source_roots:
+        if (
+            norm_root
+            and norm_root != "."
+            and norm_root not in source_roots
+            and _is_non_package_source_root(root, norm_root)
+        ):
             source_roots.append(norm_root)
 
     violations: List[str] = []
@@ -248,29 +282,35 @@ def audit_spec_graph_imports_impl(
             continue
 
         for node in ast.walk(tree):
-            imported_mods: List[Tuple[int, str]] = []
+            imported_mods: List[Tuple[int, str, bool]] = []
             if isinstance(node, ast.Import):
                 for alias in node.names:
-                    imported_mods.append((node.lineno, alias.name))
+                    imported_mods.append((node.lineno, alias.name, False))
             elif isinstance(node, ast.ImportFrom):
                 lvl = int(getattr(node, "level", 0) or 0)
+                is_rel = lvl > 0
                 base_mod = (
                     _resolve_relative_import_module(rel, lvl, node.module)
-                    if lvl > 0
+                    if is_rel
                     else (node.module or "")
                 )
                 if base_mod:
-                    imported_mods.append((node.lineno, base_mod))
+                    imported_mods.append((node.lineno, base_mod, is_rel))
                     for alias in node.names:
                         if alias.name != "*":
-                            imported_mods.append((node.lineno, f"{base_mod}.{alias.name}"))
+                            imported_mods.append((node.lineno, f"{base_mod}.{alias.name}", is_rel))
 
-            for lineno, mod in imported_mods:
+            for lineno, mod, is_rel in imported_mods:
                 line_txt = lines[lineno - 1] if 1 <= lineno <= len(lines) else ""
                 if _RULE0_OK_RE.search(line_txt):
                     continue
                 dst_nodes: Set[str] = set()
-                for cand_rel in _module_to_candidate_relpaths(mod, source_roots=source_roots):
+                for cand_rel in _module_to_candidate_relpaths(
+                    mod,
+                    source_roots=source_roots,
+                    repo_root=root,
+                    is_relative=is_rel,
+                ):
                     dst_nodes.update(_matching_nodes(cand_rel))
                 if not dst_nodes:
                     continue
