@@ -131,3 +131,36 @@ python3 <rule0>/rule0/spec.py --repo-root . --context-for <path_or_id> [--includ
 
 - Accepts file paths (matched against node `module_globs` even before a new file exists on disk, or exact `CAP-*` / `DEC-*` / `schema` / `contract` paths) as well as exact node, `CAP-*`, or `DEC-*` IDs (repeatable).
 - Returns only the owning node(s), direct `depends_on` / `dependent_nodes`, `forbidden_deps` (with their `module_globs`) / `forbidden_by`, relevant `CAP-*`, `DEC-*`, `anti_specs`, `pending_decisions` / `open_questions`, and referenced schemas/contracts. Fails closed on unknown targets, path escapes, or invalid spec state.
+
+---
+
+## 7. Per-PR `spec/pending/` Fragments, Merge-Order `--defrag` & Promotion-Gate Sync
+
+In multi-worker rolling-train sessions targeting `integrate/train`, parallel PRs can avoid merge conflicts on compiled `SPEC_INDEX.md` / `spec_graph.json` and shared `DEC-*.md` / `CAP-*.md` files by dropping a per-PR fragment under `<pending_dir>/<slug>.md` (configured via `spec.pending_dir`, default `spec/pending`).
+
+### Fragment Schema (`<pending_dir>/<slug>.md`)
+Strict YAML-subset frontmatter (unknown keys fail closed):
+- `kind`: `"delta"` | `"no_spec_change"` (required)
+- `targets`: list of existing spec IDs (`CAP-*`, `DEC-*`, `CONTRACT-*`, `HAZ-*`, or `system_graph.json` node IDs); required non-empty for `delta`, optional/empty for `no_spec_change`
+- `source_pr`: optional positive integer or ticket key (used for provenance and non-git fallback ordering)
+- `diff_sha256`: required 64-char lowercase hex SHA-256 for `no_spec_change` (computed via `compute_pending_diff_sha256()` excluding `<pending_dir>`); verified when `--base-ref` is passed to `--check-pending-fragments`
+- `rationale`: required non-empty string for `no_spec_change`
+- Optional structured append lists (`delta` only): `evidence_refs`, `anti_specs`, `reopen_triggers`, `source_issues`, `source_prs`
+- Optional Markdown body: prose delta notes for `CAP-*` / `CONTRACT-*` / `DEC-*`
+
+### Mechanical Validation & Merge-Order `--defrag`
+- `rule0/spec.py --repo-root . --check-pending-fragments [--base-ref <ref>]`: validates fragment schema, target ID existence, path confinement, and (when `--base-ref` is set) `no_spec_change` diff-SHA-256 freshness.
+- `rule0/spec.py --repo-root . --defrag [--dry-run]`:
+  1. Orders fragments by **Git first-parent merge/commit order** (`git log -m --first-parent --reverse --diff-filter=A --format= --name-only -- <pending_dir>`), falling back deterministically to `(source_pr, filename)` only for untracked/non-git files.
+  2. Deterministically folds structured append lists (`evidence_refs`, `anti_specs`, `reopen_triggers`, `source_issues`, `source_prs`) into target `DEC-*.md` / `CAP-*.md` / `HAZ-*.md` frontmatter (deduplicated, preserving merge order), removes folded purely-structured and validated `no_spec_change` fragments, and atomically recompiles `spec_graph.json` + `SPEC_INDEX.md` (rolling back target writes if recompilation fails).
+  3. Any fragment carrying a non-empty prose body is **never** silently deleted or overwritten — it is reported in `manual_review_required` (exiting non-zero unless `--dry-run`) so an operator or LLM defrag pass folds the prose safely before deleting the fragment.
+- `rule0/spec.py --repo-root . --fail-on-pending-fragments`: fails closed with `[SpecPendingFragments]` if any unmerged fragment remains in `<pending_dir>`.
+
+### Promotion-Gate SDID Sync (`rule0/train.py`)
+Opt in via `.agents/rule0.json` under `spec`:
+- `pending_dir`: default `"spec/pending"`
+- `enforce_declared_depends_on`: default `false` (automatically enables `--strict-undeclared-deps` in `--check-graph-imports`)
+- `enforce_polyglot_roots`: default `false` (automatically enables `--check-polyglot-roots` in `--check` / `--check-module-coverage` and promotion gates)
+- `enforce_promotion_sdid_gate`: default `false` (enables fail-closed SDID promotion gating in `rule0/train.py --merge-main` and standalone `rule0/train.py --check-promotion-gate`)
+
+When triggered, `rule0/train.py` runs `spec.py --check --check-index-fresh --check-graph-imports [--strict-undeclared-deps] --check-module-coverage [--disallow-ambiguous-ownership] [--check-polyglot-roots] --fail-on-pending-fragments` (plus `--check-api-drift --base-ref <default_ref>` when `--check-api-drift` is opted in), refusing promotion and rolling back cleanly if any check fails.

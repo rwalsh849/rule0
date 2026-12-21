@@ -39,12 +39,16 @@ from rule0._spec_analysis import (
     audit_spec_module_coverage_impl,
     audit_unmapped_source_roots_impl,
     build_spec_context_from_validated,
+    check_no_pending_fragments_impl,
+    compute_pending_diff_sha256,
     compute_spec_diff_sha256,
+    defrag_pending_fragments_impl,
     group_hazards_by_node as _group_hazards_by_node,
     match_module_glob,
     md_cell as _md_cell,
     render_context_markdown,
     render_hazards_markdown,
+    validate_pending_fragments_impl,
 )
 from rule0._spec_yaml import (
     ParsedMarkdownSpec,
@@ -917,74 +921,18 @@ def _resolve_ledger_paths(
     return resolved_files
 
 
-def _extract_canonical_ledger_status(
-    row: Mapping[str, Any],
-    *,
-    ctx: str,
-    valid_statuses: frozenset[str],
-) -> Tuple[Optional[str], Optional[str]]:
-    raw_status = row.get("status")
-    has_outcome = "outcome" in row and row["outcome"] is not None
-    raw_outcome = row.get("outcome")
-
-    if raw_status is None:
-        if has_outcome:
-            return None, (
-                f"[LedgerSchemaDrift] {ctx}: uses 'outcome': {raw_outcome!r} without canonical 'status' field; "
-                "migrate to canonical 'status'"
-            )
-        return None, (
-            f"[LedgerSchemaDrift] {ctx}: missing required canonical 'status' field "
-            f"(expected one of {sorted(valid_statuses)})"
-        )
-    if not isinstance(raw_status, str):
-        return None, f"[LedgerSchemaDrift] {ctx}: field 'status' must be a string, got {type(raw_status).__name__}"
-
-    status = raw_status.strip()
-    if not status:
-        if has_outcome:
-            return None, (
-                f"[LedgerSchemaDrift] {ctx}: uses 'outcome': {raw_outcome!r} with blank 'status' field; "
-                "migrate to canonical 'status'"
-            )
-        return None, (
-            f"[LedgerSchemaDrift] {ctx}: blank canonical 'status' field "
-            f"(expected one of {sorted(valid_statuses)})"
-        )
-    if status not in valid_statuses:
-        if status.lower() in valid_statuses:
-            return None, (
-                f"[LedgerSchemaDrift] {ctx}: non-canonical status casing {raw_status!r}; "
-                f"use lowercase 'status': {status.lower()!r}"
-            )
-        return None, (
-            f"[LedgerSchemaDrift] {ctx}: invalid canonical 'status' {raw_status!r} "
-            f"(expected one of {sorted(valid_statuses)})"
-        )
-
-    if has_outcome:
-        if not isinstance(raw_outcome, str):
-            return status, (
-                f"[LedgerSchemaDrift] {ctx}: field 'outcome' must be a string when present, "
-                f"got {type(raw_outcome).__name__}"
-            )
-        outcome = raw_outcome.strip()
-        if outcome and outcome.lower() in valid_statuses and outcome != status:
-            return status, (
-                f"[LedgerSchemaDrift] {ctx}: carries 'outcome': {raw_outcome!r} conflicting with canonical "
-                f"'status': {status!r}; align to canonical 'status' field"
-            )
-
-    return status, None
-
-
 def _load_ledger_outcomes(
     ledger_files: Sequence[Path],
     errors: List[str],
     *,
     check_prf1: bool = True,
 ) -> Dict[str, Set[str]]:
-    from rule0.ledger import VALID_RUN_STATUSES, check_metrics_prf1_consistency, load_ledger_entries
+    from rule0.ledger import (
+        VALID_RUN_STATUSES,
+        check_metrics_prf1_consistency,
+        load_ledger_entries,
+        validate_ledger_row_status,
+    )
 
     outcomes: Dict[str, Set[str]] = {}
     for lp in ledger_files:
@@ -999,13 +947,12 @@ def _load_ledger_outcomes(
         for idx, row in enumerate(rows, start=1):
             rid = str(row["run_id"]).strip()
             row_label = f"{lp.name} Row {idx} ({rid})"
-            status_val, drift_err = _extract_canonical_ledger_status(
+            status_val, status_issues = validate_ledger_row_status(
                 row,
-                ctx=row_label,
+                row_label=row_label,
                 valid_statuses=VALID_RUN_STATUSES,
             )
-            if drift_err is not None:
-                errors.append(drift_err)
+            errors.extend(status_issues)
             bucket = outcomes.setdefault(rid, set())
             if status_val:
                 bucket.add(status_val)
@@ -1683,11 +1630,36 @@ def check_index_fresh(
 
 
 def audit_spec_graph_imports(
-    repo_root: Path, *, spec_dir: Optional[str] = None, config: Optional[ProjectConfig] = None, strict_undeclared_deps: bool = False,
+    repo_root: Path, *, spec_dir: Optional[str] = None, config: Optional[ProjectConfig] = None, strict_undeclared_deps: Optional[bool] = None,
 ) -> List[str]:
     """Enforce `system_graph.json` `forbidden_deps` (and optional strict `depends_on`) against Python AST imports."""
     return audit_spec_graph_imports_impl(
         repo_root, validate_system_graph_fn=_validate_system_graph, spec_dir=spec_dir, config=config, strict_undeclared_deps=strict_undeclared_deps,
+    )
+
+
+def validate_pending_fragments(
+    repo_root: Path, *, spec_dir: Optional[str] = None, pending_dir: Optional[str] = None, base_ref: Optional[str] = None, config: Optional[ProjectConfig] = None,
+) -> Dict[str, Any]:
+    """Validate all per-PR fragments under `<pending_dir>` fail-closed."""
+    return validate_pending_fragments_impl(
+        repo_root, validate_spec_fn=validate_spec, spec_dir=spec_dir, pending_dir=pending_dir, base_ref=base_ref, config=config,
+    )
+
+
+def check_no_pending_fragments(
+    repo_root: Path, *, spec_dir: Optional[str] = None, pending_dir: Optional[str] = None, config: Optional[ProjectConfig] = None,
+) -> List[str]:
+    """Fail closed with `[SpecPendingFragments]` if any unmerged fragment remains in `<pending_dir>`."""
+    return check_no_pending_fragments_impl(repo_root, spec_dir=spec_dir, pending_dir=pending_dir, config=config)
+
+
+def defrag_pending_fragments(
+    repo_root: Path, *, spec_dir: Optional[str] = None, pending_dir: Optional[str] = None, dry_run: bool = False, config: Optional[ProjectConfig] = None,
+) -> Dict[str, Any]:
+    """Fold pending fragments in Git merge/commit order into `spec/` and recompile indexes."""
+    return defrag_pending_fragments_impl(
+        repo_root, validate_spec_fn=validate_spec, compile_index_fn=compile_index, spec_dir=spec_dir, pending_dir=pending_dir, dry_run=dry_run, config=config,
     )
 
 
@@ -1806,9 +1778,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--check-graph-imports", action="store_true", help="Enforce system_graph.json forbidden_deps against Python AST imports using node module_globs")
     parser.add_argument("--strict-undeclared-deps", action="store_true", help="With --check-graph-imports, also fail closed on cross-node imports not declared in depends_on")
     parser.add_argument("--check-api-drift", action="store_true", help="Fail closed when owned modules add public functions/classes or change UPPER_SNAKE_CASE constants without spec sync")
-    parser.add_argument("--base-ref", type=str, default=None, help="Base git ref for --check-api-drift (resolved via git merge-base <ref> HEAD)")
+    parser.add_argument("--base-ref", type=str, default=None, help="Base git ref for --check-api-drift or --check-pending-fragments (resolved via git merge-base <ref> HEAD)")
     parser.add_argument("--no-spec-change-manifest", type=str, default=None, help="Optional diff-SHA-256-bound JSON manifest acknowledging no_spec_change (default: <spec_dir>/.sdid_ack.json)")
     parser.add_argument("--check-polyglot-roots", action="store_true", help="Fail closed when top-level polyglot source roots contain unmapped non-Python source files")
+    parser.add_argument("--pending-dir", type=str, default=None, help="Pending fragments directory relative to --repo-root (default: spec.pending_dir or <spec_dir>/pending)")
+    parser.add_argument("--check-pending-fragments", action="store_true", help="Validate per-PR pending spec fragments under <pending_dir> fail-closed")
+    parser.add_argument("--fail-on-pending-fragments", action="store_true", help="Fail closed with [SpecPendingFragments] if any unmerged fragment remains in <pending_dir>")
+    parser.add_argument("--defrag", action="store_true", help="Fold pending fragments in Git merge/commit order into spec/ and recompile indexes")
+    parser.add_argument("--dry-run", action="store_true", help="With --defrag, preview merge order, structured folds, and manual-review fragments without modifying files")
     parser.add_argument(
         "--check-module-coverage",
         action="store_true",
@@ -1857,8 +1834,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         parser.error("--strict-undeclared-deps requires --check-graph-imports")
     if args.check_api_drift and not args.base_ref:
         parser.error("--check-api-drift requires --base-ref")
-    if (args.base_ref or args.no_spec_change_manifest) and not args.check_api_drift:
-        parser.error("--base-ref and --no-spec-change-manifest require --check-api-drift")
+    if args.base_ref and not (args.check_api_drift or args.check_pending_fragments):
+        parser.error("--base-ref requires --check-api-drift or --check-pending-fragments")
+    if args.no_spec_change_manifest and not args.check_api_drift:
+        parser.error("--no-spec-change-manifest requires --check-api-drift")
+    if args.dry_run and not args.defrag:
+        parser.error("--dry-run requires --defrag")
     if args.include_bodies and not args.context_for:
         parser.error("--include-bodies requires --context-for")
 
@@ -1873,6 +1854,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             args.check_module_coverage,
             args.check_api_drift,
             args.check_polyglot_roots,
+            args.check_pending_fragments,
+            args.fail_on_pending_fragments,
+            args.defrag,
             args.pending_decisions,
             args.fail_on_blocking_decisions is not None,
             bool(args.context_for),
@@ -1881,7 +1865,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         parser.error(
             "Specify at least one action: --check, --hazards, --compile-index, --check-index-fresh, "
             "--coverage-report, --check-graph-imports, --check-module-coverage, --check-api-drift, "
-            "--check-polyglot-roots, --pending-decisions, --fail-on-blocking-decisions, or --context-for"
+            "--check-polyglot-roots, --check-pending-fragments, --fail-on-pending-fragments, --defrag, "
+            "--pending-decisions, --fail-on-blocking-decisions, or --context-for"
         )
 
     root = Path(args.repo_root).resolve()
@@ -2072,7 +2057,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.check_graph_imports:
         _record_audit(
             "check_graph_imports",
-            audit_spec_graph_imports(root, spec_dir=eff_spec_dir, config=cfg, strict_undeclared_deps=args.strict_undeclared_deps),
+            audit_spec_graph_imports(root, spec_dir=eff_spec_dir, config=cfg, strict_undeclared_deps=True if args.strict_undeclared_deps else None),
             f"OK: 0 spec forbidden_deps import violations in {root}",
         )
     if args.check_api_drift:
@@ -2081,7 +2066,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             audit_spec_api_drift(root, base_ref=args.base_ref, spec_dir=eff_spec_dir, no_spec_change_manifest=args.no_spec_change_manifest, config=cfg),
             f"OK: 0 spec API/constant drift violations against {args.base_ref}",
         )
-    if args.check_polyglot_roots:
+    if args.check_polyglot_roots or (cfg.spec.enforce_polyglot_roots and (args.check or args.check_module_coverage)):
         _record_audit(
             "check_polyglot_roots",
             audit_unmapped_source_roots(root, spec_dir=eff_spec_dir, config=cfg),
@@ -2093,6 +2078,37 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             audit_spec_module_coverage(root, spec_dir=eff_spec_dir, config=cfg, check_ambiguous=True if args.disallow_ambiguous_ownership else None),
             f"OK: 0 spec module coverage violations in {root}",
         )
+    if args.check_pending_fragments:
+        p_res = validate_pending_fragments(root, spec_dir=eff_spec_dir, pending_dir=args.pending_dir, base_ref=args.base_ref, config=cfg)
+        if not p_res["ok"]:
+            exit_code = 1
+        if args.json:
+            json_payload["check_pending_fragments"] = p_res
+        elif p_res["ok"]:
+            print(f"OK: {len(p_res['fragments'])} pending fragment(s) validated in {p_res['pending_dir']}")
+        else:
+            for err in p_res["errors"]:
+                print(f"SPEC VIOLATION: {err}")
+    if args.fail_on_pending_fragments:
+        _record_audit(
+            "fail_on_pending_fragments",
+            check_no_pending_fragments(root, spec_dir=eff_spec_dir, pending_dir=args.pending_dir, config=cfg),
+            f"OK: 0 pending fragments remain in {args.pending_dir or cfg.spec.pending_dir}",
+        )
+    if args.defrag:
+        d_res = defrag_pending_fragments(root, spec_dir=eff_spec_dir, pending_dir=args.pending_dir, dry_run=args.dry_run, config=cfg)
+        if not d_res["ok"]:
+            exit_code = 1
+        if args.json:
+            json_payload["defrag"] = d_res
+        else:
+            for err in d_res["errors"]:
+                print(f"SPEC VIOLATION: {err}")
+            for item in d_res["manual_review_required"]:
+                print(f"MANUAL REVIEW REQUIRED: {item['path']} (targets={item['targets']}): {item['reason']}")
+            if d_res["ok"]:
+                mode = "DRY RUN" if args.dry_run else "DEFRAG OK"
+                print(f"{mode}: folded={len(d_res['folded_fragments'])}, cleared_no_spec_change={len(d_res['cleared_no_spec_change'])}, manual_review={len(d_res['manual_review_required'])}")
 
     if args.context_for:
         ctx = query_spec_context(

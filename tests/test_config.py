@@ -610,6 +610,54 @@ class TestConfig(unittest.TestCase):
                 with self.assertRaises(ConfigError, msg=f"Expected ConfigError for {bad_rule0!r}"):
                     load_config(root, require_config=True)
 
+    def test_sdid_pending_and_promotion_gate_config_validation(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cfg_path = root / ".agents" / "rule0.json"
+            cfg_path.parent.mkdir(parents=True)
+
+            # Conservative defaults when omitted
+            cfg_path.write_text(json.dumps({"schema_version": "1.0", "spec": {}}), encoding="utf-8")
+            default_spec = load_config(root, require_config=True).spec
+            self.assertEqual(default_spec.pending_dir, "spec/pending")
+            self.assertFalse(default_spec.enforce_declared_depends_on)
+            self.assertFalse(default_spec.enforce_polyglot_roots)
+            self.assertFalse(default_spec.enforce_promotion_sdid_gate)
+
+            # Explicit valid values
+            cfg_path.write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "spec": {
+                            "pending_dir": "spec/fragments",
+                            "enforce_declared_depends_on": True,
+                            "enforce_polyglot_roots": True,
+                            "enforce_promotion_sdid_gate": True,
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            explicit_spec = load_config(root, require_config=True).spec
+            self.assertEqual(explicit_spec.pending_dir, "spec/fragments")
+            self.assertTrue(explicit_spec.enforce_declared_depends_on)
+            self.assertTrue(explicit_spec.enforce_polyglot_roots)
+            self.assertTrue(explicit_spec.enforce_promotion_sdid_gate)
+
+            # Fail-closed validation on bad types/values
+            for bad_spec in (
+                {"pending_dir": ""},
+                {"pending_dir": "   "},
+                {"pending_dir": 42},
+                {"enforce_declared_depends_on": "true"},
+                {"enforce_polyglot_roots": 1},
+                {"enforce_promotion_sdid_gate": "yes"},
+            ):
+                cfg_path.write_text(json.dumps({"schema_version": "1.0", "spec": bad_spec}), encoding="utf-8")
+                with self.assertRaises(ConfigError, msg=f"Expected ConfigError for {bad_spec!r}"):
+                    load_config(root, require_config=True)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -143,14 +143,18 @@
     "spec": {
       "type": "object",
       "additionalProperties": false,
-      "description": "SDID spec_dir, ledger_paths globs, source_extensions, graph-import/coverage gates, and require_spec_touch_on_new_module.",
+      "description": "SDID spec_dir, pending_dir, ledger_paths globs, source_extensions, graph-import/coverage/polyglot/promotion gates, and require_spec_touch_on_new_module.",
       "properties": {
         "spec_dir": { "type": "string", "default": "spec" },
+        "pending_dir": { "type": "string", "default": "spec/pending" },
         "ledger_paths": { "type": "array", "items": { "type": "string" }, "default": [] },
         "source_extensions": { "type": "array", "items": { "type": "string" }, "default": [".py"] },
         "enforce_graph_imports": { "type": "boolean", "default": false },
+        "enforce_declared_depends_on": { "type": "boolean", "default": false },
         "enforce_module_coverage": { "type": "boolean", "default": false },
         "enforce_unique_module_ownership": { "type": "boolean", "default": false },
+        "enforce_polyglot_roots": { "type": "boolean", "default": false },
+        "enforce_promotion_sdid_gate": { "type": "boolean", "default": false },
         "module_coverage_ignore_globs": { "type": "array", "items": { "type": "string" }, "default": ["**/__init__.py"] },
         "require_spec_touch_on_new_module": { "type": "boolean", "default": false },
         "hazards_dir": { "type": ["string", "null"], "default": null }
