@@ -1,0 +1,201 @@
+{
+  "title": "Compiled SDID Spec Graph Index (spec/spec_graph.json)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "spec_dir",
+    "nodes",
+    "schemas",
+    "capabilities",
+    "decisions",
+    "contracts",
+    "anti_specs",
+    "pending_decisions",
+    "coverage"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "enum": ["1.0"]
+    },
+    "spec_dir": {
+      "type": "string",
+      "minLength": 1
+    },
+    "nodes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "name", "tier", "purpose", "depends_on", "forbidden_deps", "capabilities", "module_globs"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "name": { "type": "string", "minLength": 1 },
+          "tier": {
+            "type": "string",
+            "enum": ["core", "domain", "service", "adapter", "interface", "runtime", "infra", "data", "eval", "tooling"]
+          },
+          "purpose": { "type": "string", "minLength": 1 },
+          "depends_on": { "type": "array", "items": { "type": "string" } },
+          "forbidden_deps": { "type": "array", "items": { "type": "string" } },
+          "capabilities": { "type": "array", "items": { "type": "string" } },
+          "module_globs": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    "schemas": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "title", "type", "properties"],
+        "properties": {
+          "path": { "type": "string", "minLength": 1 },
+          "title": { "type": "string", "minLength": 1 },
+          "type": { "type": "string", "minLength": 1 },
+          "properties": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    "capabilities": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "path", "title", "status", "owner_node", "tier", "schemas", "decisions", "contracts", "source_issues", "source_prs"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "path": { "type": "string", "minLength": 1 },
+          "title": { "type": "string", "minLength": 1 },
+          "status": { "type": "string", "minLength": 1 },
+          "owner_node": { "type": "string", "minLength": 1 },
+          "tier": {
+            "type": "string",
+            "enum": ["core", "domain", "service", "adapter", "interface", "runtime", "infra", "data", "eval", "tooling"]
+          },
+          "schemas": { "type": "array", "items": { "type": "string" } },
+          "decisions": { "type": "array", "items": { "type": "string" } },
+          "contracts": { "type": "array", "items": { "type": "string" } },
+          "source_issues": { "type": "array", "items": { "type": "string" } },
+          "source_prs": { "type": "array", "items": { "type": "string" } },
+          "verification_tests": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    "decisions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "path", "title", "status", "capabilities", "evidence_refs", "reopen_triggers", "anti_specs", "source_issues", "source_prs"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "path": { "type": "string", "minLength": 1 },
+          "title": { "type": "string", "minLength": 1 },
+          "status": { "type": "string", "minLength": 1 },
+          "capabilities": { "type": "array", "items": { "type": "string" } },
+          "evidence_refs": { "type": "array", "items": { "type": "string" } },
+          "reopen_triggers": { "type": "array", "items": { "type": "string" } },
+          "anti_specs": { "type": "array", "items": { "type": "string" } },
+          "source_issues": { "type": "array", "items": { "type": "string" } },
+          "source_prs": { "type": "array", "items": { "type": "string" } },
+          "verification_tests": { "type": "array", "items": { "type": "string" } },
+          "default_in_code": { "type": "string" },
+          "blocking_for": { "type": "string", "enum": ["none", "preprod", "release"] },
+          "options": { "type": "array", "items": { "type": "string" } },
+          "tracking_issue": { "type": ["string", "null"] },
+          "open_questions": { "type": "array", "items": { "type": "object" } }
+        }
+      }
+    },
+    "contracts": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "anti_specs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["decision_id", "status", "anti_spec"],
+        "properties": {
+          "decision_id": { "type": "string", "minLength": 1 },
+          "status": { "type": "string", "minLength": 1 },
+          "anti_spec": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "pending_decisions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["decision_id", "kind", "item_id", "summary", "blocking_for", "default_in_code", "options"],
+        "properties": {
+          "decision_id": { "type": "string", "minLength": 1 },
+          "kind": { "type": "string", "minLength": 1 },
+          "item_id": { "type": "string", "minLength": 1 },
+          "summary": { "type": "string" },
+          "blocking_for": { "type": "string", "enum": ["none", "preprod", "release"] },
+          "default_in_code": { "type": "string" },
+          "options": { "type": "array", "items": { "type": "string" } },
+          "tracking_issue": { "type": ["string", "null"] }
+        }
+      }
+    },
+    "coverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["issue_count", "issues", "pr_count", "prs", "source_issues", "source_prs"],
+      "properties": {
+        "issue_count": { "type": "integer", "minimum": 0 },
+        "pr_count": { "type": "integer", "minimum": 0 },
+        "source_issues": { "type": "array", "items": { "type": "string" } },
+        "source_prs": { "type": "array", "items": { "type": "string" } },
+        "issues": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["capabilities", "decisions"],
+            "properties": {
+              "capabilities": { "type": "array", "items": { "type": "string" } },
+              "decisions": { "type": "array", "items": { "type": "string" } }
+            }
+          }
+        },
+        "prs": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["capabilities", "decisions"],
+            "properties": {
+              "capabilities": { "type": "array", "items": { "type": "string" } },
+              "decisions": { "type": "array", "items": { "type": "string" } }
+            }
+          }
+        }
+      }
+    },
+    "hazards": {
+      "type": "array",
+      "description": "Optional Layer 6 Hazard / FMEA entries (omitted when no hazards directory is present).",
+      "items": {
+        "type": "object",
+        "required": ["id", "path", "title", "severity", "status", "affected_nodes", "mitigated_by_decisions", "verification_tests", "tracking_issues"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "path": { "type": "string", "minLength": 1 },
+          "title": { "type": "string", "minLength": 1 },
+          "severity": { "type": "string", "minLength": 1 },
+          "status": { "type": "string", "minLength": 1 },
+          "affected_nodes": { "type": "array", "items": { "type": "string" } },
+          "mitigated_by_decisions": { "type": "array", "items": { "type": "string" } },
+          "verification_tests": { "type": "array", "items": { "type": "string" } },
+          "tracking_issues": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    }
+  }
+}
