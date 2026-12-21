@@ -6,6 +6,7 @@ Pure Python standard library; depends only on `rule0.config`, `rule0._spec_yaml`
 from __future__ import annotations
 
 import ast
+import difflib
 import fnmatch
 import json
 import os
@@ -32,6 +33,11 @@ from rule0.config import ProjectConfig, load_config
 
 _RULE0_OK_RE = re.compile(r"#\s*rule0-ok\s*:\s*\S+", re.IGNORECASE)
 _UPPER_SNAKE_RE = re.compile(r"^[A-Z][A-Z0-9_]+$")
+_ENUM_BASE_NAMES: frozenset[str] = frozenset({"Enum", "IntEnum", "StrEnum", "Flag", "IntFlag", "ReprEnum"})
+_ALLOWLIST_CALL_NAMES: frozenset[str] = frozenset({"frozenset", "set", "tuple"})
+_RUN_REF_RE = re.compile(r"\brun:([A-Za-z0-9_.-]+)")
+_TEST_REF_RE = re.compile(r"\btest:([A-Za-z0-9_./-]+)")
+_REOPEN_TRIGGER_CITE_RE = re.compile(r"\breopen_trigger\s*:\s*(\S.{3,})", re.IGNORECASE)
 
 POLYGLOT_PROJECT_MANIFESTS: Tuple[str, ...] = (
     "Cargo.toml", "go.mod", "package.json", "pom.xml",
@@ -920,35 +926,117 @@ def _iter_assigned_target_names(target: ast.AST) -> List[str]:
     return []
 
 
-def _extract_top_level_public_symbols(
+def _is_allowlist_expr(node: ast.AST) -> bool:
+    if isinstance(node, (ast.Tuple, ast.Set)):
+        return True
+    return isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in _ALLOWLIST_CALL_NAMES
+
+
+def _extract_func_defaults(node: ast.FunctionDef | ast.AsyncFunctionDef) -> Dict[str, str]:
+    out: Dict[str, str] = {}
+    pos_args = list(node.args.posonlyargs) + list(node.args.args)
+    defaults = list(node.args.defaults)
+    offset = len(pos_args) - len(defaults)
+    for idx, default_expr in enumerate(defaults):
+        out[pos_args[offset + idx].arg] = ast.dump(default_expr, include_attributes=False)
+    for kw_arg, kw_def in zip(node.args.kwonlyargs, node.args.kw_defaults):
+        if kw_def is not None:
+            out[kw_arg.arg] = ast.dump(kw_def, include_attributes=False)
+    return out
+
+
+def _is_enum_class(node: ast.ClassDef, known_enums: Set[str]) -> bool:
+    for base in node.bases:
+        if isinstance(base, ast.Name) and (base.id in _ENUM_BASE_NAMES or base.id in known_enums):
+            return True
+        if isinstance(base, ast.Attribute) and base.attr in _ENUM_BASE_NAMES:
+            return True
+    return False
+
+
+def _extract_public_api_snapshot(
     source: str,
     filename: str,
-) -> Tuple[Dict[str, int], Dict[str, int], Dict[str, Tuple[str, int]]]:
+) -> Tuple[
+    Dict[str, int],
+    Dict[str, int],
+    Dict[str, Tuple[str, int, bool]],
+    Dict[str, Tuple[Dict[str, str], int]],
+    Dict[str, Tuple[int, Dict[str, Tuple[str, int]]]],
+]:
     tree = ast.parse(source, filename=filename)
     funcs: Dict[str, int] = {}
     classes: Dict[str, int] = {}
-    consts: Dict[str, Tuple[str, int]] = {}
+    consts: Dict[str, Tuple[str, int, bool]] = {}
+    func_defaults: Dict[str, Tuple[Dict[str, str], int]] = {}
+    enums: Dict[str, Tuple[int, Dict[str, Tuple[str, int]]]] = {}
+    known_enums: Set[str] = set()
+
     for stmt in tree.body:
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
             if not stmt.name.startswith("_"):
                 funcs[stmt.name] = stmt.lineno
+                func_defaults[stmt.name] = (_extract_func_defaults(stmt), stmt.lineno)
         elif isinstance(stmt, ast.ClassDef):
             if not stmt.name.startswith("_"):
                 classes[stmt.name] = stmt.lineno
+                is_enum = _is_enum_class(stmt, known_enums)
+                if is_enum:
+                    known_enums.add(stmt.name)
+                members: Dict[str, Tuple[str, int]] = {}
+                for member in stmt.body:
+                    if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        if not member.name.startswith("_") or member.name in ("__init__", "__call__"):
+                            func_defaults[f"{stmt.name}.{member.name}"] = (
+                                _extract_func_defaults(member),
+                                member.lineno,
+                            )
+                    elif is_enum and isinstance(member, ast.Assign):
+                        val_dump = ast.dump(member.value, include_attributes=False)
+                        for target in member.targets:
+                            for mname in _iter_assigned_target_names(target):
+                                if not mname.startswith("_"):
+                                    members[mname] = (val_dump, member.lineno)
+                    elif (
+                        is_enum
+                        and isinstance(member, ast.AnnAssign)
+                        and isinstance(member.target, ast.Name)
+                        and member.value is not None
+                        and not member.target.id.startswith("_")
+                    ):
+                        members[member.target.id] = (
+                            ast.dump(member.value, include_attributes=False),
+                            member.lineno,
+                        )
+                if is_enum:
+                    enums[stmt.name] = (stmt.lineno, members)
         elif isinstance(stmt, ast.Assign):
             val_dump = ast.dump(stmt.value, include_attributes=False)
+            is_allowlist = _is_allowlist_expr(stmt.value)
             for target in stmt.targets:
                 for name in _iter_assigned_target_names(target):
                     if _UPPER_SNAKE_RE.match(name):
-                        consts[name] = (val_dump, stmt.lineno)
+                        consts[name] = (val_dump, stmt.lineno, is_allowlist)
         elif isinstance(stmt, ast.AnnAssign):
             if (
                 isinstance(stmt.target, ast.Name)
                 and stmt.value is not None
                 and _UPPER_SNAKE_RE.match(stmt.target.id)
             ):
-                consts[stmt.target.id] = (ast.dump(stmt.value, include_attributes=False), stmt.lineno)
-    return funcs, classes, consts
+                consts[stmt.target.id] = (
+                    ast.dump(stmt.value, include_attributes=False),
+                    stmt.lineno,
+                    _is_allowlist_expr(stmt.value),
+                )
+    return funcs, classes, consts, func_defaults, enums
+
+
+def _extract_top_level_public_symbols(
+    source: str,
+    filename: str,
+) -> Tuple[Dict[str, int], Dict[str, int], Dict[str, Tuple[str, int]]]:
+    funcs, classes, consts, _fdefs, _enums = _extract_public_api_snapshot(source, filename)
+    return funcs, classes, {k: (v[0], v[1]) for k, v in consts.items()}
 
 
 def _load_sdid_ack_manifest(
@@ -1042,8 +1130,19 @@ def _spec_doc_mentions_drift(text: str, node_id: str, rel_posix: str, symbol: st
         return True
     if re.search(rf"(?<![A-Za-z0-9_]){re.escape(node_id)}(?![A-Za-z0-9_])", text):
         return True
-    if re.search(rf"(?<![A-Za-z0-9_]){re.escape(symbol)}(?![A-Za-z0-9_])", text):
-        return True
+    candidates = [symbol]
+    base_sym = symbol.split("(", 1)[0]
+    if base_sym and base_sym not in candidates:
+        candidates.append(base_sym)
+    if "." in base_sym:
+        owner, member = base_sym.split(".", 1)
+        if owner and owner not in candidates:
+            candidates.append(owner)
+        if member and len(member) >= 3 and member not in ("__init__", "__call__") and member not in candidates:
+            candidates.append(member)
+    for cand in candidates:
+        if re.search(rf"(?<![A-Za-z0-9_]){re.escape(cand)}(?![A-Za-z0-9_])", text):
+            return True
     return False
 
 
@@ -1226,21 +1325,25 @@ def audit_spec_api_drift_impl(
             violations.append(f"[SpecApiDrift] Unable to read HEAD:{new_p} from git")
             continue
         try:
-            new_funcs, new_classes, new_consts = _extract_top_level_public_symbols(new_src, new_p)
+            new_funcs, new_classes, new_consts, new_fdefs, new_enums = _extract_public_api_snapshot(new_src, new_p)
         except SyntaxError as exc:
             violations.append(f"[SpecApiDrift] SyntaxError in HEAD:{new_p}:{exc.lineno}: {exc.msg}")
             continue
 
         old_funcs: Dict[str, int] = {}
         old_classes: Dict[str, int] = {}
-        old_consts: Dict[str, Tuple[str, int]] = {}
+        old_consts: Dict[str, Tuple[str, int, bool]] = {}
+        old_fdefs: Dict[str, Tuple[Dict[str, str], int]] = {}
+        old_enums: Dict[str, Tuple[int, Dict[str, Tuple[str, int]]]] = {}
         if old_p is not None and not status.startswith("C"):
             old_src = _git_show_text(root, merge_base, old_p)
             if old_src is not None:
                 try:
-                    old_funcs, old_classes, old_consts = _extract_top_level_public_symbols(old_src, old_p)
+                    old_funcs, old_classes, old_consts, old_fdefs, old_enums = _extract_public_api_snapshot(
+                        old_src, old_p
+                    )
                 except SyntaxError:
-                    old_funcs, old_classes, old_consts = {}, {}, {}
+                    old_funcs, old_classes, old_consts, old_fdefs, old_enums = {}, {}, {}, {}, {}
 
         changed_symbols: List[Tuple[int, str, str]] = []
         for fname, lineno in sorted(new_funcs.items()):
@@ -1249,9 +1352,36 @@ def audit_spec_api_drift_impl(
         for cname, lineno in sorted(new_classes.items()):
             if cname not in old_classes:
                 changed_symbols.append((lineno, "class", cname))
-        for kname, (new_val, lineno) in sorted(new_consts.items()):
+        for kname, (new_val, lineno, _is_allow) in sorted(new_consts.items()):
             if kname not in old_consts or old_consts[kname][0] != new_val:
                 changed_symbols.append((lineno, "const", kname))
+        for kname, (_old_val, _old_lineno, was_allow) in sorted(old_consts.items()):
+            if was_allow and kname not in new_consts:
+                changed_symbols.append((1, "allowlist", kname))
+        for fn_key, (new_defs, lineno) in sorted(new_fdefs.items()):
+            if fn_key not in old_fdefs:
+                continue
+            old_defs = old_fdefs[fn_key][0]
+            if old_defs != new_defs:
+                for pname in sorted(set(old_defs.keys()) | set(new_defs.keys())):
+                    if old_defs.get(pname) != new_defs.get(pname):
+                        changed_symbols.append((lineno, "default_param", f"{fn_key}({pname})"))
+        for ename, (class_lineno, new_members) in sorted(new_enums.items()):
+            if ename not in old_classes:
+                continue
+            old_members = old_enums[ename][1] if ename in old_enums else {}
+            for mname in sorted(set(old_members.keys()) | set(new_members.keys())):
+                if mname not in old_members:
+                    changed_symbols.append((new_members[mname][1], "enum", f"{ename}.{mname}"))
+                elif mname not in new_members:
+                    changed_symbols.append((class_lineno, "enum", f"{ename}.{mname}"))
+                elif old_members[mname][0] != new_members[mname][0]:
+                    changed_symbols.append((new_members[mname][1], "enum", f"{ename}.{mname}"))
+        for ename, (_old_lineno, old_members) in sorted(old_enums.items()):
+            if ename in new_classes and ename not in new_enums:
+                class_lineno = new_classes[ename]
+                for mname in sorted(old_members):
+                    changed_symbols.append((class_lineno, "enum", f"{ename}.{mname}"))
 
         for lineno, kind, sym in sorted(changed_symbols):
             for nid in owning_nodes:
@@ -1611,4 +1741,369 @@ def render_compiled_index(validated: Mapping[str, Any]) -> Tuple[str, str]:
 
     lines.append("")
     return graph_json, "\n".join(lines)
+
+
+def _git_ls_tree_files(root: Path, rev: str, rel_paths: Sequence[str]) -> Tuple[Set[str], Optional[str]]:
+    cmd = ["git", "-C", str(root), "-c", "core.quotepath=false", "ls-tree", "-r", "--name-only", rev, "--", *rel_paths]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False, timeout=15.0)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return set(), f"Failed running git ls-tree at {rev[:12]}: {exc}"
+    if proc.returncode != 0:
+        return set(), f"git ls-tree failed at {rev[:12]}: {(proc.stderr or proc.stdout or '').strip()}"
+    return {ln.strip().replace("\\", "/") for ln in proc.stdout.splitlines() if ln.strip()}, None
+
+
+def _is_under_strict_src(
+    rel_posix: str,
+    strict_prefixes: Sequence[str],
+    source_exts: Set[str],
+    ignore_globs: Sequence[str],
+) -> bool:
+    if Path(rel_posix).suffix.lower() not in source_exts or any(match_module_glob(rel_posix, pat) for pat in ignore_globs):
+        return False
+    return any(pfx == "." or rel_posix == pfx or rel_posix.startswith(pfx + "/") for pfx in strict_prefixes)
+
+
+def audit_spec_first_diff_impl(
+    repo_root: Path,
+    *,
+    validate_spec_fn: Callable[..., Dict[str, Any]],
+    base_ref: Optional[str] = None,
+    spec_dir: Optional[str] = None,
+    config: Optional[ProjectConfig] = None,
+    force: bool = False,
+) -> List[str]:
+    """Fail closed with `[SpecFirstMissingSpec]` when `spec_first` mode adds unspec'd modules/symbols."""
+    root = Path(repo_root).resolve()
+    cfg = config if config is not None else load_config(root)
+    if cfg.spec.workflow_mode != "spec_first" and not force:
+        return []
+    if base_ref is None or not str(base_ref).strip():
+        return ["[SpecFirstMissingSpec] --base-ref is required when spec.workflow_mode == 'spec_first'"]
+
+    eff_spec_dir = spec_dir if spec_dir is not None else cfg.spec.spec_dir
+    try:
+        spec_path = resolve_inside_root(eff_spec_dir, root, field="spec_dir", source="spec_first")
+    except SpecGuardError as exc:
+        return [f"[SpecFirstMissingSpec] {exc}"]
+    if not spec_path.is_dir():
+        return [f"[SpecFirstMissingSpec] Spec directory does not exist: {eff_spec_dir}"]
+    spec_rel = spec_path.relative_to(root).as_posix()
+
+    validated = validate_spec_fn(root, spec_dir=eff_spec_dir, config=cfg)
+    if not validated["ok"]:
+        return list(validated["errors"])
+    merge_base, mb_err = resolve_merge_base(root, base_ref)
+    if mb_err is not None or merge_base is None:
+        return [f"[SpecFirstMissingSpec] {mb_err}"]
+    diff_entries, ns_err = _collect_merge_base_name_status(root, merge_base)
+    if ns_err is not None:
+        return [f"[SpecFirstMissingSpec] {ns_err}"]
+    base_spec_files, ls_err = _git_ls_tree_files(root, merge_base, [spec_rel])
+    if ls_err is not None:
+        return [f"[SpecFirstMissingSpec] {ls_err}"]
+
+    nodes_by_id, caps_by_id, decs_by_id = validated["nodes"], validated["capabilities"], validated["decisions"]
+    enforced_tiers = set(cfg.spec.spec_first_tiers)
+    strict_prefixes = tuple(str(d).replace("\\", "/").strip("/") for d in cfg.rule0.strict_src_dirs if str(d).strip())
+    source_exts = {ext.lower() for ext in cfg.spec.source_extensions}
+    ignore_globs = cfg.spec.module_coverage_ignore_globs
+    node_globs = {nid: tuple(n.get("module_globs") or ()) for nid, n in sorted(nodes_by_id.items()) if n.get("module_globs")}
+
+    preexisting_node_specs: Dict[str, Set[str]] = {}
+    new_node_caps: Dict[str, Set[str]] = {}
+    for nid, node in nodes_by_id.items():
+        cap_ids = set(node.get("capabilities") or ()) | {cid for cid, c in caps_by_id.items() if c.get("owner_node") == nid}
+        cap_paths: Set[str] = set()
+        all_paths: Set[str] = set()
+        for cid in cap_ids:
+            cap = caps_by_id.get(cid)
+            if not cap:
+                continue
+            cap_paths.add(cap["path"])
+            all_paths.add(cap["path"])
+            all_paths.update(cap.get("contracts") or ())
+            all_paths.update(decs_by_id[did]["path"] for did in (cap.get("decisions") or ()) if did in decs_by_id)
+        all_paths.update(dec["path"] for dec in decs_by_id.values() if set(dec.get("capabilities") or ()) & cap_ids)
+        preexisting_node_specs[nid] = all_paths & base_spec_files
+        new_node_caps[nid] = cap_paths - base_spec_files
+
+    violations: List[str] = []
+    for status, old_p, new_p in diff_entries:
+        if status == "D" or not _is_under_strict_src(new_p, strict_prefixes, source_exts, ignore_globs):
+            continue
+        added_reason: Optional[str] = "new module" if status == "A" else None
+        if added_reason is None and new_p.endswith(".py"):
+            new_src = _git_show_text(root, "HEAD", new_p)
+            if new_src is None:
+                violations.append(f"[SpecFirstMissingSpec] Unable to read HEAD:{new_p} from git")
+                continue
+            try:
+                new_funcs, new_classes, _nc = _extract_top_level_public_symbols(new_src, new_p)
+            except SyntaxError as exc:
+                violations.append(f"[SpecFirstMissingSpec] SyntaxError in HEAD:{new_p}:{exc.lineno}: {exc.msg}")
+                continue
+            old_funcs: Dict[str, int] = {}
+            old_classes: Dict[str, int] = {}
+            if old_p is not None and not status.startswith("C"):
+                old_src = _git_show_text(root, merge_base, old_p)
+                if old_src is not None:
+                    try:
+                        old_funcs, old_classes, _oc = _extract_top_level_public_symbols(old_src, old_p)
+                    except SyntaxError:
+                        old_funcs, old_classes = {}, {}
+            added_syms = sorted((set(new_funcs) - set(old_funcs)) | (set(new_classes) - set(old_classes)))
+            if added_syms:
+                added_reason = f"new public symbol(s): {', '.join(added_syms)}"
+        if added_reason is None:
+            continue
+
+        owning_nodes = sorted(nid for nid, globs in node_globs.items() if any(match_module_glob(new_p, g) for g in globs))
+        if not owning_nodes:
+            violations.append(f"[SpecFirstMissingSpec] {new_p} ({added_reason}) under strict_src_dirs has no owning node/spec pre-existing at {base_ref}")
+            continue
+        for nid in owning_nodes:
+            tier = str(nodes_by_id[nid].get("tier") or "")
+            if enforced_tiers and tier not in enforced_tiers:
+                continue
+            if not preexisting_node_specs.get(nid):
+                violations.append(
+                    f"[SpecFirstMissingSpec] {new_p} ({added_reason}, node '{nid}', tier '{tier}') has no "
+                    f"pre-existing owning CAP-*/DEC-*/CONTRACT-* at {base_ref} (spec.workflow_mode='spec_first')"
+                )
+            elif new_node_caps.get(nid):
+                violations.append(
+                    f"[SpecFirstMissingSpec] {new_p} ({added_reason}, node '{nid}', tier '{tier}') introduces "
+                    f"new capability spec(s) {sorted(new_node_caps[nid])} in the same diff instead of landing "
+                    f"the spec first at {base_ref} (spec.workflow_mode='spec_first')"
+                )
+    return violations
+
+
+def _collect_pending_rationale_by_target(root: Path, cfg: ProjectConfig, spec_dir: str) -> Dict[str, List[Tuple[str, Dict[str, Any], str]]]:
+    by_target: Dict[str, List[Tuple[str, Dict[str, Any], str]]] = {}
+    try:
+        pending_path, _pr, _sp, _sr = resolve_pending_dir(root, cfg, spec_dir, None)
+    except SpecGuardError:
+        return by_target
+    if not pending_path.is_dir():
+        return by_target
+    for entry in sorted(pending_path.glob("*.md")):
+        if entry.is_symlink() or not entry.is_file():
+            continue
+        rel = entry.relative_to(root).as_posix()
+        try:
+            parsed = parse_yaml_subset_frontmatter(entry.read_text(encoding="utf-8"), source=rel)
+        except (OSError, UnicodeDecodeError, SpecGuardError):
+            continue
+        targets = parsed.frontmatter.get("targets")
+        if isinstance(targets, list):
+            for tid in targets:
+                if isinstance(tid, str) and tid.strip():
+                    by_target.setdefault(tid.strip(), []).append((rel, parsed.frontmatter, parsed.body))
+    return by_target
+
+
+def _find_amendment_rationale_signals(
+    *,
+    root: Path,
+    old_text: str,
+    cur_text: str,
+    known_triggers: Sequence[str],
+    pending_hits: Sequence[Tuple[str, Dict[str, Any], str]],
+) -> List[str]:
+    added_blob = "\n".join(
+        ln[1:]
+        for ln in difflib.unified_diff(old_text.splitlines(), cur_text.splitlines(), lineterm="")
+        if ln.startswith("+") and not ln.startswith("+++")
+    )
+    pending_chunks: List[str] = []
+    pending_resolved: List[str] = []
+    for _p_rel, p_fm, p_body in pending_hits:
+        if isinstance(p_fm.get("evidence_refs"), list):
+            pending_chunks.extend(str(x) for x in p_fm["evidence_refs"] if isinstance(x, str))
+        if isinstance(p_fm.get("resolve_reopen_triggers"), list):
+            pending_resolved.extend(str(x) for x in p_fm["resolve_reopen_triggers"] if isinstance(x, str) and x.strip())
+        if isinstance(p_fm.get("rationale"), str) and p_fm["rationale"].strip():
+            pending_chunks.append(p_fm["rationale"].strip())
+        if p_body.strip():
+            pending_chunks.append(p_body.strip())
+
+    search_blob = "\n".join([added_blob, *pending_chunks])
+    signals: List[str] = []
+    seen: Set[str] = set()
+
+    def _add(sig: str) -> None:
+        if sig not in seen:
+            seen.add(sig)
+            signals.append(sig)
+
+    for m in _RUN_REF_RE.finditer(search_blob):
+        r_id = m.group(1).rstrip(".,;:`\"')")
+        if r_id:
+            _add(f"run:{r_id}")
+    for m in _TEST_REF_RE.finditer(search_blob):
+        t_rel = m.group(1).rstrip(".,;:`\"')")
+        if not t_rel:
+            continue
+        try:
+            resolved = resolve_inside_root(t_rel, root, field="amendment_test_ref", source="SpecAmendments")
+        except SpecGuardError:
+            continue
+        if resolved.is_file():
+            _add(f"test:{t_rel}")
+    lower_blob = search_blob.lower()
+    for trig in known_triggers:
+        t_clean = trig.strip()
+        if t_clean and (t_clean.lower() in lower_blob or t_clean in pending_resolved):
+            _add(f"reopen_trigger:{t_clean}")
+    for m in _REOPEN_TRIGGER_CITE_RE.finditer(search_blob):
+        _add(f"reopen_trigger:{m.group(1).strip()}")
+    return signals
+
+
+def audit_accepted_spec_amendments_impl(
+    repo_root: Path,
+    *,
+    base_ref: str,
+    validate_spec_fn: Callable[..., Dict[str, Any]],
+    spec_dir: Optional[str] = None,
+    hazards_dir: Optional[str] = None,
+    config: Optional[ProjectConfig] = None,
+    fail_on_unacked: bool = False,
+) -> Dict[str, Any]:
+    """Audit `provisional -> accepted` / `open -> mitigated` promotions and already-`accepted` amendments."""
+    root = Path(repo_root).resolve()
+    cfg = config if config is not None else load_config(root)
+    eff_spec_dir = spec_dir if spec_dir is not None else cfg.spec.spec_dir
+
+    def _fail(errs: Sequence[str], mb: Optional[str] = None) -> Dict[str, Any]:
+        return {"ok": False, "errors": list(errs), "base_ref": base_ref, "merge_base": mb, "conformance_promotions": [], "amended_accepted_specs": []}
+
+    try:
+        spec_path = resolve_inside_root(eff_spec_dir, root, field="spec_dir", source="SpecAmendments")
+    except SpecGuardError as exc:
+        return _fail([f"[SpecAmendments] {exc}"])
+    if not spec_path.is_dir():
+        return _fail([f"[SpecAmendments] Spec directory does not exist: {eff_spec_dir}"])
+    spec_rel = spec_path.relative_to(root).as_posix()
+
+    validated = validate_spec_fn(root, spec_dir=eff_spec_dir, hazards_dir=hazards_dir, config=cfg)
+    if not validated["ok"]:
+        return _fail(validated["errors"])
+    merge_base, mb_err = resolve_merge_base(root, base_ref)
+    if mb_err is not None or merge_base is None:
+        return _fail([f"[SpecAmendments] {mb_err}"])
+    diff_entries, ns_err = _collect_merge_base_name_status(root, merge_base)
+    if ns_err is not None:
+        return _fail([f"[SpecAmendments] {ns_err}"], mb=merge_base)
+
+    new_to_old: Dict[str, Optional[str]] = {new_p: old_p for _st, old_p, new_p in diff_entries}
+    pending_by_target = _collect_pending_rationale_by_target(root, cfg, eff_spec_dir)
+    decs_by_id, caps_by_id, hazards_by_id = validated["decisions"], validated["capabilities"], validated.get("hazards") or {}
+    errors: List[str] = []
+    conformance_promotions: List[Dict[str, Any]] = []
+    amended_accepted_specs: List[Dict[str, Any]] = []
+
+    all_docs: List[Tuple[str, str, Dict[str, Any]]] = [
+        *[("capability", cid, caps_by_id[cid]) for cid in sorted(caps_by_id)],
+        *[("decision", did, decs_by_id[did]) for did in sorted(decs_by_id)],
+        *[("hazard", hid, hazards_by_id[hid]) for hid in sorted(hazards_by_id)],
+    ]
+    for kind, doc_id, entry in all_docs:
+        rel = entry["path"]
+        old_rel = new_to_old.get(rel, rel)
+        old_text = _git_show_text(root, merge_base, old_rel) if old_rel is not None else None
+        if old_text is None:
+            continue
+        try:
+            cur_text = resolve_inside_root(rel, root, field="spec_path", source="SpecAmendments").read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError, SpecGuardError) as exc:
+            errors.append(f"[SpecAmendments] {rel}: {exc}")
+            continue
+        if cur_text == old_text:
+            continue
+        try:
+            old_fm = parse_yaml_subset_frontmatter(old_text, source=f"{merge_base[:12]}:{old_rel}").frontmatter
+        except SpecGuardError as exc:
+            errors.append(f"[SpecAmendments] {exc}")
+            continue
+
+        old_status = str(old_fm.get("status") or "").strip()
+        new_status = str(entry.get("status") or "").strip()
+        if (kind in ("capability", "decision") and old_status == "provisional" and new_status == "accepted") or (
+            kind == "hazard" and old_status == "open" and new_status == "mitigated"
+        ):
+            vtests = list(entry.get("verification_tests") or ())
+            if not vtests:
+                errors.append(f"[SpecVerificationTests] {rel} ({doc_id}): transitioning {old_status!r} -> {new_status!r} requires non-empty existing 'verification_tests'")
+            else:
+                for t_ref in vtests:
+                    try:
+                        resolved_t = resolve_inside_root(t_ref, root, field="verification_tests", source=rel)
+                    except SpecGuardError as exc:
+                        errors.append(f"[SpecVerificationTests] {exc}")
+                        continue
+                    if not resolved_t.is_file():
+                        errors.append(f"[SpecVerificationTests] {rel} ({doc_id}): verification_test does not exist: {t_ref!r}")
+            ev_refs = list(entry.get("evidence_refs") or ())
+            if kind == "decision" and not ev_refs:
+                errors.append(f"[SpecVerificationTests] {rel} ({doc_id}): transitioning 'provisional' -> 'accepted' requires non-empty 'evidence_refs'")
+            conformance_promotions.append(
+                {"id": doc_id, "kind": kind, "path": rel, "from_status": old_status, "to_status": new_status, "verification_tests": vtests, "evidence_refs": ev_refs}
+            )
+            continue
+
+        if kind in ("capability", "decision") and old_status == "accepted":
+            known_triggers: List[str] = []
+            if kind == "decision":
+                if isinstance(old_fm.get("reopen_triggers"), list):
+                    known_triggers.extend(str(t) for t in old_fm["reopen_triggers"] if isinstance(t, str) and t.strip())
+            else:
+                for did in entry.get("decisions") or ():
+                    if did in decs_by_id:
+                        known_triggers.extend(decs_by_id[did].get("reopen_triggers") or ())
+            signals = _find_amendment_rationale_signals(
+                root=root, old_text=old_text, cur_text=cur_text, known_triggers=known_triggers, pending_hits=pending_by_target.get(doc_id, ()),
+            )
+            has_rationale = bool(signals)
+            amended_accepted_specs.append(
+                {"id": doc_id, "kind": kind, "path": rel, "from_status": "accepted", "to_status": new_status, "has_evidence_rationale": has_rationale, "rationale_signals": signals}
+            )
+            if fail_on_unacked and not has_rationale:
+                errors.append(
+                    f"[SpecAcceptedAmendment] {rel} ({doc_id}): already-accepted spec modified since {base_ref} "
+                    "without evidence-backed rationale (cite run:<id>, existing test:<path>, or a reopen_trigger)"
+                )
+
+    cap_prefix, dec_prefix = f"{spec_rel}/capabilities/CAP-", f"{spec_rel}/decisions/DEC-"
+    for status, old_p, _new_p in diff_entries:
+        if status != "D" or old_p is None or not old_p.endswith(".md") or not (old_p.startswith(cap_prefix) or old_p.startswith(dec_prefix)):
+            continue
+        old_text = _git_show_text(root, merge_base, old_p)
+        if old_text is None:
+            continue
+        try:
+            old_fm = parse_yaml_subset_frontmatter(old_text, source=f"{merge_base[:12]}:{old_p}").frontmatter
+        except SpecGuardError:
+            continue
+        if str(old_fm.get("status") or "").strip() == "accepted":
+            doc_id = str(old_fm.get("id") or Path(old_p).stem).strip()
+            kind = "capability" if old_p.startswith(cap_prefix) else "decision"
+            amended_accepted_specs.append(
+                {"id": doc_id, "kind": kind, "path": old_p, "from_status": "accepted", "to_status": "deleted", "has_evidence_rationale": False, "rationale_signals": []}
+            )
+            if fail_on_unacked:
+                errors.append(f"[SpecAcceptedAmendment] {old_p} ({doc_id}): already-accepted spec deleted since {base_ref} without evidence-backed rationale")
+
+    return {
+        "ok": not errors,
+        "errors": errors,
+        "base_ref": base_ref,
+        "merge_base": merge_base,
+        "conformance_promotions": conformance_promotions,
+        "amended_accepted_specs": amended_accepted_specs,
+    }
+
 
