@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import ast
+from contextlib import redirect_stderr, redirect_stdout
+import io
 import json
 from pathlib import Path
 import subprocess
@@ -18,6 +20,7 @@ from rule0.ledger import (
     compare_ledger_runs,
     compute_canonical_json_sha256,
     compute_env_provenance_sha256,
+    main as ledger_main,
     upsert_experiment_run,
     verify_env_provenance_block,
     verify_ledger_file,
@@ -381,6 +384,30 @@ class TestEnvProvenanceProfileA(unittest.TestCase):
             self.assertNotEqual(p_ver_dirty.returncode, 0)
             ver_payload = json.loads(p_ver_dirty.stdout)
             self.assertTrue(any("[LedgerDirtyTreePromoted]" in i for i in ver_payload["issues"]), ver_payload)
+
+            # Invalid modifier flag combinations fail closed (both plain and --json)
+            for bad_args, expected_msg in (
+                (["--ledger", str(ledger), "--strict-env-match"], "--strict-env-match requires --compare"),
+                (["--ledger", str(ledger), "--list", "--strict-env-match"], "--strict-env-match requires --compare"),
+                (["--ledger", str(ledger), "--require-env-provenance"], "--require-env-provenance requires --verify"),
+                (
+                    ["--ledger", str(ledger), "--list", "--require-env-provenance"],
+                    "--require-env-provenance requires --verify",
+                ),
+                (["--ledger", str(ledger), "--forbid-dirty-tree"], "--forbid-dirty-tree requires --verify"),
+                (["--ledger", str(ledger), "--list", "--forbid-dirty-tree"], "--forbid-dirty-tree requires --verify"),
+            ):
+                err_buf = io.StringIO()
+                with redirect_stderr(err_buf):
+                    self.assertEqual(ledger_main(bad_args), 1, bad_args)
+                self.assertIn(expected_msg, err_buf.getvalue())
+
+                out_buf = io.StringIO()
+                with redirect_stdout(out_buf):
+                    self.assertEqual(ledger_main([*bad_args, "--json"]), 1, bad_args)
+                err_doc = json.loads(out_buf.getvalue())
+                self.assertFalse(err_doc["ok"])
+                self.assertIn(expected_msg, err_doc["error"])
 
 
 class TestEnvProvenanceProfileB(unittest.TestCase):

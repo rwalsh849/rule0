@@ -720,16 +720,54 @@ class TestRule0SelfChecks(unittest.TestCase):
                 "@dataclass(frozen=True)\n"
                 "class LedgerConfig:\n"
                 "    used_key: bool = True\n"
+                "    str_only_key: bool = False\n"
+                "    kw_only_key: bool = False\n"
                 "    dead_key: bool = False\n",
                 encoding="utf-8",
             )
-            (root / "rule0" / "guard.py").write_text("X = 'used_key'\n", encoding="utf-8")
+            (root / "rule0" / "guard.py").write_text(
+                "def check(cfg, *, kw_only_key=False):\n"
+                "    label = 'str_only_key'\n"
+                "    return cfg.used_key, label, kw_only_key\n",
+                encoding="utf-8",
+            )
             viols = self.self_checks.audit_repo(root, None)
             self.assertTrue(
                 any("[SelfCheckUnusedConfigField]" in v and "LedgerConfig.dead_key" in v for v in viols),
                 viols,
             )
+            self.assertTrue(
+                any("[SelfCheckUnusedConfigField]" in v and "LedgerConfig.str_only_key" in v for v in viols),
+                viols,
+            )
+            self.assertTrue(
+                any("[SelfCheckUnusedConfigField]" in v and "LedgerConfig.kw_only_key" in v for v in viols),
+                viols,
+            )
             self.assertFalse(any("used_key" in v for v in viols), viols)
+
+    def test_unannotated_git_dir_self_check_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write_minimal_repo(root)
+            (root / "rule0" / "guard.py").write_text(
+                "CMD_BAD = ['git', 'rev-parse', '--git-dir']\n"
+                "CMD_COMMON = ['git', 'rev-parse', '--git-common-dir']\n"
+                "CMD_LOCAL = ['git', 'rev-parse', '--git-dir']  # rule0-worktree-local-gitdir\n",
+                encoding="utf-8",
+            )
+            (root / "rule0" / "_guard_hooks.py").write_text(
+                "FLAGS = {'--git-dir', '--work-tree'}\n",
+                encoding="utf-8",
+            )
+            (root / "README.md").write_text(
+                (root / "README.md").read_text(encoding="utf-8") + "Helper: `_guard_hooks.py`.\n",
+                encoding="utf-8",
+            )
+            viols = self.self_checks.audit_repo(root, None)
+            gitdir_viols = [v for v in viols if "[SelfCheckGitCommonDir]" in v]
+            self.assertEqual(len(gitdir_viols), 1, viols)
+            self.assertIn("rule0/guard.py:L1", gitdir_viols[0])
 
 
 if __name__ == "__main__":

@@ -43,7 +43,10 @@ from rule0._guard_assets import (
     filter_unmapped_new_strict_modules,
     format_claude_hook_response,
     is_claude_hook_payload,
+    load_turn_baseline,
     normalize_claude_hook_payload,
+    resolve_stamp_paths,
+    save_turn_baseline,
     transcript_is_read_only,
 )
 from rule0._guard_ast import RULE0_OK_RE, scan_python_file
@@ -1754,74 +1757,19 @@ def _resolve_repo_root_from_payload(payload: Mapping[str, Any]) -> Path:
     return Path.cwd().resolve()
 
 
-def _resolve_stamp_paths(repo_root: Path, artifact_dir: Optional[str]) -> List[Path]:
-    paths: List[Path] = []
-    if artifact_dir and str(artifact_dir).strip():
-        base = Path(str(artifact_dir).strip())
-        base.mkdir(parents=True, exist_ok=True)
-        paths.append(base / "rule0_audited_diff.sha256")
-    git_dir = _resolve_git_dir(repo_root)
-    if git_dir is not None:
-        paths.append(git_dir / "rule0_audited_diff.sha256")
-    elif not paths:
-        paths.append(Path(repo_root) / ".rule0_audited_diff.sha256")
-    return paths
-
-
-def _resolve_baseline_state_path(repo_root: Path, artifact_dir: Optional[str]) -> Path:
-    if artifact_dir and str(artifact_dir).strip():
-        scratch = Path(str(artifact_dir).strip()) / "scratch"
-        scratch.mkdir(parents=True, exist_ok=True)
-        return scratch / "rule0_turn_baseline.json"
-    git_dir = _resolve_git_dir(repo_root)
-    if git_dir is not None:
-        return git_dir / "rule0_turn_baseline.json"
-    return Path(repo_root) / ".rule0_turn_baseline.json"
-
-
-def _save_turn_baseline(
-    repo_root: Path,
-    artifact_dir: Optional[str],
-    conversation_id: str,
-    diff_sha: str,
-) -> None:
-    path = _resolve_baseline_state_path(repo_root, artifact_dir)
-    key = conversation_id or "default"
-    doc: Dict[str, Any] = {}
-    if path.is_file():
-        try:
-            loaded = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
-                doc = loaded
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-            sys.stderr.write(f"WARNING: resetting corrupt turn baseline {path}: {exc}\n")
-    doc[key] = {"diff_sha": diff_sha}
-    try:
-        tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}")
-        tmp.write_text(json.dumps(doc, separators=(",", ":")), encoding="utf-8")
-        os.replace(tmp, path)
-    except OSError as exc:
-        sys.stderr.write(f"WARNING: failed saving turn baseline {path}: {exc}\n")
-
-
-def _load_turn_baseline(
-    repo_root: Path,
-    artifact_dir: Optional[str],
-    conversation_id: str,
-) -> Optional[str]:
-    path = _resolve_baseline_state_path(repo_root, artifact_dir)
-    if not path.is_file():
-        return None
-    key = conversation_id or "default"
-    try:
-        doc = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        sys.stderr.write(f"WARNING: ignoring unreadable/corrupt turn baseline {path}: {exc}\n")
-        return None
-    entry = doc.get(key) if isinstance(doc, dict) else None
-    if isinstance(entry, dict) and isinstance(entry.get("diff_sha"), str):
-        return entry["diff_sha"]
-    return None
+def _resolve_hook_target_config(
+    target_root: Path,
+    fallback_root: Path,
+    fallback_cfg: ProjectConfig,
+    loaded_target_cfg: Optional[ProjectConfig] = None,
+) -> ProjectConfig:
+    if loaded_target_cfg is not None:
+        return loaded_target_cfg if loaded_target_cfg.config_path is not None else fallback_cfg
+    if target_root == fallback_root:
+        return fallback_cfg
+    if (target_root / ".agents" / "rule0.json").is_file() or (target_root / ".rule0.json").is_file():
+        return load_config(target_root)
+    return fallback_cfg
 
 
 def handle_hook_payload(
@@ -1851,7 +1799,7 @@ def handle_hook_payload(
         if int(payload.get("invocationNum", 0) or 0) == 0:
             try:
                 base_sha = compute_code_diff_sha256(root, config=cfg)
-                _save_turn_baseline(root, artifact_dir, conv_id, base_sha)
+                save_turn_baseline(root, artifact_dir, conv_id, base_sha)
             except RuntimeError:
                 pass
         return {}
@@ -1862,37 +1810,40 @@ def handle_hook_payload(
         cmd_line = str(args.get("CommandLine") or args.get("commandLine") or "")
         raw_cmd_cwd = str(args.get("Cwd") or args.get("cwd") or payload.get("cwd") or "").strip()
         cmd_worktree = Path(raw_cmd_cwd).resolve() if raw_cmd_cwd and Path(raw_cmd_cwd).exists() else root
+        is_mutating_release, force_full_sweep, audit_root = classify_release_cmd(
+            cmd_line, cmd_worktree, root, config=cfg
+        )
+        hook_root = audit_root if audit_root != root else (cmd_worktree or root)
+        hook_cfg = _resolve_hook_target_config(hook_root, root, cfg)
 
         integration_violation = check_pr_integration_command_guard(
             cmd_line,
             cmd_worktree,
-            enforce_pr_integration=cfg.rule0.enforce_pr_integration_guard,
-            enforce_dependabot_gate=cfg.rule0.enforce_dependabot_gate,
-            default_branch=cfg.worktree.default_branch,
+            enforce_pr_integration=hook_cfg.rule0.enforce_pr_integration_guard,
+            enforce_dependabot_gate=hook_cfg.rule0.enforce_dependabot_gate,
+            default_branch=hook_cfg.worktree.default_branch,
         )
         if integration_violation:
-            return {"decision": "deny", "reason": record_hook_block(root, source="pre_tool_use", reason=integration_violation, config=cfg)}
+            return {"decision": "deny", "reason": record_hook_block(hook_root, source="pre_tool_use", reason=integration_violation, config=hook_cfg)}
 
         leak_violation = check_cross_repo_gh_leak_guard(
             cmd_line,
             cmd_worktree,
-            config=cfg,
+            config=hook_cfg,
             source_root=root,
         )
         if leak_violation:
-            return {"decision": "deny", "reason": record_hook_block(root, source="pre_tool_use", reason=leak_violation, config=cfg)}
+            return {"decision": "deny", "reason": record_hook_block(hook_root, source="pre_tool_use", reason=leak_violation, config=hook_cfg)}
 
-        is_mutating_release, force_full_sweep, audit_root = classify_release_cmd(
-            cmd_line, cmd_worktree, root, config=cfg
-        )
         if is_mutating_release:
             audit_cfg = cfg if audit_root == root else load_config(audit_root)
+            block_cfg = _resolve_hook_target_config(audit_root, root, cfg, audit_cfg)
             violations = audit_repo_rule0_invariants(
                 audit_root, config=audit_cfg, use_cache=not force_full_sweep
             )
             if violations:
                 reason = "[Rule 0 AST Gate] Fix structural Rule 0 violations before commit/push/merge:\n- " + "\n- ".join(violations[:10])
-                return {"decision": "deny", "reason": record_hook_block(root, source="pre_tool_use", reason=reason, config=cfg, violations=violations)}
+                return {"decision": "deny", "reason": record_hook_block(audit_root, source="pre_tool_use", reason=reason, config=block_cfg, violations=violations)}
             diff_mode = classify_diff_guard_mode(cmd_line, cmd_worktree)
             if diff_mode is not None:
                 try:
@@ -1900,10 +1851,10 @@ def handle_hook_payload(
                         audit_root, config=audit_cfg, staged=(diff_mode == "staged")
                     )
                 except RuntimeError as exc:
-                    return {"decision": "deny", "reason": record_hook_block(root, source="pre_tool_use", reason=f"[Rule 0 Diff Fail-Closed] {exc}", config=cfg)}
+                    return {"decision": "deny", "reason": record_hook_block(audit_root, source="pre_tool_use", reason=f"[Rule 0 Diff Fail-Closed] {exc}", config=block_cfg)}
                 if diff_violations:
                     reason = "[Rule 0 Diff AST Gate] Fix diff-introduced Rule 0 violations:\n- " + "\n- ".join(diff_violations[:10])
-                    return {"decision": "deny", "reason": record_hook_block(root, source="pre_tool_use", reason=reason, config=cfg, violations=diff_violations)}
+                    return {"decision": "deny", "reason": record_hook_block(audit_root, source="pre_tool_use", reason=reason, config=block_cfg, violations=diff_violations)}
         return {"decision": "allow"}
 
     if event_name == "Stop":
@@ -1923,7 +1874,7 @@ def handle_hook_payload(
 
         # Primary fix for read-only false positives: if PreInvocation captured a turn-start
         # baseline and watched files did not change during this turn, allow stopping cleanly.
-        baseline_sha = _load_turn_baseline(root, artifact_dir, conv_id)
+        baseline_sha = load_turn_baseline(root, artifact_dir, conv_id)
         if baseline_sha is not None and baseline_sha == diff_sha:
             return {"decision": "stop"}
 
@@ -1947,7 +1898,7 @@ def handle_hook_payload(
             reason = "[Rule 0 Diff AST Gate] Fix diff-introduced Rule 0 violations before ending turn:\n- " + "\n- ".join(diff_violations[:10])
             return {"decision": "continue", "reason": record_hook_block(root, source="stop", reason=reason, config=cfg, violations=diff_violations)}
 
-        stamp_paths = _resolve_stamp_paths(root, artifact_dir)
+        stamp_paths = resolve_stamp_paths(root, artifact_dir)
         for p in stamp_paths:
             if not p.is_file():
                 continue
@@ -2014,6 +1965,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.since is not None and not args.friction_report:
+        print("ERROR: --since requires --friction-report.", file=sys.stderr)
+        return 2
 
     cli_mode = any(
         [
@@ -2086,7 +2040,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     if args.stamp_diff:
         sha = compute_code_diff_sha256(root, config=cfg)
-        for sp in _resolve_stamp_paths(root, args.artifact_dir):
+        for sp in resolve_stamp_paths(root, args.artifact_dir):
             sp.parent.mkdir(parents=True, exist_ok=True)
             tmp_sp = sp.with_name(f"{sp.name}.tmp.{os.getpid()}")
             tmp_sp.write_text(sha, encoding="utf-8")

@@ -460,3 +460,93 @@ def format_claude_hook_response(event_name: str, antigravity_result: Mapping[str
         raise ValueError(f"Unexpected Stop hook decision: {decision!r}")
 
     return {}
+
+
+def _resolve_worktree_git_dir(repo_root: Path) -> Optional[Path]:
+    """Resolve worktree-local gitdir (for per-worktree diff stamps and turn baselines)."""
+    git_entry = Path(repo_root) / ".git"
+    if git_entry.is_dir():
+        return git_entry
+    if git_entry.is_file():
+        lines = git_entry.read_text(encoding="utf-8", errors="replace").splitlines()
+        if lines and lines[0].strip().lower().startswith("gitdir:"):
+            raw_dir = lines[0].split(":", 1)[1].strip()
+            cand = Path(raw_dir)
+            if not cand.is_absolute():
+                cand = (Path(repo_root) / cand).resolve()
+            if cand.exists():
+                return cand
+    return None
+
+
+def resolve_stamp_paths(repo_root: Path, artifact_dir: Optional[str]) -> List[Path]:
+    """Resolve diff-audit stamp file location(s) for ``repo_root`` and optional ``artifact_dir``."""
+    paths: List[Path] = []
+    if artifact_dir and str(artifact_dir).strip():
+        base = Path(str(artifact_dir).strip())
+        base.mkdir(parents=True, exist_ok=True)
+        paths.append(base / "rule0_audited_diff.sha256")
+    git_dir = _resolve_worktree_git_dir(repo_root)
+    if git_dir is not None:
+        paths.append(git_dir / "rule0_audited_diff.sha256")
+    elif not paths:
+        paths.append(Path(repo_root) / ".rule0_audited_diff.sha256")
+    return paths
+
+
+def _resolve_baseline_state_path(repo_root: Path, artifact_dir: Optional[str]) -> Path:
+    if artifact_dir and str(artifact_dir).strip():
+        scratch = Path(str(artifact_dir).strip()) / "scratch"
+        scratch.mkdir(parents=True, exist_ok=True)
+        return scratch / "rule0_turn_baseline.json"
+    git_dir = _resolve_worktree_git_dir(repo_root)
+    if git_dir is not None:
+        return git_dir / "rule0_turn_baseline.json"
+    return Path(repo_root) / ".rule0_turn_baseline.json"
+
+
+def save_turn_baseline(
+    repo_root: Path,
+    artifact_dir: Optional[str],
+    conversation_id: str,
+    diff_sha: str,
+) -> None:
+    """Persist pre-turn diff SHA-256 baseline for ``conversation_id``."""
+    path = _resolve_baseline_state_path(repo_root, artifact_dir)
+    key = conversation_id or "default"
+    doc: Dict[str, Any] = {}
+    if path.is_file():
+        try:
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                doc = loaded
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            sys.stderr.write(f"WARNING: resetting corrupt turn baseline {path}: {exc}\n")
+    doc[key] = {"diff_sha": diff_sha}
+    try:
+        tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}")
+        tmp.write_text(json.dumps(doc, separators=(",", ":")), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError as exc:
+        sys.stderr.write(f"WARNING: failed saving turn baseline {path}: {exc}\n")
+
+
+def load_turn_baseline(
+    repo_root: Path,
+    artifact_dir: Optional[str],
+    conversation_id: str,
+) -> Optional[str]:
+    """Load pre-turn diff SHA-256 baseline for ``conversation_id`` if present."""
+    path = _resolve_baseline_state_path(repo_root, artifact_dir)
+    if not path.is_file():
+        return None
+    key = conversation_id or "default"
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        sys.stderr.write(f"WARNING: ignoring unreadable/corrupt turn baseline {path}: {exc}\n")
+        return None
+    entry = doc.get(key) if isinstance(doc, dict) else None
+    if isinstance(entry, dict) and isinstance(entry.get("diff_sha"), str):
+        return entry["diff_sha"]
+    return None
