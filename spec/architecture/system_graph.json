@@ -11,6 +11,7 @@
         "ledger_engine",
         "spec_engine",
         "guard_engine",
+        "review_pack_engine",
         "queue_tracker",
         "train_engine",
         "worktree_runtime"
@@ -28,6 +29,7 @@
         "config_core",
         "spec_engine",
         "guard_engine",
+        "review_pack_engine",
         "queue_tracker",
         "train_engine",
         "worktree_runtime"
@@ -43,6 +45,7 @@
       "depends_on": ["config_core", "ledger_engine"],
       "forbidden_deps": [
         "guard_engine",
+        "review_pack_engine",
         "queue_tracker",
         "train_engine",
         "worktree_runtime"
@@ -57,12 +60,32 @@
       "purpose": "Enforce deterministic AST/diff invariants, brownfield one-way ratchets, dev-governance air-gap, unit-test timing bloat & inefficiency audits (`rule0/test_audit.py`), external check commands, lifecycle hooks, and read-only `--advise` discovery.",
       "depends_on": ["config_core", "spec_engine", "ledger_engine"],
       "forbidden_deps": [
+        "review_pack_engine",
         "queue_tracker",
         "train_engine",
         "worktree_runtime"
       ],
       "capabilities": ["CAP-002"],
       "module_globs": ["rule0/guard.py", "rule0/_guard_*.py", "rule0/test_audit.py"]
+    },
+    {
+      "id": "review_pack_engine",
+      "name": "Commit-Bound 3-Pillar PR Review Pack & Risk Router",
+      "tier": "service",
+      "purpose": "Assemble and cryptographically verify commit-bound 3-pillar PR review receipts (SDID design proof, AST test/hotspot proof, and ledger evaluation proof) with deterministic Tier 0/1/2 risk-tiered review routing (`rule0/review_pack.py`).",
+      "depends_on": [
+        "config_core",
+        "guard_engine",
+        "spec_engine",
+        "ledger_engine"
+      ],
+      "forbidden_deps": [
+        "queue_tracker",
+        "train_engine",
+        "worktree_runtime"
+      ],
+      "capabilities": ["CAP-009"],
+      "module_globs": ["rule0/review_pack.py", "rule0/_review_*.py"]
     },
     {
       "id": "queue_tracker",
@@ -74,6 +97,7 @@
         "guard_engine",
         "spec_engine",
         "ledger_engine",
+        "review_pack_engine",
         "train_engine",
         "worktree_runtime"
       ],
@@ -90,6 +114,7 @@
         "guard_engine",
         "spec_engine",
         "ledger_engine",
+        "review_pack_engine",
         "queue_tracker",
         "worktree_runtime"
       ],
@@ -106,6 +131,7 @@
         "guard_engine",
         "spec_engine",
         "ledger_engine",
+        "review_pack_engine",
         "queue_tracker",
         "train_engine"
       ],
@@ -122,6 +148,7 @@
         "guard_engine",
         "spec_engine",
         "ledger_engine",
+        "review_pack_engine",
         "queue_tracker",
         "train_engine",
         "worktree_runtime"
