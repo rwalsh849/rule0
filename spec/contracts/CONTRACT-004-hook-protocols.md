@@ -1,0 +1,122 @@
+# CONTRACT-004 — Agent Harness Hook Wire Protocols & Shell Guards
+
+## Scope
+
+Defines the exact `stdin`/`stdout` JSON wire protocols for `PreInvocation`, `PreToolUse`, and `Stop` lifecycle hooks across **Antigravity** (canonical camelCase) and **Claude Code** (snake_case), plus the deterministic shell tokenizer, PR integration gate, Dependabot consolidation gate, and cross-repo GitHub leak-guard rules. Any clean-room implementation MUST match these contracts without reading `rule0/*.py`.
+
+## Wire Protocol: Invocation & General Rules
+
+- Hooks receive one UTF-8 JSON object on `stdin` and write one UTF-8 JSON object followed by `\n` to `stdout`.
+- Empty/whitespace-only `stdin` returns exit code `0` with no output.
+- Non-object JSON input MUST fail closed (raise/exit non-zero).
+- **Protocol Auto-Detection:** A payload is classified as **Claude Code** format if and only if it is a JSON object containing `"hook_event_name"` and NOT containing `"hookEventName"`. Otherwise it uses the canonical **Antigravity** format.
+
+## Antigravity Wire Format (Canonical)
+
+### Input Fields
+- `hookEventName`: `"PreInvocation"` | `"PreToolUse"` | `"Stop"`.
+- `cwd`: Optional working directory fallback for resolving `repo_root`.
+- `conversationId`: Optional turn-baseline key (defaults to `"default"`).
+- `artifactDirectoryPath`: Optional directory where `<artifactDir>/scratch/rule0_turn_baseline.json` and stamp files are stored (otherwise `<gitdir>/rule0_turn_baseline.json`).
+- `invocationNum`: Integer (`0` captures pre-turn watched-file diff SHA-256 on `PreInvocation`).
+- `toolCall`: `{ "name": string, "args": { "CommandLine"?: string, "commandLine"?: string, "Cwd"?: string, "cwd"?: string } }` (`PreToolUse`).
+- `fullyIdle`: Boolean (default `true`; when `false`, `Stop` returns `{"decision": "stop"}`).
+- `terminationReason`: String (when non-empty and not `"NO_TOOL_CALL"`, `Stop` returns `{"decision": "stop"}`).
+- `transcriptPath`: Optional path to JSONL transcript for read-only turn detection.
+- `continuationActive`: Boolean (when `true`, `Stop` returns `{"decision": "stop"}` to prevent infinite loops).
+- `lastUserInput`: String checked against explicit workaround authorization phrase regex `\b(?:do the workaround|use the hack|approved workaround)\b` (case-insensitive).
+
+### Output Schemas
+- `PreInvocation`: `{}`
+- `PreToolUse`:
+  - Allow: `{"decision": "allow"}`
+  - Deny: `{"decision": "deny", "reason": "<diagnostic message>"}`
+- `Stop`:
+  - Allow stop: `{"decision": "stop"}`
+  - Force continuation: `{"decision": "continue", "reason": "<diagnostic message>"}`
+
+## Claude Code Wire Format (Translated Envelope)
+
+### Input Normalization (`snake_case` -> canonical)
+| Claude Code Field | Canonical Field | Notes |
+| :--- | :--- | :--- |
+| `hook_event_name` | `hookEventName` | Trimmed string |
+| `stop_hook_active` | `continuationActive` | Strictly `payload.get("stop_hook_active") is True` |
+| `cwd` | `cwd` | Also sets `toolCall.args.Cwd` when `tool_input.cwd` is absent |
+| `session_id` | `conversationId` | Trimmed non-empty string |
+| `transcript_path` | `transcriptPath` | Trimmed non-empty string |
+| `tool_name` | `toolCall.name` | Trimmed string |
+| `tool_input.command` | `toolCall.args.CommandLine` | Mapped when `tool_name` is empty or in `{"bash", "shell", "run_command"}` (case-insensitive) |
+| `tool_input.cwd` | `toolCall.args.Cwd` | Trimmed non-empty string |
+
+### Output Translation (canonical -> Claude Code)
+- `PreToolUse`:
+  - Canonical `allow` or `""` -> `{}`
+  - Canonical `deny` ->
+    ```json
+    {
+      "hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "deny",
+        "permissionDecisionReason": "<non-empty reason>"
+      }
+    }
+    ```
+  - Default fallback reason if empty: `"[Rule 0 Guard] Command denied by Rule 0 PreToolUse gate."`
+- `Stop`:
+  - Canonical `stop` or `""` -> `{}`
+  - Canonical `continue` -> `{"decision": "block", "reason": "<non-empty reason>"}`
+  - Default fallback reason if empty: `"[Rule 0 Guard] Fix Rule 0 violations before ending turn."`
+- Any other event -> `{}`
+- Unexpected canonical decision values MUST raise/fail closed.
+
+## `PreToolUse` Evaluation Order
+
+Evaluated in strict sequence; first violation denies immediately:
+1. **PR Integration & Dependabot Consolidation Gate** (`enforce_pr_integration_guard`, `enforce_dependabot_gate`).
+2. **Cross-Repo GitHub Leak Guard** (`enforce_cross_repo_leak_guard`).
+3. **Mutating Release AST / Diff Gate** (when `classify_release_cmd()` marks the command mutating):
+   - Runs structural `audit_repo_rule0_invariants()` (bypassing cache on `force_full_sweep`: `git push`, non-`--ff-only` `git merge`, `git rebase <default>`, `gh pr merge`, or configured `full_sweep_patterns`).
+   - If structural checks pass and `classify_diff_guard_mode()` returns `"staged"` (standalone `git commit` without `-a` or preceding `git add`) or `"working_tree"` (`git commit -a`, `git add ... && git commit`, `git push`, non-`--ff-only` `git merge`, `gh pr create`/`merge`), runs diff-level Rule 0 checks.
+   - Diff errors fail closed with `[Rule 0 Diff Fail-Closed]`.
+
+## `Stop` Evaluation Order
+
+1. Return `stop` if `not fullyIdle`, `terminationReason not in ("", "NO_TOOL_CALL")`, or `transcriptPath` exists and executed zero mutating tool calls.
+   - Mutating transcript tools (case-insensitive): `write_file`, `edit_file`, `write_to_file`, `replace_file_content`, `multi_replace_file_content`, `write`, `edit`, `multiedit`, `multi_edit`, `notebookedit`, `notebook_edit`, `run_command`, `bash`, `shell`, `task`, `agent`, `invoke_subagent`, plus any tool starting with `mcp__`.
+   - Corrupt/unreadable transcript JSONL returns `false` (fails closed, does **not** skip Stop audit).
+2. Compute watched-file diff SHA-256; on error return `continue` (`[Rule 0 Diff Fail-Closed]`); if clean (`""`) return `stop`.
+3. If `PreInvocation` saved a turn-start `diff_sha` matching the current `diff_sha`, return `stop`.
+4. If `continuationActive` is `true`, return `stop`.
+5. Run structural AST checks (`use_cache=true`); violations return `continue`.
+6. If `lastUserInput` matches the explicit workaround phrase regex, return `stop`.
+7. Run diff-level Rule 0 checks; errors or violations return `continue`.
+8. Check single-bounce stamp file for current `diff_sha`: if already stamped, return `stop`; otherwise record `diff_sha` and return `continue` with `[Rule 0 Cold Diff Audit]`.
+
+## Shell Tokenization & Guard Rules
+
+### Shell Command Splitting
+- Splits on unquoted `;`, `\n`, `|`, `||`, and `&&` while respecting single quotes, double quotes, and backslash escapes.
+- Strips outer subshell parentheses `(...)`.
+- Tracks per-segment environment assignments (`KEY=VAL`), `env` wrapper flags (`-i`/`--ignore-environment`, `-u`/`--unset`), leading shell keywords (`do`, `then`, `else`, `elif`, `command`, `env`, `{`), and trailing `}`.
+- Records per-token command-substitution flags (`$(...)` or backticks outside single quotes).
+- Tracks inline `cd` / `pushd`, `git -C <dir>`, `git worktree add -b <br> <dir>`, and `git checkout`/`switch` branch transitions across chained commands.
+- Executable stem normalizes directory prefixes, quotes, lowercase, and trailing `.exe`.
+
+### 1. PR Integration Gate (`[PR Integration Gate]`)
+- Blocks `git merge --squash` / `--squash=...` when effective branch starts with `integrate/` or `batch/`.
+- Blocks `gh pr merge --squash` / `-s` when target PR branch (or current branch if omitted) starts with `integrate/` or `batch/`.
+- Blocks raw `git push` targeting the default branch (explicit refspec, `HEAD` on default branch, bare push with default upstream, or `--mirror`/`--all`/`--branches`) while integration-train mode is active (explicitly configured `train.base_branch` / `queue.integration_branch` != default branch, or existing local/`origin/` ref for the default `integrate/train`) or when pushing from an `integrate/*` or `batch/*` branch. Tag-only pushes (`--tags`, `refs/tags/*`) are allowed.
+
+### 2. Dependabot Consolidation Gate (`[Dependabot Consolidation Gate]`)
+- Blocks `gh pr close <target>` when effective branch matches `(?:^|/)(?:integrate|batch|consolidate|dependabot)` (case-insensitive), `<target> != <effective_branch>`, and the branch was created inline or `HEAD` is not yet an ancestor of the upstream default branch.
+
+### 3. Cross-Repo GitHub Leak Guard (`[CrossRepoLeakGuard]`)
+- Applies to `gh issue|pr create|edit|comment` and mutating (`POST`/`PATCH`/`PUT`) `gh api` calls targeting `/repos/{owner}/{repo}/(issues|pulls)` or `graphql` mutations (`createIssue`, `updateIssue`, `addComment`, `createPullRequest`, `updatePullRequest`).
+- Resolves target repo from `-R`/`--repo`, issue/PR URL positional arg, `GH_REPO` env/segment override, or `git remote get-url origin`.
+- Skips when `source_slug == target_slug` (case-insensitive), when `source_vis == "PUBLIC"`, or when `target_vis == "PRIVATE"`. Otherwise (including `"UNKNOWN"` visibility) fails closed:
+  - Blocks `--fill`/`--fill-first`/`--fill-verbose`/`-f` on `gh pr create`.
+  - Blocks tokens containing shell command substitution (`$(...)` or backticks) in title/body/fields.
+  - Blocks unreadable, missing, empty, or stdin (`-`) body files (`-F`/`--body-file`/`--input`/`@file`).
+  - Scans inline text and readable body files for: private repo URLs, source repo `owner/repo` slug, source repo name, configured `repo_name`, local paths under `strict_src_dirs` + `scan_dirs`, dotted local module references (excluding bare common file extensions like `.py`, `.md`, `.json`), concrete spec IDs matching `(?:DEC|CAP|CONTRACT|HAZ)-\d+(?:-[A-Za-z0-9]+)*`, and configured `rule0.private_repo_tokens`.
+- Every deny message appends the edit-history caveat warning that editing public GitHub issues/PRs leaves prior revisions visible.
