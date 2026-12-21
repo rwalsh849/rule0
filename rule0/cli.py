@@ -55,7 +55,7 @@ CLAUDE_SETTINGS_RELPATH = ".claude/settings.json"
 CURSOR_RULE_RELPATH = ".cursor/rules/rule0.mdc"
 CODEX_AGENTS_RELPATH = "AGENTS.md"
 ANTIGRAVITY_RULE_RELPATH = ".agents/rules/rule0.md"
-CLAUDE_GUARD_HOOK_COMMAND = "rule0 guard --repo-root . --check --check-diff"
+CLAUDE_GUARD_HOOK_COMMAND = "rule0 guard --repo-root ."
 
 LEVEL_ASSETS: Dict[int, Dict[str, Tuple[str, ...]]] = {
     1: {
@@ -333,21 +333,18 @@ def _is_rule0_managed_adapter_file(path: Path) -> bool:
     return MANAGED_ADAPTER_MARKER in content
 
 
+def _is_claude_rule0_hook_item(item: Any) -> bool:
+    if not isinstance(item, dict) or item.get("type") != "command":
+        return False
+    cmd = item.get("command")
+    return isinstance(cmd, str) and ("rule0 guard" in cmd or "rule0-guard" in cmd)
+
+
 def _is_claude_rule0_hook_entry(entry: Any) -> bool:
     if not isinstance(entry, dict):
         return False
     hooks = entry.get("hooks")
-    if not isinstance(hooks, list):
-        return False
-    for item in hooks:
-        if not isinstance(item, dict):
-            continue
-        if item.get("type") != "command":
-            continue
-        cmd = item.get("command")
-        if isinstance(cmd, str) and ("rule0 guard" in cmd or "rule0-guard" in cmd):
-            return True
-    return False
+    return isinstance(hooks, list) and any(_is_claude_rule0_hook_item(item) for item in hooks)
 
 
 def _build_claude_hook_entries() -> Dict[str, Dict[str, Any]]:
@@ -409,6 +406,9 @@ def _merge_claude_settings(existing: Dict[str, Any]) -> Dict[str, Any]:
         replaced = False
         for entry in current_list:
             if _is_claude_rule0_hook_entry(entry):
+                other_items = [item for item in entry["hooks"] if not _is_claude_rule0_hook_item(item)]
+                if other_items:
+                    new_list.append({**entry, "hooks": other_items})
                 if not replaced:
                     new_list.append(desired_entry)
                     replaced = True
