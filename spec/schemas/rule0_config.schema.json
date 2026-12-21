@@ -2,12 +2,12 @@
   "title": "Rule 0 Project Configuration Manifest (.agents/rule0.json)",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema_version"],
   "properties": {
     "schema_version": {
       "type": "string",
       "enum": ["1.0"],
-      "description": "Strict schema version; unknown versions fail closed with ConfigError."
+      "default": "1.0",
+      "description": "Strict schema version (defaults to '1.0' when omitted); unknown or blank versions fail closed with ConfigError."
     },
     "repo_name": {
       "type": "string",
@@ -43,7 +43,13 @@
         "check_runtime_airgap": { "type": "boolean", "default": true },
         "check_dockerignore_airgap": { "type": "boolean", "default": false },
         "forbidden_runtime_prefixes": { "type": "array", "items": { "type": "string" }, "default": [".rule0/", ".agents/", "docs/agents/"] },
-        "min_python_version": { "type": "array", "items": { "type": "integer" }, "default": [3, 12] },
+        "min_python_version": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": { "type": "integer", "minimum": 0 },
+          "default": [3, 12]
+        },
         "check_inline_vocab_in_diff": { "type": "boolean", "default": false },
         "inline_vocab_min_items": { "type": "integer", "minimum": 2, "default": 12 },
         "enforce_pr_integration_guard": { "type": "boolean", "default": true },
@@ -52,12 +58,34 @@
         "private_repo_tokens": { "type": "array", "items": { "type": "string" }, "default": [] },
         "use_ast_cache": { "type": "boolean", "default": true },
         "extra_checks_module": { "type": ["string", "null"], "default": null },
-        "extra_check_commands": { "type": "array", "items": { "type": "array", "items": { "type": "string" } }, "default": [] },
+        "extra_check_commands": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "default": []
+        },
         "extra_check_command_timeout_seconds": { "type": "integer", "minimum": 1, "default": 60 },
         "required_governance_files": { "type": "array", "items": { "type": "string" }, "default": [] },
         "domain_probes_doc": { "type": "string", "default": "docs/agents/DOMAIN_PROBES.md" },
         "locked_clean_paths": { "type": "array", "items": { "type": "string" }, "default": [] },
-        "ratchet_caps": { "type": "object", "description": "Keys in VALID_RATCHET_CATEGORIES mapped to non-negative integers." },
+        "ratchet_caps": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Keys in VALID_RATCHET_CATEGORIES mapped to non-negative integers.",
+          "properties": {
+            "broad_except": { "type": "integer", "minimum": 0 },
+            "silent_swallower": { "type": "integer", "minimum": 0 },
+            "auto_default": { "type": "integer", "minimum": 0 },
+            "private_import": { "type": "integer", "minimum": 0 },
+            "hardcoded_path": { "type": "integer", "minimum": 0 },
+            "runtime_airgap": { "type": "integer", "minimum": 0 },
+            "subprocess_timeout": { "type": "integer", "minimum": 0 }
+          },
+          "default": {}
+        },
         "mutating_release_patterns": { "type": "array", "items": { "type": "string" }, "default": [] },
         "full_sweep_patterns": { "type": "array", "items": { "type": "string" }, "default": [] },
         "check_subprocess_timeout": { "type": "boolean", "default": false },
@@ -75,10 +103,21 @@
         "tracker_backend": { "type": "string", "enum": ["github", "local", "custom"], "default": "github" },
         "local_queue_relpath": { "type": "string", "default": ".agents/local_queue.jsonl" },
         "tracker_module": { "type": ["string", "null"], "default": null },
-        "area_labels": { "type": "object" },
+        "area_labels": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "default": {}
+        },
         "seam_files": { "type": "array", "items": { "type": "string" }, "default": [] },
         "needed_context_choices": { "type": "array", "items": { "type": "string" }, "default": ["local_data", "gpu", "cloud_infra", "decision"] },
-        "bootstrap_commands": { "type": "object" },
+        "bootstrap_commands": {
+          "type": "object",
+          "additionalProperties": { "type": "string", "minLength": 1 },
+          "default": {}
+        },
         "integration_branch": { "type": "string", "default": "integrate/train" },
         "drift_cap_prs": { "type": "integer", "minimum": 1, "default": 15 }
       }
@@ -92,7 +131,11 @@
         "drift_cap_prs": { "type": "integer", "minimum": 1, "default": 15 },
         "compileall_targets": { "type": "array", "items": { "type": "string" }, "default": ["src", "scripts"] },
         "pytest_extra_args": { "type": "array", "items": { "type": "string" }, "default": [] },
-        "pytest_env": { "type": "object" },
+        "pytest_env": {
+          "type": "object",
+          "additionalProperties": { "type": "string" },
+          "default": {}
+        },
         "xdist_workers": { "type": "integer", "minimum": 0, "default": 0 },
         "guard_script": { "type": ["string", "null"], "default": null },
         "queue_script": { "type": ["string", "null"], "default": null },
