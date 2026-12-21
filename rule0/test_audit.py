@@ -1,4 +1,4 @@
-"""Pure-stdlib unit-test timing bloat, anti-tautology & diff-weakening checker (`rule0-test-audit`).
+"""Pure-stdlib unit-test timing bloat, anti-tautology, diff-weakening & micro-mutation checker (`rule0-test-audit`).
 
 Supports:
   - Timed Python `unittest` execution (`--run-unittest`)
@@ -9,6 +9,8 @@ Supports:
     tests (`[TestNoAssertion]`), and mock-echo tautologies (`[TestMockTautology]`)
   - Git diff assertion-weakening & test-skip/deletion guard (`--check-diff --base-ref <ref>`,
     `[TestAssertionWeakened]`) and `DEC-012`-compatible JSON hotspot export (`--json`)
+  - Pure-stdlib AST diff conditional-guard micro-mutation (`--mutate-diff --base-ref <ref>`,
+    `DEC-014`) executed inside an isolated temporary overlay
 """
 
 from __future__ import annotations
@@ -38,6 +40,13 @@ if __package__ in (None, ""):
     if _THIS_ROOT not in sys.path:
         sys.path.insert(0, _THIS_ROOT)
 
+from rule0._guard_test_mutation import (
+    DEFAULT_MAX_MUTANTS,
+    audit_diff_mutations,
+    enumerate_file_mutants,
+    parse_unified_diff_added_lines,
+    select_mutation_test_command,
+)
 from rule0._guard_test_quality import (
     audit_test_diff,
     audit_test_quality_static,
@@ -652,7 +661,36 @@ def build_parser() -> argparse.ArgumentParser:
         "--base-ref",
         type=str,
         default=None,
-        help="Base Git ref for --check-diff (compared via git merge-base <base-ref> HEAD)",
+        help="Base Git ref for --check-diff and --mutate-diff (compared via git merge-base <base-ref> HEAD)",
+    )
+    parser.add_argument(
+        "--mutate-diff",
+        action="store_true",
+        help="Run pure-stdlib AST micro-mutation on changed conditional guards against --base-ref (DEC-014)",
+    )
+    parser.add_argument(
+        "--max-mutants",
+        type=int,
+        default=DEFAULT_MAX_MUTANTS,
+        help=f"Maximum candidate diff mutants to evaluate under --mutate-diff (default: {DEFAULT_MAX_MUTANTS})",
+    )
+    parser.add_argument(
+        "--mutant-timeout-s",
+        type=float,
+        default=None,
+        help="Explicit per-mutant subprocess timeout in seconds under --mutate-diff",
+    )
+    parser.add_argument(
+        "--min-mutation-score",
+        type=float,
+        default=None,
+        help="Fail-closed minimum mutation score ratio (0.0..1.0) required under --mutate-diff",
+    )
+    parser.add_argument(
+        "--mutation-test-cmd",
+        type=str,
+        default=None,
+        help="Explicit test command (shell=False argv tokens) to execute for --mutate-diff",
     )
     parser.add_argument(
         "--allow-test-deletion",
@@ -740,13 +778,15 @@ def _execute_cli_audit(
     tcfg = cfg.test_audit
 
     junit_inputs = list(args.junit_xml) if args.junit_xml else list(tcfg.junit_xml_paths)
-    has_action = bool(args.run_unittest or junit_inputs or args.check_static or args.check_diff)
+    has_action = bool(args.run_unittest or junit_inputs or args.check_static or args.check_diff or args.mutate_diff)
     if not has_action:
         parser.print_help()
         return 0
 
     if args.check_diff and not (args.base_ref and str(args.base_ref).strip()):
         raise ValueError("--check-diff requires --base-ref <ref>")
+    if args.mutate_diff and not (args.base_ref and str(args.base_ref).strip()):
+        raise ValueError("--mutate-diff requires --base-ref <ref>")
 
     eff_test_dirs = tuple(args.test_dir) if args.test_dir else tcfg.test_dirs
     eff_pattern = args.pattern if args.pattern is not None else tcfg.unittest_pattern
@@ -871,13 +911,43 @@ def _execute_cli_audit(
         if args.fail_on_diff and diff_violations:
             exit_code = 1
 
+    mutation_violations: List[str] = []
+    mutation_report: Optional[Dict[str, Any]] = None
+    if args.mutate_diff:
+        mutation_report = audit_diff_mutations(
+            root,
+            base_ref=str(args.base_ref).strip(),
+            config=cfg,
+            test_dirs=eff_test_dirs,
+            explicit_pattern=args.pattern,
+            mutation_test_cmd=args.mutation_test_cmd,
+            max_mutants=args.max_mutants,
+            mutant_timeout_s=args.mutant_timeout_s,
+            min_mutation_score=args.min_mutation_score,
+        )
+        mutation_violations = list(mutation_report["violations"])
+        if not mutation_report["ok"]:
+            exit_code = 1
+
     all_rule_messages: List[str] = [
         *static_violations,
         *diff_violations,
+        *mutation_violations,
         *(budget_report["violations"] if budget_report is not None else ()),
     ]
     counts_by_rule = summarize_rule_counts(all_rule_messages)
     hotspots = _merge_hotspots(quality_report, diff_report)
+
+    resolved_base_ref = (
+        diff_report["base_ref"]
+        if diff_report is not None
+        else (mutation_report["base_ref"] if mutation_report is not None else args.base_ref)
+    )
+    resolved_merge_base = (
+        diff_report["merge_base"]
+        if diff_report is not None
+        else (mutation_report["merge_base"] if mutation_report is not None else None)
+    )
 
     combined_failures = [msg for s in summaries for msg in s["failure_messages"]]
     payload: Dict[str, Any] = {
@@ -894,6 +964,8 @@ def _execute_cli_audit(
         "static_violations": static_violations,
         "quality_violations": quality_violations,
         "diff_violations": diff_violations,
+        "mutation_violations": mutation_violations,
+        "mutation_summary": mutation_report,
         "no_assertion_violations": list(quality_report["no_assertion_violations"]) if quality_report else [],
         "mock_tautology_violations": list(quality_report["mock_tautology_violations"]) if quality_report else [],
         "assertion_weakened_violations": (
@@ -901,8 +973,8 @@ def _execute_cli_audit(
         ),
         "counts_by_rule": counts_by_rule,
         "hotspots": hotspots,
-        "base_ref": diff_report["base_ref"] if diff_report is not None else args.base_ref,
-        "merge_base": diff_report["merge_base"] if diff_report is not None else None,
+        "base_ref": resolved_base_ref,
+        "merge_base": resolved_merge_base,
     }
 
     if args.json:
@@ -934,9 +1006,23 @@ def _execute_cli_audit(
                     print(f"DIFF VIOLATION: {v}")
             else:
                 print(f"OK: 0 diff test-weakening violations in {root} (base={args.base_ref})")
+        if mutation_report is not None:
+            print(mutation_report["summary_line"])
+            if mutation_report["capped_skipped"] > 0:
+                print(
+                    f"  (capped at --max-mutants={mutation_report['max_mutants']}; "
+                    f"{mutation_report['capped_skipped']} additional candidate mutant(s) skipped)"
+                )
+            for surv in mutation_report["survivors"]:
+                print(
+                    f"  SURVIVED {surv['path']}:{surv['line']}:{surv['col']} [{surv['kind']}] "
+                    f"{surv['operator_from']} -> {surv['operator_to']} | {surv['original']} => {surv['mutated']}"
+                )
+            for v in mutation_violations:
+                print(f"MUTATION VIOLATION: {v}")
 
-    if summaries or args.check_static or args.check_diff:
-        ta_msgs: List[str] = [*static_violations, *diff_violations]
+    if summaries or args.check_static or args.check_diff or args.mutate_diff:
+        ta_msgs: List[str] = [*static_violations, *diff_violations, *mutation_violations]
         if budget_report is not None and not budget_report["ok"]:
             ta_msgs.extend(budget_report["violations"])
         if not combined_ok:
