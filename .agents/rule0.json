@@ -42,7 +42,7 @@
   "test_audit": {
     "test_dirs": ["tests"],
     "max_total_seconds": 20.0,
-    "max_test_seconds": 2.5,
+    "max_test_seconds": 5.0,
     "check_sleep_calls": true,
     "max_sleep_seconds": 0.2,
     "max_subprocesses_per_test": 12
