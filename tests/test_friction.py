@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import ast
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 import io
 import json
@@ -253,7 +253,7 @@ class TestFrictionMetadataAndPrivacy(unittest.TestCase):
                 self.assertEqual(report["top_rules"][0]["code"], "BroadExcept")
                 self.assertEqual(report["note"], HUMAN_DIAGNOSTIC_NOTE)
 
-    def test_profile_b_monorepo_worktree_writes_to_worktree_gitdir(self) -> None:
+    def test_profile_b_monorepo_worktree_shares_common_gitdir_and_survives_worktree_remove(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             main_repo = base / "monorepo"
@@ -274,25 +274,97 @@ class TestFrictionMetadataAndPrivacy(unittest.TestCase):
             _git(main_repo, "worktree", "add", "-b", "feat/backend-task", str(wt_dir), "main")
 
             with mock.patch.dict(os.environ, _clean_env({"RULE0_MODEL": "tier-b"}), clear=False):
-                log_path = resolve_friction_log_path(wt_dir)
-                self.assertIsNotNone(log_path)
-                assert log_path is not None
-                self.assertIn("worktrees", str(log_path))
+                main_log_path = resolve_friction_log_path(main_repo)
+                wt_log_path = resolve_friction_log_path(wt_dir)
+                self.assertIsNotNone(wt_log_path)
+                self.assertEqual(wt_log_path, main_log_path)
+                assert wt_log_path is not None
+                self.assertNotIn("worktrees", wt_log_path.parts)
+
                 buf = io.StringIO()
                 with redirect_stdout(buf):
-                    rc = guard.main(["--repo-root", str(wt_dir), "--check", "--no-cache"])
-                self.assertEqual(rc, 0)
-                self.assertTrue(log_path.is_file())
+                    self.assertEqual(guard.main(["--repo-root", str(main_repo), "--check", "--no-cache"]), 0)
+                    self.assertEqual(guard.main(["--repo-root", str(wt_dir), "--check", "--no-cache"]), 0)
+                self.assertTrue(wt_log_path.is_file())
                 # Worktree working tree remains clean
                 self.assertEqual(_git(wt_dir, "status", "--porcelain").stdout.strip(), "")
-                # Report reads the same worktree gitdir log via guard --friction-report
+
+                # Remove the linked worktree; shared <common_gitdir>/rule0_friction.jsonl must survive
+                _git(main_repo, "worktree", "remove", str(wt_dir))
+                self.assertFalse(wt_dir.exists())
+                self.assertTrue(wt_log_path.is_file())
+
+                # `rule0 stats` from `main` sees events from both `main` and the removed worktree branch
                 out_buf = io.StringIO()
                 with redirect_stdout(out_buf):
-                    rc_fr = guard.main(["--repo-root", str(wt_dir), "--friction-report", "--json"])
+                    rc_fr = cli.main(["stats", "--repo-root", str(main_repo), "--json"])
                 self.assertEqual(rc_fr, 0)
                 report = json.loads(out_buf.getvalue())
-                self.assertEqual(report["total_events"], 1)
+                self.assertEqual(report["total_events"], 2)
+                self.assertEqual(report["total_branches"], 2)
                 self.assertEqual(report["by_model"][0]["model"], "tier-b")
+                logged_branches = {
+                    json.loads(line)["branch"]
+                    for line in wt_log_path.read_text(encoding="utf-8").splitlines()
+                    if line.strip()
+                }
+                self.assertEqual(logged_branches, {"main", "feat/backend-task"})
+
+    def test_pre_tool_use_worktree_command_attributes_worktree_branch_not_main(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            main_repo = base / "monorepo"
+            wt_dir = base / "wt-feature"
+            _init_git_repo(main_repo, branch="main")
+            _write_config(
+                main_repo,
+                scan_dirs=["backend"],
+                strict_src_dirs=["backend"],
+                friction_telemetry=True,
+                friction_thrash_threshold=2,
+            )
+            (main_repo / "backend").mkdir()
+            (main_repo / "backend" / "svc.py").write_text("VAL = 1\n", encoding="utf-8")
+            _git(main_repo, "add", ".")
+            _git(main_repo, "commit", "-m", "base")
+            _git(main_repo, "worktree", "add", "-b", "feat/wt-hook", str(wt_dir), "main")
+
+            # Introduce a Rule 0 violation inside the linked worktree only (`main` remains clean)
+            (wt_dir / "backend" / "svc.py").write_text(
+                "def f():\n    try:\n        return 1\n    except Exception:\n        return 0\n",
+                encoding="utf-8",
+            )
+            main_cfg = load_config(main_repo)
+
+            with mock.patch.dict(os.environ, _clean_env(), clear=False):
+                # 1. PreToolUse invoked with repo_root=main_repo, Cwd=main_repo, but `git -C <wt_dir> commit`
+                p_git_c = {
+                    "hookEventName": "PreToolUse",
+                    "cwd": str(main_repo),
+                    "toolCall": {
+                        "args": {"CommandLine": f"git -C {wt_dir} commit -m wip", "Cwd": str(main_repo)}
+                    },
+                }
+                r1 = guard.handle_hook_payload(p_git_c, repo_root=main_repo, config=main_cfg)
+                self.assertEqual(r1["decision"], "deny")
+
+                # 2. PreToolUse PR integration guard block (`git push origin main`) from `Cwd=wt_dir`
+                p_push = {
+                    "hookEventName": "PreToolUse",
+                    "cwd": str(main_repo),
+                    "toolCall": {"args": {"CommandLine": "git push origin main", "Cwd": str(wt_dir)}},
+                }
+                r2 = guard.handle_hook_payload(p_push, repo_root=main_repo, config=main_cfg)
+                self.assertEqual(r2["decision"], "deny")
+                # Threshold=2 hit on branch 'feat/wt-hook'
+                self.assertIn("[Rule0ThrashAdvisory]", r2["reason"])
+                self.assertIn("feat/wt-hook", r2["reason"])
+
+            log_path = resolve_friction_log_path(main_repo)
+            assert log_path is not None and log_path.is_file()
+            rows = [json.loads(ln) for ln in log_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+            self.assertEqual(len(rows), 2)
+            self.assertTrue(all(r["branch"] == "feat/wt-hook" for r in rows), rows)
 
 
 class TestFrictionReportingAndThrashAdvisory(unittest.TestCase):
@@ -475,6 +547,43 @@ class TestFrictionReportingAndThrashAdvisory(unittest.TestCase):
             assert adv is not None
             self.assertIn("[Rule0ThrashAdvisory]", adv)
             self.assertIn("3 blocks", adv)
+
+    def test_since_cli_and_non_finite_guards_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_git_repo(repo, branch="feat/since")
+            _write_config(repo, friction_telemetry=True)
+
+            # `--since` without `--friction-report` fails closed (both standalone and combined with `--check`)
+            for bad_argv in (
+                ["--repo-root", str(repo), "--since", "7"],
+                ["--repo-root", str(repo), "--check", "--since", "7"],
+            ):
+                err_buf = io.StringIO()
+                with redirect_stderr(err_buf):
+                    rc = guard.main(bad_argv)
+                self.assertEqual(rc, 2, bad_argv)
+                self.assertIn("--since requires --friction-report", err_buf.getvalue())
+
+            # Negative, NaN, and +/-Inf `--since` values fail closed in CLI and programmatic API
+            for bad_since in ("-1", "nan", "inf", "-inf"):
+                err_g = io.StringIO()
+                with redirect_stderr(err_g):
+                    self.assertEqual(
+                        guard.main(["--repo-root", str(repo), "--friction-report", "--json", f"--since={bad_since}"]),
+                        2,
+                        bad_since,
+                    )
+                err_s = io.StringIO()
+                with redirect_stderr(err_s):
+                    self.assertEqual(
+                        cli.main(["stats", "--repo-root", str(repo), "--json", f"--since={bad_since}"]),
+                        2,
+                        bad_since,
+                    )
+            for non_finite in (float("nan"), float("inf"), float("-inf"), -0.5):
+                with self.assertRaises(ValueError):
+                    build_friction_report(repo, since_days=non_finite)
 
     def test_spec_engine_never_imports_guard_engine(self) -> None:
         spec_files = [REPO_ROOT / "rule0" / "spec.py", *sorted((REPO_ROOT / "rule0").glob("_spec_*.py"))]

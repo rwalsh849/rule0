@@ -10,6 +10,7 @@ import argparse
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 import json
+import math
 import os
 from pathlib import Path
 import sys
@@ -83,15 +84,18 @@ def load_friction_events(
     since_days: Optional[float] = None,
     now: Optional[datetime] = None,
 ) -> Tuple[List[Dict[str, Any]], int, Optional[Path]]:
-    """Read and parse ``<gitdir>/rule0_friction.jsonl`` entries, tracking corrupt lines."""
+    """Read and parse ``<common_gitdir>/rule0_friction.jsonl`` entries, tracking corrupt lines."""
+    cutoff: Optional[datetime] = None
+    ref_now = now.astimezone(timezone.utc) if now is not None else datetime.now(timezone.utc)
+    if since_days is not None:
+        val = float(since_days)
+        if not math.isfinite(val) or val < 0:
+            raise ValueError(f"since_days must be a finite number >= 0, got {since_days!r}")
+        cutoff = ref_now - timedelta(days=val)
+
     log_path = resolve_friction_log_path(repo_root)
     if log_path is None or not log_path.is_file():
         return [], 0, log_path
-
-    ref_now = now.astimezone(timezone.utc) if now is not None else datetime.now(timezone.utc)
-    cutoff: Optional[datetime] = None
-    if since_days is not None:
-        cutoff = ref_now - timedelta(days=max(0.0, float(since_days)))
 
     events: List[Tuple[datetime, int, Dict[str, Any]]] = []
     skipped = 0
@@ -475,9 +479,9 @@ def run_friction_report_cli(
     as_json: bool = False,
     since_days: Optional[float] = None,
 ) -> int:
-    """Compute and print the local friction report, returning exit code 0."""
-    if since_days is not None and since_days < 0:
-        print("ERROR: --since must be >= 0.", file=sys.stderr)
+    """Compute and print the local friction report, returning exit code 0 (or 2 on invalid --since)."""
+    if since_days is not None and (not math.isfinite(since_days) or since_days < 0):
+        print("ERROR: --since must be a finite number >= 0.", file=sys.stderr)
         return 2
     report = build_friction_report(
         repo_root,
@@ -485,7 +489,7 @@ def run_friction_report_cli(
         window_minutes=config.rule0.friction_thrash_window_minutes,
     )
     if as_json:
-        print(json.dumps(report, indent=2))
+        print(json.dumps(report, indent=2, allow_nan=False))
     else:
         print(format_friction_report_text(report))
     return 0

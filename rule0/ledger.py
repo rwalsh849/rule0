@@ -624,7 +624,7 @@ def build_env_provenance(
     return block
 
 
-def _check_row_env_provenance(
+def check_row_env_provenance(
     rec: Mapping[str, Any],
     *,
     status: Optional[str],
@@ -678,7 +678,7 @@ def audit_ledger_env_provenance(
             status, status_issues = validate_ledger_row_status(rec, row_label=ctx)
             issues.extend(status_issues)
         issues.extend(
-            _check_row_env_provenance(
+            check_row_env_provenance(
                 rec,
                 status=status,
                 row_label=ctx,
@@ -858,7 +858,7 @@ def verify_ledger_file(
         status, status_issues = validate_ledger_row_status(rec, row_label=row_label)
         issues.extend(status_issues)
         issues.extend(
-            _check_row_env_provenance(
+            check_row_env_provenance(
                 rec,
                 status=status,
                 row_label=row_label,
@@ -946,7 +946,7 @@ def upsert_experiment_run(
             else:
                 normalized[extra_key] = sanitize_value(extra_val, reject_non_finite=reject_non_finite)
 
-    env_issues = _check_row_env_provenance(
+    env_issues = check_row_env_provenance(
         normalized,
         status=status,
         row_label=f"run {run_id!r}",
@@ -1765,6 +1765,12 @@ def _execute_ledger_cli(ledger_path: Path, args: argparse.Namespace) -> int:
             bool(args.compare),
         )
     )
+    if args.strict_env_match and not args.compare:
+        raise ValueError("--strict-env-match requires --compare")
+    if args.require_env_provenance and not args.verify:
+        raise ValueError("--require-env-provenance requires --verify")
+    if args.forbid_dirty_tree and not args.verify:
+        raise ValueError("--forbid-dirty-tree requires --verify")
     if not has_action:
         raise ValueError(
             "At least one action flag is required "
@@ -1866,7 +1872,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return _execute_ledger_cli(ledger_path, args)
     except (FileNotFoundError, ValueError, OSError, json.JSONDecodeError) as exc:
         if args.json:
-            print(json.dumps({"ok": False, "ledger": str(ledger_path), "error": str(exc)}, indent=2))
+            print(json.dumps({"ok": False, "ledger": str(ledger_path), "error": str(exc)}, indent=2, allow_nan=False))
         else:
             print(f"ERROR: {exc}", file=sys.stderr)
         return 1

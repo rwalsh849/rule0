@@ -1,6 +1,7 @@
 """Tamper-evident point-in-time SDID compliance snapshots and tag-verified `spec_version` checks.
 
-Pure Python standard library; depends only on `rule0.__version__`, `rule0.config`, and `rule0._spec_yaml`.
+Pure Python standard library; depends only on `rule0.__version__`, `rule0.config`, `rule0._spec_yaml`,
+and `ledger_engine` (`rule0.ledger`, `rule0.split_audit`).
 """
 
 from __future__ import annotations
@@ -29,7 +30,7 @@ SNAPSHOT_CHECKSUMS_FILENAME = "SHA256SUMS.txt"
 SNAPSHOT_LEDGER_FILENAME = "snapshots.jsonl"
 
 _SPEC_TAG_PREFIX = "spec-v"
-_SEMVER_RE = re.compile(
+SEMVER_RE = re.compile(
     r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
     r"(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?"
     r"(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$"
@@ -45,6 +46,7 @@ _DEFAULT_EXCLUDED_SPEC_FILES: frozenset[str] = frozenset(
         SNAPSHOT_LEDGER_FILENAME,
     }
 )
+LEDGER_RECEIPT_ERROR_PREFIXES: Tuple[str, ...] = ("[Ledger", "[EnvProvenance", "[SplitAudit")
 _GIT_TIMEOUT_SECONDS = 15.0
 
 
@@ -62,9 +64,9 @@ def _sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _parse_semver(raw: str) -> Optional[Tuple[int, int, int, Tuple[Tuple[int, Any], ...]]]:
+def parse_semver(raw: str) -> Optional[Tuple[int, int, int, Tuple[Tuple[int, Any], ...]]]:
     """Parse SemVer into a sortable key per SemVer 2.0.0 precedence (build metadata ignored)."""
-    m = _SEMVER_RE.match(raw)
+    m = SEMVER_RE.match(raw)
     if not m:
         return None
     major, minor, patch = int(m.group(1)), int(m.group(2)), int(m.group(3))
@@ -85,6 +87,8 @@ def _parse_semver(raw: str) -> Optional[Tuple[int, int, int, Tuple[Tuple[int, An
 
 def _is_excluded_spec_rel(rel: str, extra_excludes: Set[str]) -> bool:
     if rel in extra_excludes:
+        return True
+    if PurePosixPath(rel).name == SNAPSHOT_LEDGER_FILENAME:
         return True
     if "/" not in rel and (rel in _DEFAULT_EXCLUDED_SPEC_FILES or _SNAPSHOT_ARCHIVE_RE.match(rel)):
         return True
@@ -182,7 +186,7 @@ def _list_spec_tags(root: Path) -> List[Tuple[str, str, Tuple[int, int, int, Tup
         if not tag.startswith(_SPEC_TAG_PREFIX):
             continue
         ver_str = tag[len(_SPEC_TAG_PREFIX) :]
-        key = _parse_semver(ver_str)
+        key = parse_semver(ver_str)
         if key is not None:
             parsed.append((tag, ver_str, key))
     parsed.sort(key=lambda item: (item[2], item[0]))
@@ -384,7 +388,7 @@ def _read_system_graph_metadata(
     if not isinstance(raw_spec_ver, str) or not raw_spec_ver.strip():
         raise SpecGuardError(f"{graph_rel}: 'spec_version' must be a non-empty SemVer string")
     spec_ver = raw_spec_ver.strip()
-    if _parse_semver(spec_ver) is None:
+    if parse_semver(spec_ver) is None:
         raise SpecGuardError(f"{graph_rel}: 'spec_version' {spec_ver!r} is not valid SemVer (expected X.Y.Z)")
     return spec_ver, schema_version
 
@@ -454,15 +458,29 @@ def verify_spec_version(
 
     if spec_version is not None:
         expected_tag = f"{_SPEC_TAG_PREFIX}{spec_version}"
-        declared_key = _parse_semver(spec_version)
+        declared_key = parse_semver(spec_version)
         if expected_tag in tags_by_name:
-            tag_sha = (
-                latest_tag_sha
-                if expected_tag == latest_tag
-                else compute_spec_tree_sha256(
-                    root, spec_dir=eff_spec_dir, ref=expected_tag, extra_excludes=extra_excludes, config=cfg
-                )["spec_tree_sha256"]
-            )
+            if expected_tag == latest_tag:
+                tag_sha = latest_tag_sha
+            else:
+                try:
+                    tag_sha = compute_spec_tree_sha256(
+                        root, spec_dir=eff_spec_dir, ref=expected_tag, extra_excludes=extra_excludes, config=cfg
+                    )["spec_tree_sha256"]
+                except SpecGuardError as exc:
+                    errors.append(f"[SpecVersion] Failed computing spec_tree_sha256 for tag {expected_tag!r}: {exc}")
+                    return {
+                        "ok": False,
+                        "status": "error",
+                        "spec_version": spec_version,
+                        "system_graph_schema_version": graph_schema_version,
+                        "spec_tree_sha256": cur_sha,
+                        "matched_tag": None,
+                        "tag_type": None,
+                        "latest_tag": latest_tag,
+                        "latest_tag_spec_tree_sha256": latest_tag_sha,
+                        "errors": errors,
+                    }
             tag_type = _inspect_tag_type(root, expected_tag)
             if cur_sha != tag_sha:
                 status = "drifted"
@@ -513,34 +531,139 @@ def verify_spec_version(
     }
 
 
-def _safe_extract_git_archive(root: Path, commit_sha: str, dest: Path) -> None:
-    """Extract a committed Git tree via `git archive` with fail-closed tar path validation."""
+def _validate_git_tree_relpath(raw_rel: str, commit_sha: str) -> str:
+    if not raw_rel or raw_rel.startswith("/") or "\\" in raw_rel or "\x00" in raw_rel:
+        raise SpecGuardError(f"Unsafe path in git tree at {commit_sha}: {raw_rel!r}")
+    parts = PurePosixPath(raw_rel).parts
+    if not parts or any(p in ("", ".", "..") for p in parts):
+        raise SpecGuardError(f"Path escape in git tree entry at {commit_sha}: {raw_rel!r}")
+    return "/".join(parts)
+
+
+def _materialize_git_tree(root: Path, commit_sha: str, dest: Path) -> None:
+    """Materialize a committed Git tree via `git ls-tree -r -z` + `git cat-file --batch`.
+
+    Immune to `.gitattributes` `export-ignore`/`export-subst` rules. Regular files are written
+    before symlinks so no parent directory can redirect writes outside `dest`, and any symlink
+    escaping `dest` (directly or via chained symlinks) fails closed.
+    """
     try:
-        proc = subprocess.run(
-            ["git", "-C", str(root), "archive", "--format=tar", commit_sha],
+        ls_proc = _run_git(root, ["ls-tree", "-r", "-z", commit_sha], text=False)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise SpecGuardError(f"Failed running git ls-tree for {commit_sha}: {exc}") from exc
+    if ls_proc.returncode != 0:
+        detail = ls_proc.stderr.decode("utf-8", errors="replace").strip() or "git ls-tree failed"
+        raise SpecGuardError(f"Failed running git ls-tree for {commit_sha}: {detail}")
+
+    dest_resolved = dest.resolve()
+    blob_entries: List[Tuple[str, str, str]] = []  # (mode, rel_path, obj_sha)
+    submodule_dirs: List[str] = []
+
+    for raw_entry in ls_proc.stdout.split(b"\0"):
+        if not raw_entry:
+            continue
+        meta_bytes, sep, path_bytes = raw_entry.partition(b"\t")
+        if not sep:
+            raise SpecGuardError(f"Malformed git ls-tree entry for {commit_sha}")
+        try:
+            meta_str = meta_bytes.decode("ascii")
+            raw_rel = path_bytes.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise SpecGuardError(f"Non-UTF-8 path in git tree at {commit_sha}: {exc}") from exc
+        parts = meta_str.split()
+        if len(parts) != 3:
+            raise SpecGuardError(f"Malformed git ls-tree metadata for {raw_rel!r}: {meta_str!r}")
+        mode, obj_type, obj_sha = parts
+        rel_path = _validate_git_tree_relpath(raw_rel, commit_sha)
+        if mode == "160000" or obj_type == "commit":
+            submodule_dirs.append(rel_path)
+            continue
+        if obj_type != "blob":
+            continue
+        if mode not in ("100644", "100755", "120000"):
+            raise SpecGuardError(f"Unsupported git tree entry mode {mode!r} for {rel_path!r} at {commit_sha}")
+        blob_entries.append((mode, rel_path, obj_sha))
+
+    for sub_rel in submodule_dirs:
+        sub_target = (dest_resolved / sub_rel).resolve()
+        if not sub_target.is_relative_to(dest_resolved):
+            raise SpecGuardError(f"Path escape in git submodule entry: {sub_rel!r}")
+        sub_target.mkdir(parents=True, exist_ok=True)
+
+    if not blob_entries:
+        return
+
+    batch_input = "".join(f"{obj_sha}\n" for _, _, obj_sha in blob_entries).encode("ascii")
+    try:
+        cat_proc = subprocess.run(
+            ["git", "-C", str(root), "cat-file", "--batch"],
+            input=batch_input,
             capture_output=True,
             check=False,
             timeout=_GIT_TIMEOUT_SECONDS,
         )
     except (OSError, subprocess.SubprocessError) as exc:
-        raise SpecGuardError(f"Failed running git archive for {commit_sha}: {exc}") from exc
-    if proc.returncode != 0:
-        detail = proc.stderr.decode("utf-8", errors="replace").strip() or "git archive failed"
-        raise SpecGuardError(f"Failed running git archive for {commit_sha}: {detail}")
+        raise SpecGuardError(f"Failed reading git blobs for {commit_sha}: {exc}") from exc
+    if cat_proc.returncode != 0:
+        detail = cat_proc.stderr.decode("utf-8", errors="replace").strip() or "git cat-file failed"
+        raise SpecGuardError(f"Failed reading git blobs for {commit_sha}: {detail}")
 
-    dest_resolved = dest.resolve()
-    with tarfile.open(fileobj=io.BytesIO(proc.stdout), mode="r:") as tf:
-        for member in tf.getmembers():
-            if member.isdev():
-                raise SpecGuardError(f"Refusing device entry in git archive: {member.name!r}")
-            target = (dest_resolved / member.name).resolve()
-            if not target.is_relative_to(dest_resolved):
-                raise SpecGuardError(f"Path escape in git archive entry: {member.name!r}")
-            if member.issym() or member.islnk():
-                link_target = (target.parent / member.linkname).resolve()
-                if os.path.isabs(member.linkname) or not link_target.is_relative_to(dest_resolved):
-                    raise SpecGuardError(f"Link escape in git archive entry: {member.name!r} -> {member.linkname!r}")
-        tf.extractall(path=dest_resolved, filter="data")
+    buf = cat_proc.stdout
+    pos = 0
+    regular_files: List[Tuple[str, str, bytes]] = []
+    symlinks: List[Tuple[str, bytes]] = []
+    for mode, rel_path, expected_sha in blob_entries:
+        nl_idx = buf.find(b"\n", pos)
+        if nl_idx == -1:
+            raise SpecGuardError(f"Unexpected EOF from git cat-file for {rel_path!r} at {commit_sha}")
+        header = buf[pos:nl_idx].decode("ascii", errors="replace").split()
+        if len(header) != 3 or header[0] != expected_sha or header[1] != "blob":
+            raise SpecGuardError(f"Unexpected git cat-file header for {rel_path!r}: {header!r}")
+        size = int(header[2])
+        start = nl_idx + 1
+        end = start + size
+        if end >= len(buf) or buf[end : end + 1] != b"\n":
+            raise SpecGuardError(f"Truncated git cat-file payload for {rel_path!r} at {commit_sha}")
+        data = buf[start:end]
+        pos = end + 1
+        if mode == "120000":
+            symlinks.append((rel_path, data))
+        else:
+            regular_files.append((mode, rel_path, data))
+
+    for mode, rel_path, data in regular_files:
+        target = (dest_resolved / rel_path).resolve()
+        if not target.is_relative_to(dest_resolved):
+            raise SpecGuardError(f"Path escape in git tree entry: {rel_path!r}")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        if mode == "100755":
+            target.chmod(0o755)
+
+    created_links: List[Tuple[str, str, Path]] = []
+    for rel_path, data in symlinks:
+        try:
+            link_target_str = data.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise SpecGuardError(f"Non-UTF-8 symlink target for {rel_path!r} at {commit_sha}: {exc}") from exc
+        if not link_target_str or "\x00" in link_target_str:
+            raise SpecGuardError(f"Invalid symlink target for {rel_path!r} at {commit_sha}")
+        if os.path.isabs(link_target_str) or PurePosixPath(link_target_str).is_absolute():
+            raise SpecGuardError(f"Link escape in git tree entry: {rel_path!r} -> {link_target_str!r}")
+        link_path = dest_resolved / rel_path
+        parent_resolved = link_path.parent.resolve()
+        if not parent_resolved.is_relative_to(dest_resolved):
+            raise SpecGuardError(f"Link parent escape in git tree entry: {rel_path!r}")
+        resolved_target = (parent_resolved / link_target_str).resolve()
+        if not resolved_target.is_relative_to(dest_resolved):
+            raise SpecGuardError(f"Link escape in git tree entry: {rel_path!r} -> {link_target_str!r}")
+        link_path.parent.mkdir(parents=True, exist_ok=True)
+        os.symlink(link_target_str, link_path)
+        created_links.append((rel_path, link_target_str, link_path))
+
+    for rel_path, link_target_str, link_path in created_links:
+        if not link_path.resolve().is_relative_to(dest_resolved):
+            raise SpecGuardError(f"Chained link escape in git tree entry: {rel_path!r} -> {link_target_str!r}")
 
 
 def _atomic_write_bytes(path: Path, data: bytes) -> None:
@@ -563,8 +686,11 @@ def _build_deterministic_tar_gz(
     snapshot_json_bytes: bytes,
     snapshot_md_bytes: bytes,
     spec_file_bytes: Mapping[str, bytes],
+    *,
+    spec_dir: str = "spec",
 ) -> bytes:
     """Create a byte-deterministic `.tar.gz` bundle (mtime=0, uid/gid=0, sorted paths)."""
+    norm_spec_dir = spec_dir.strip("/").replace("\\", "/") or "spec"
     raw_buf = io.BytesIO()
     with gzip.GzipFile(filename="", mode="wb", fileobj=raw_buf, mtime=0) as gz:
         with tarfile.open(fileobj=gz, mode="w") as tf:
@@ -573,7 +699,7 @@ def _build_deterministic_tar_gz(
                 (SNAPSHOT_MD_FILENAME, snapshot_md_bytes),
             ]
             for rel, data in spec_file_bytes.items():
-                entries.append((f"spec/{rel}", data))
+                entries.append((f"{norm_spec_dir}/{rel}", data))
             entries.sort(key=lambda item: item[0])
             for arcname, data in entries:
                 info = tarfile.TarInfo(name=arcname)
@@ -591,12 +717,19 @@ def _build_deterministic_tar_gz(
 def _validate_snapshot_ledger_row(row: Any, *, line_no: int, path: Path) -> Dict[str, Any]:
     if not isinstance(row, dict):
         raise SpecGuardError(f"[SnapshotLedger] {path}:{line_no}: entry must be a JSON object")
-    required = ("schema_version", "certified", "spec_tree_sha256", "git_commit_sha", "rule0_version")
+    required = ("schema_version", "certified", "validation_ok", "spec_tree_sha256", "git_commit_sha", "rule0_version")
     missing = [k for k in required if k not in row]
     if missing:
         raise SpecGuardError(f"[SnapshotLedger] {path}:{line_no}: missing required key(s) {missing}")
-    if not isinstance(row["certified"], bool):
-        raise SpecGuardError(f"[SnapshotLedger] {path}:{line_no}: 'certified' must be a boolean")
+    if row.get("schema_version") != SNAPSHOT_SCHEMA_VERSION:
+        raise SpecGuardError(
+            f"[SnapshotLedger] {path}:{line_no}: 'schema_version' must equal {SNAPSHOT_SCHEMA_VERSION!r}, "
+            f"got {row.get('schema_version')!r}"
+        )
+    if row.get("certified") is not True:
+        raise SpecGuardError(f"[SnapshotLedger] {path}:{line_no}: 'certified' must be true")
+    if row.get("validation_ok") is not True:
+        raise SpecGuardError(f"[SnapshotLedger] {path}:{line_no}: 'validation_ok' must be true")
     if not isinstance(row["spec_tree_sha256"], str) or not _SHA256_HEX_RE.match(row["spec_tree_sha256"]):
         raise SpecGuardError(f"[SnapshotLedger] {path}:{line_no}: invalid 'spec_tree_sha256'")
     if not isinstance(row["git_commit_sha"], str) or not _COMMIT_SHA40_RE.match(row["git_commit_sha"]):
@@ -632,6 +765,117 @@ def verify_snapshot_ledger(ledger_path: Path) -> Dict[str, Any]:
     return {"ok": not errors, "entries": entries, "count": len(entries), "errors": errors}
 
 
+def validate_snapshot_ledger_if_present(
+    spec_path: Path,
+    repo_root: Path,
+    spec_rel: str,
+    errors: List[str],
+) -> None:
+    """When `<spec_dir>/snapshots.jsonl` exists on disk, validate it fail-closed via `verify_snapshot_ledger`."""
+    candidate = spec_path / SNAPSHOT_LEDGER_FILENAME
+    if not (candidate.exists() or candidate.is_symlink()):
+        return
+    try:
+        resolved_sl, _ = ensure_path_inside_root(
+            candidate, repo_root, source=f"{spec_rel}/{SNAPSHOT_LEDGER_FILENAME}"
+        )
+    except SpecGuardError as exc:
+        errors.append(f"[SnapshotLedger] {exc}")
+        return
+    if not resolved_sl.is_file():
+        errors.append(f"[SnapshotLedger] Expected regular file at {spec_rel}/{SNAPSHOT_LEDGER_FILENAME}")
+        return
+    res = verify_snapshot_ledger(resolved_sl)
+    if not res["ok"]:
+        errors.extend(res["errors"])
+
+
+def load_ledger_outcomes(
+    ledger_files: Sequence[Path],
+    errors: List[str],
+    *,
+    cfg: ProjectConfig,
+) -> Dict[str, Set[str]]:
+    """Verify JSONL experiment ledgers fail-closed (unique run_ids, status, split_audit, env_provenance, P/R/F1)."""
+    from rule0.ledger import (
+        VALID_RUN_STATUSES,
+        audit_ledger_split_provenance,
+        check_metrics_prf1_consistency,
+        check_row_env_provenance,
+        load_ledger_entries,
+        validate_ledger_row_status,
+    )
+    from rule0.split_audit import verify_split_audit_block
+
+    lcfg = cfg.ledger
+    outcomes: Dict[str, Set[str]] = {}
+    for lp in ledger_files:
+        if not lp.is_file():
+            errors.append(f"[Ledger] Ledger file does not exist: {lp}")
+            continue
+        try:
+            rows = load_ledger_entries(lp)
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+            errors.append(f"[Ledger] Failed reading ledger {lp}: {exc}")
+            continue
+        seen_in_file: Set[str] = set()
+        for idx, row in enumerate(rows, start=1):
+            rid = str(row["run_id"]).strip()
+            row_label = f"{lp.name} Row {idx} ({rid})"
+            if rid in seen_in_file:
+                errors.append(f"[LedgerDuplicateRunId] {row_label}: duplicate run_id {rid!r}")
+            seen_in_file.add(rid)
+            status_val, status_issues = validate_ledger_row_status(
+                row,
+                row_label=row_label,
+                valid_statuses=VALID_RUN_STATUSES,
+            )
+            errors.extend(status_issues)
+            bucket = outcomes.setdefault(rid, set())
+            if status_val:
+                bucket.add(status_val)
+            if "split_audit" in row and row["split_audit"] is not None:
+                sa = row["split_audit"]
+                sa_ctx = f"{row_label} split_audit"
+                require_sa_verified = status_val == "promoted"
+                if not require_sa_verified and isinstance(sa, dict) and sa.get("audit_sha256") is None:
+                    errors.append(f"[SplitAuditInvalid] {sa_ctx}: missing required 'audit_sha256'")
+                errors.extend(verify_split_audit_block(sa, require_verified=require_sa_verified, context=sa_ctx))
+            errors.extend(
+                check_row_env_provenance(
+                    row,
+                    status=status_val,
+                    row_label=row_label,
+                    require_env_provenance_for_promoted=lcfg.require_env_provenance_for_promoted,
+                    forbid_dirty_tree_for_promoted=lcfg.forbid_dirty_tree_for_promoted,
+                )
+            )
+            if lcfg.check_prf1_consistency:
+                errors.extend(
+                    check_metrics_prf1_consistency(
+                        row.get("metrics"),
+                        run_id=rid,
+                        row_label=row_label,
+                    )
+                )
+        if lcfg.require_split_audit_for_promoted:
+            try:
+                sa_viols = audit_ledger_split_provenance(
+                    lp,
+                    legacy_run_ids=lcfg.split_audit_legacy_run_ids,
+                    required_phases=lcfg.split_audit_required_phases,
+                    exempt_phases=lcfg.split_audit_exempt_phases,
+                    required_run_kinds=lcfg.split_audit_required_run_kinds,
+                    exempt_run_kinds=lcfg.split_audit_exempt_run_kinds,
+                )
+                for sv in sa_viols:
+                    if sv not in errors:
+                        errors.append(sv)
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+                errors.append(f"[Ledger] Failed auditing split_audit provenance on {lp}: {exc}")
+    return outcomes
+
+
 def _append_snapshot_ledger(ledger_path: Path, snapshot: Mapping[str, Any]) -> Dict[str, Any]:
     if not snapshot.get("certified"):
         return {
@@ -642,6 +886,7 @@ def _append_snapshot_ledger(ledger_path: Path, snapshot: Mapping[str, Any]) -> D
             "errors": ["[SpecSnapshotUncertified] Refusing to append uncertified snapshot to compliance ledger"],
         }
     existing_entries: List[Dict[str, Any]] = []
+    existing_lines: List[str] = []
     if ledger_path.exists():
         check = verify_snapshot_ledger(ledger_path)
         if not check["ok"]:
@@ -653,6 +898,7 @@ def _append_snapshot_ledger(ledger_path: Path, snapshot: Mapping[str, Any]) -> D
                 "errors": check["errors"],
             }
         existing_entries = check["entries"]
+        existing_lines = ledger_path.read_text(encoding="utf-8").splitlines()
 
     prov = snapshot["provenance"]
     entry = {
@@ -683,10 +929,9 @@ def _append_snapshot_ledger(ledger_path: Path, snapshot: Mapping[str, Any]) -> D
         if prior_id == identity:
             return {"ok": True, "appended": False, "duplicate": True, "path": str(ledger_path), "entry": entry, "errors": []}
 
-    ledger_path.parent.mkdir(parents=True, exist_ok=True)
-    line = json.dumps(entry, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False) + "\n"
-    with ledger_path.open("a", encoding="utf-8") as fh:
-        fh.write(line)
+    new_line = json.dumps(entry, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    full_bytes = ("\n".join([*existing_lines, new_line]) + "\n").encode("utf-8")
+    _atomic_write_bytes(ledger_path, full_bytes)
     return {"ok": True, "appended": True, "duplicate": False, "path": str(ledger_path), "entry": entry, "errors": []}
 
 
@@ -787,7 +1032,9 @@ def _run_validation_receipt(
             verify_ledger=True if (verify_ledger or not ledger_paths) else False,
             config=eff_cfg,
         )
-        ledger_errs = [e for e in check_res.get("errors", []) if str(e).startswith("[Ledger]")]
+        ledger_errs = [
+            e for e in check_res.get("errors", []) if str(e).startswith(LEDGER_RECEIPT_ERROR_PREFIXES)
+        ]
         verify_ledger_receipt: Dict[str, Any] = {
             "ok": not ledger_errs,
             "status": "passed" if not ledger_errs else "failed",
@@ -975,7 +1222,7 @@ def export_sdid_snapshot(
         with tempfile.TemporaryDirectory(prefix="rule0-snapshot-") as td:
             tmp_root = Path(td)
             try:
-                _safe_extract_git_archive(root, commit_sha, tmp_root)
+                _materialize_git_tree(root, commit_sha, tmp_root)
             except SpecGuardError as exc:
                 return {"ok": False, "certified": False, "dirty": False, "errors": [f"[SpecSnapshot] {exc}"], "written": []}
             eff_cfg = load_config(tmp_root) if (tmp_root / ".agents" / "rule0.json").is_file() or (tmp_root / ".rule0.json").is_file() else cfg
@@ -1062,15 +1309,25 @@ def export_sdid_snapshot(
         else:
             cand = Path(snapshot_archive)
             archive_path = cand.resolve() if cand.is_absolute() else (Path.cwd() / cand).resolve()
-        tar_gz_bytes = _build_deterministic_tar_gz(json_bytes, md_bytes, tree_info["_bytes"])
+        tar_gz_bytes = _build_deterministic_tar_gz(
+            json_bytes, md_bytes, tree_info["_bytes"], spec_dir=tree_info["spec_dir"]
+        )
         _atomic_write_bytes(archive_path, tar_gz_bytes)
+        sums_path = archive_path.parent / SNAPSHOT_CHECKSUMS_FILENAME
+        sums_dir = sums_path.parent.resolve()
+
+        def _rel_checksum_target(target: Path) -> str:
+            try:
+                return os.path.relpath(target.resolve(), sums_dir).replace("\\", "/")
+            except ValueError:
+                return target.resolve().as_posix()
+
         checksum_entries = [
-            (SNAPSHOT_JSON_FILENAME, _sha256_bytes(json_bytes)),
-            (SNAPSHOT_MD_FILENAME, _sha256_bytes(md_bytes)),
-            (archive_path.name, _sha256_bytes(tar_gz_bytes)),
+            (_rel_checksum_target(json_path), _sha256_bytes(json_bytes)),
+            (_rel_checksum_target(md_path), _sha256_bytes(md_bytes)),
+            (_rel_checksum_target(archive_path), _sha256_bytes(tar_gz_bytes)),
         ]
         checksum_entries.sort(key=lambda item: item[0])
-        sums_path = archive_path.parent / SNAPSHOT_CHECKSUMS_FILENAME
         sums_bytes = "".join(f"{sha}  {name}\n" for name, sha in checksum_entries).encode("utf-8")
         _atomic_write_bytes(sums_path, sums_bytes)
         written.extend([str(archive_path), str(sums_path)])
@@ -1148,6 +1405,14 @@ def add_snapshot_args(parser: argparse.ArgumentParser) -> None:
         default=None,
         metavar="PATH",
         help="With --export-snapshot, append certified snapshot digest to snapshots.jsonl (default: <spec_dir>/snapshots.jsonl)",
+    )
+    parser.add_argument(
+        "--verify-snapshot-ledger",
+        nargs="?",
+        const="",
+        default=None,
+        metavar="PATH",
+        help="Verify append-only snapshots.jsonl compliance ledger fail-closed (default: <spec_dir>/snapshots.jsonl)",
     )
 
 
@@ -1229,5 +1494,22 @@ def handle_snapshot_cli(
             )
         else:
             for err in snap_res["errors"]:
+                print(f"SPEC VIOLATION: {err}")
+
+    if args.verify_snapshot_ledger is not None:
+        if args.verify_snapshot_ledger == "":
+            sl_path = (root / eff_spec_dir / SNAPSHOT_LEDGER_FILENAME).resolve()
+        else:
+            cand = Path(args.verify_snapshot_ledger)
+            sl_path = cand.resolve() if cand.is_absolute() else (root / cand).resolve()
+        sl_res = verify_snapshot_ledger(sl_path)
+        if not sl_res["ok"]:
+            exit_code = 1
+        if args.json:
+            json_payload["verify_snapshot_ledger"] = sl_res
+        elif sl_res["ok"]:
+            print(f"OK: {sl_res['count']} certified snapshot ledger entries verified in {sl_path}")
+        else:
+            for err in sl_res["errors"]:
                 print(f"SPEC VIOLATION: {err}")
     return exit_code

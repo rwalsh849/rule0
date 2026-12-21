@@ -65,7 +65,10 @@ from rule0._spec_snapshot import (
     compute_spec_tree_sha256,
     export_sdid_snapshot,
     handle_snapshot_cli,
+    load_ledger_outcomes,
+    parse_semver,
     validate_snapshot_args,
+    validate_snapshot_ledger_if_present,
     verify_snapshot_ledger,
     verify_spec_version,
 )
@@ -229,6 +232,15 @@ def _validate_system_graph(
     except SpecGuardError as exc:
         errors.append(f"[Architecture] {exc}")
         return {}
+
+    if "spec_version" in payload and payload["spec_version"] is not None:
+        raw_spec_ver = payload["spec_version"]
+        if not isinstance(raw_spec_ver, str) or not raw_spec_ver.strip():
+            errors.append(f"[Architecture] {source}: 'spec_version' must be a non-empty SemVer string")
+        elif parse_semver(raw_spec_ver.strip()) is None:
+            errors.append(
+                f"[Architecture] {source}: 'spec_version' {raw_spec_ver.strip()!r} is not valid SemVer (expected X.Y.Z)"
+            )
 
     nodes_raw = payload.get("nodes")
     if not isinstance(nodes_raw, list) or not nodes_raw:
@@ -996,52 +1008,6 @@ def _resolve_ledger_paths(
     return resolved_files
 
 
-def _load_ledger_outcomes(
-    ledger_files: Sequence[Path],
-    errors: List[str],
-    *,
-    check_prf1: bool = True,
-) -> Dict[str, Set[str]]:
-    from rule0.ledger import (
-        VALID_RUN_STATUSES,
-        check_metrics_prf1_consistency,
-        load_ledger_entries,
-        validate_ledger_row_status,
-    )
-
-    outcomes: Dict[str, Set[str]] = {}
-    for lp in ledger_files:
-        if not lp.is_file():
-            errors.append(f"[Ledger] Ledger file does not exist: {lp}")
-            continue
-        try:
-            rows = load_ledger_entries(lp)
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
-            errors.append(f"[Ledger] Failed reading ledger {lp}: {exc}")
-            continue
-        for idx, row in enumerate(rows, start=1):
-            rid = str(row["run_id"]).strip()
-            row_label = f"{lp.name} Row {idx} ({rid})"
-            status_val, status_issues = validate_ledger_row_status(
-                row,
-                row_label=row_label,
-                valid_statuses=VALID_RUN_STATUSES,
-            )
-            errors.extend(status_issues)
-            bucket = outcomes.setdefault(rid, set())
-            if status_val:
-                bucket.add(status_val)
-            if check_prf1:
-                errors.extend(
-                    check_metrics_prf1_consistency(
-                        row.get("metrics"),
-                        run_id=rid,
-                        row_label=row_label,
-                    )
-                )
-    return outcomes
-
-
 def _build_coverage(
     caps: Mapping[str, Mapping[str, Any]],
     decs: Mapping[str, Mapping[str, Any]],
@@ -1339,10 +1305,9 @@ def validate_spec(
         errors=errors,
     )
     ledger_outcomes: Optional[Dict[str, Set[str]]] = (
-        _load_ledger_outcomes(ledger_files, errors, check_prf1=cfg.ledger.check_prf1_consistency)
-        if ledger_files is not None
-        else None
+        load_ledger_outcomes(ledger_files, errors, cfg=cfg) if ledger_files is not None else None
     )
+    validate_snapshot_ledger_if_present(spec_path, root, spec_rel, errors)
 
     nodes_by_id = _validate_system_graph(spec_path, root, spec_rel, errors)
     schemas_by_path = _validate_schemas(spec_path, root, spec_rel, errors)
@@ -1818,6 +1783,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             args.elicit_decision is not None,
             args.verify_spec_version,
             args.export_snapshot,
+            args.verify_snapshot_ledger is not None,
             bool(args.context_for),
         ]
     ):
@@ -2159,7 +2125,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 for err in ctx["errors"]:
                     print(f"SPEC VIOLATION: {err}")
 
-    if args.verify_spec_version or args.export_snapshot:
+    if args.verify_spec_version or args.export_snapshot or args.verify_snapshot_ledger is not None:
         snap_rc = handle_snapshot_cli(
             args, root, eff_spec_dir, cfg, json_payload,
             validate_spec_fn=validate_spec, check_index_fresh_fn=check_index_fresh,
@@ -2173,7 +2139,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         json_payload["ok"] = exit_code == 0
         print(json.dumps(json_payload, indent=2, ensure_ascii=False, allow_nan=False))
 
-    if any((args.check, args.check_index_fresh, args.check_graph_imports, args.check_api_drift, args.check_spec_first, args.check_accepted_amendments, args.check_polyglot_roots, args.check_module_coverage, args.check_pending_fragments, args.fail_on_pending_fragments)):
+    if any((args.check, args.check_index_fresh, args.check_graph_imports, args.check_api_drift, args.check_spec_first, args.check_accepted_amendments, args.check_polyglot_roots, args.check_module_coverage, args.check_pending_fragments, args.fail_on_pending_fragments, args.verify_snapshot_ledger is not None)):
         record_friction_event(root, source=infer_friction_source(), tool="spec", outcome="fail" if exit_code else "pass", messages=spec_friction_msgs, default_code="SpecViolation", config=cfg)
 
     return exit_code

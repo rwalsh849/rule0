@@ -483,21 +483,29 @@ class TestSpecGuard(unittest.TestCase):
             self.assertFalse(res["ok"])
             self.assertIn("Non-finite JSON float overflow is forbidden", "\n".join(res["errors"]))
 
-    def test_append_only_ledger_duplicate_run_ids_pass(self) -> None:
+    def test_ledger_duplicate_run_ids_fail_closed_and_upserted_unique_run_ids_pass(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             ledger = _write_valid_spec_fixture(root, with_ledger=False)
             ledger.parent.mkdir(parents=True, exist_ok=True)
-            rows = [
+            dup_rows = [
                 {"run_id": "run-watchdog-01", "status": "ablation", "timestamp_utc": "2026-01-01T00:00:00Z"},
                 {"run_id": "run-watchdog-01", "status": "promoted", "timestamp_utc": "2026-01-02T00:00:00Z"},
                 {"run_id": "run-median-deadend", "status": "rejected_dead_end", "timestamp_utc": "2026-01-03T00:00:00Z"},
             ]
-            ledger.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+            ledger.write_text("\n".join(json.dumps(r) for r in dup_rows) + "\n", encoding="utf-8")
 
-            rc, out = _run_cli(["--repo-root", str(root), "--check", "--ledger-path", str(ledger), "--json"])
-            self.assertEqual(rc, 0, out)
-            self.assertTrue(json.loads(out)["ok"])
+            rc_dup, out_dup = _run_cli(["--repo-root", str(root), "--check", "--ledger-path", str(ledger), "--json"])
+            self.assertEqual(rc_dup, 1, out_dup)
+            dup_doc = json.loads(out_dup)
+            self.assertFalse(dup_doc["ok"])
+            self.assertTrue(any("[LedgerDuplicateRunId]" in e for e in dup_doc["check"]["errors"]), dup_doc)
+
+            clean_rows = dup_rows[1:]
+            ledger.write_text("\n".join(json.dumps(r) for r in clean_rows) + "\n", encoding="utf-8")
+            rc_ok, out_ok = _run_cli(["--repo-root", str(root), "--check", "--ledger-path", str(ledger), "--json"])
+            self.assertEqual(rc_ok, 0, out_ok)
+            self.assertTrue(json.loads(out_ok)["ok"])
 
     def test_v050_multi_ledger_globs_config_discovery_typed_refs_and_dead_end_guard(self) -> None:
         with tempfile.TemporaryDirectory() as td:

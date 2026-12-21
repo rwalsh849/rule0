@@ -843,8 +843,11 @@ CONSUMER_SCRIPT_CONFIG_FIELDS: frozenset[Tuple[str, str]] = frozenset(
     {
         ("LedgerConfig", "mlflow_uri_env_var"),
         ("LedgerConfig", "provenance_watch_paths"),
+        ("LedgerConfig", "env_world_watch_paths"),
     }
 )
+WORKTREE_LOCAL_GITDIR_MARKER = "rule0-worktree-local-gitdir"
+_GIT_DIR_FLAG_RE = re.compile(r"(?:^|\s)--git-dir(?:\s|=|$)")
 _CONFIG_SECTION_CLASSES: Tuple[str, ...] = (
     "Rule0Config",
     "QueueConfig",
@@ -866,17 +869,22 @@ def _check_config_fields_consumed(root: Path, violations: List[str]) -> None:
     except (OSError, UnicodeDecodeError, SyntaxError) as exc:
         violations.append(f"[SelfCheckUnusedConfigField] Failed parsing rule0/config.py: {exc}")
         return
-    other_chunks: List[str] = []
+    referenced_attrs: set[str] = set()
+    parsed_other = False
     for py_file in sorted(rule0_dir.glob("*.py")):
         if py_file.name == "config.py":
             continue
         try:
-            other_chunks.append(py_file.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError):
+            other_tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=py_file.name)
+        except (OSError, UnicodeDecodeError, SyntaxError) as exc:
+            violations.append(f"[SelfCheckUnusedConfigField] Failed parsing rule0/{py_file.name}: {exc}")
             continue
-    if not other_chunks:
+        parsed_other = True
+        for sub in ast.walk(other_tree):
+            if isinstance(sub, ast.Attribute):
+                referenced_attrs.add(sub.attr)
+    if not parsed_other:
         return
-    other_source = "\n".join(other_chunks)
 
     for node in cfg_tree.body:
         if not isinstance(node, ast.ClassDef) or node.name not in _CONFIG_SECTION_CLASSES:
@@ -887,11 +895,45 @@ def _check_config_fields_consumed(root: Path, violations: List[str]) -> None:
             fname = stmt.target.id
             if fname.startswith("_") or (node.name, fname) in CONSUMER_SCRIPT_CONFIG_FIELDS:
                 continue
-            if not re.search(rf"\b{re.escape(fname)}\b", other_source):
+            if fname not in referenced_attrs:
                 violations.append(
-                    f"[SelfCheckUnusedConfigField] {node.name}.{fname} is never referenced in rule0/*.py "
-                    "outside config.py (wire it, remove it, or document it in CONSUMER_SCRIPT_CONFIG_FIELDS)"
+                    f"[SelfCheckUnusedConfigField] {node.name}.{fname} is never accessed as an AST attribute in "
+                    "rule0/*.py outside config.py (wire it, remove it, or document it in CONSUMER_SCRIPT_CONFIG_FIELDS)"
                 )
+
+
+def _check_no_unannotated_git_dir(root: Path, violations: List[str]) -> None:
+    rule0_dir = root / "rule0"
+    if not rule0_dir.is_dir():
+        return
+    for py_file in sorted(rule0_dir.glob("*.py")):
+        if py_file.name == "_guard_hooks.py":
+            continue
+        try:
+            source = py_file.read_text(encoding="utf-8")
+            tree = ast.parse(source, filename=py_file.name)
+        except (OSError, UnicodeDecodeError, SyntaxError) as exc:
+            violations.append(f"[SelfCheckGitCommonDir] Failed parsing rule0/{py_file.name}: {exc}")
+            continue
+        lines = source.splitlines()
+        docstring_ids = _collect_docstring_node_ids(tree)
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.Constant) and isinstance(node.value, str)):
+                continue
+            if id(node) in docstring_ids:
+                continue
+            if not _GIT_DIR_FLAG_RE.search(node.value):
+                continue
+            lineno = getattr(node, "lineno", 1)
+            end_lineno = getattr(node, "end_lineno", lineno)
+            span_lines = lines[max(0, lineno - 1) : min(len(lines), end_lineno)]
+            if any(WORKTREE_LOCAL_GITDIR_MARKER in ln for ln in span_lines):
+                continue
+            violations.append(
+                f"[SelfCheckGitCommonDir] rule0/{py_file.name}:L{lineno} uses '--git-dir' instead of "
+                f"'--git-common-dir' (use '--git-common-dir' for shared repo state across worktrees, or "
+                f"annotate intentional worktree-local state with '# {WORKTREE_LOCAL_GITDIR_MARKER}')"
+            )
 
 
 def audit_repo(repo_root: Path, config: Any) -> List[str]:
@@ -921,4 +963,5 @@ def audit_repo(repo_root: Path, config: Any) -> List[str]:
     _check_mocked_cli_seam_tests(root, violations)
     _check_config_fields_consumed(root, violations)
     _check_no_hardcoded_origin_main(root, violations)
+    _check_no_unannotated_git_dir(root, violations)
     return violations

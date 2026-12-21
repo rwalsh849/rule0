@@ -1360,13 +1360,13 @@ def infer_friction_source(default: str = "manual") -> str:
 
 
 def resolve_friction_log_path(repo_root: Path) -> Optional[Path]:
-    """Resolve ``<gitdir>/rule0_friction.jsonl`` safely for repos and worktrees."""
+    """Resolve ``<common_gitdir>/rule0_friction.jsonl`` safely for repos and linked worktrees."""
     root = Path(repo_root)
     if not root.exists():
         return None
     try:
         proc = subprocess.run(
-            ["git", "-C", str(root), "rev-parse", "--git-dir"],
+            ["git", "-C", str(root), "rev-parse", "--git-common-dir"],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -1382,8 +1382,7 @@ def resolve_friction_log_path(repo_root: Path) -> Optional[Path]:
     if not raw_dir:
         return None
     git_dir = Path(raw_dir)
-    if not git_dir.is_absolute():
-        git_dir = (root / git_dir).resolve()
+    git_dir = git_dir.resolve() if git_dir.is_absolute() else (root / git_dir).resolve()
     if not git_dir.is_dir():
         return None
     return git_dir / FRICTION_LOG_FILENAME
@@ -1450,7 +1449,7 @@ def record_friction_event(
     config: Optional[ProjectConfig] = None,
     ts: Optional[str] = None,
 ) -> bool:
-    """Append one metadata-only JSONL record to ``<gitdir>/rule0_friction.jsonl`` if opted in.
+    """Append one metadata-only JSONL record to ``<common_gitdir>/rule0_friction.jsonl`` if opted in.
 
     Zero subprocess calls and zero disk I/O when disabled. Never records raw shell commands,
     file contents, source diffs, or credentials.

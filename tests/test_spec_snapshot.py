@@ -6,11 +6,13 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 
 from rule0 import __version__ as RULE0_VERSION
 from rule0._spec_snapshot import (
@@ -21,8 +23,9 @@ from rule0._spec_snapshot import (
     compute_spec_tree_sha256,
     verify_snapshot_ledger,
 )
-from rule0.ledger import upsert_experiment_run
+from rule0.ledger import build_env_provenance, upsert_experiment_run
 from rule0.spec import compile_index, main as spec_main, validate_spec
+from rule0.split_audit import compute_split_audit_sha256
 
 
 def _git(root: Path, *args: str) -> str:
@@ -564,16 +567,28 @@ class TestSpecSnapshot(unittest.TestCase):
             root = Path(td)
             out_dir = Path(out_td)
             _init_git_repo(root)
-            _write_profile_b_repo(root, spec_version="not-semver")
+            _write_profile_b_repo(root, spec_version="1.0.0")
+            graph_path = root / "spec" / "architecture" / "system_graph.json"
+            graph = json.loads(graph_path.read_text(encoding="utf-8"))
+            for bad_ver in ("not-semver", "", 123, "1.0.0-01"):
+                graph["spec_version"] = bad_ver
+                graph_path.write_text(json.dumps(graph, indent=2) + "\n", encoding="utf-8")
+                bad_check = validate_spec(root)
+                self.assertFalse(bad_check["ok"], bad_ver)
+                self.assertTrue(any("spec_version" in e for e in bad_check["errors"]), bad_check["errors"])
+            graph["spec_version"] = "not-semver"
+            graph_path.write_text(json.dumps(graph, indent=2) + "\n", encoding="utf-8")
             _commit_all(root, "bad semver")
+
+            rc_chk, out_chk = _run_cli(["--repo-root", str(root), "--check", "--json"])
+            self.assertEqual(rc_chk, 1)
+            self.assertFalse(json.loads(out_chk)["check"]["ok"])
 
             rc_sem, out_sem = _run_cli(["--repo-root", str(root), "--verify-spec-version", "--json"])
             self.assertEqual(rc_sem, 1)
             self.assertIn("[SpecVersion]", json.loads(out_sem)["verify_spec_version"]["errors"][0])
 
             # Fix semver and verify validate_spec accepts spec_version
-            graph_path = root / "spec" / "architecture" / "system_graph.json"
-            graph = json.loads(graph_path.read_text(encoding="utf-8"))
             graph["spec_version"] = "1.0.0"
             graph_path.write_text(json.dumps(graph, indent=2) + "\n", encoding="utf-8")
             self.assertTrue(validate_spec(root)["ok"])
@@ -613,6 +628,346 @@ class TestSpecSnapshot(unittest.TestCase):
                     spec_main(["--repo-root", str(root), "--snapshot-ledger"])
                 with self.assertRaises(SystemExit):
                     spec_main(["--repo-root", str(root), "--ref", "HEAD"])
+
+    def test_spec_verify_ledger_enforces_duplicates_split_audit_env_provenance_and_dirty_promoted(self) -> None:
+        with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as out_td:
+            root = Path(td)
+            out_dir = Path(out_td)
+            _init_git_repo(root)
+            _write_profile_a_repo(root, spec_version="1.0.0")
+            cfg_path = root / ".agents" / "rule0.json"
+            cfg_doc = json.loads(cfg_path.read_text(encoding="utf-8"))
+            cfg_doc["ledger"] = {
+                "require_env_provenance_for_promoted": True,
+                "forbid_dirty_tree_for_promoted": True,
+            }
+            cfg_path.write_text(json.dumps(cfg_doc, indent=2) + "\n", encoding="utf-8")
+            commit_sha = _commit_all(root, "enable strict ledger provenance")
+            ledger = root / "experiments" / "ledger.jsonl"
+
+            valid_env = build_env_provenance(
+                root,
+                runtime_watch_paths=("src", "scripts"),
+                git_head_sha=commit_sha,
+                git_dirty=False,
+                runtime_code_sha256="a" * 64,
+            )
+            valid_sa = {
+                "zero_leakage_verified": True,
+                "content_hash_overlaps": 0,
+                "group_overlaps": 0,
+                "train_groups": ["g1"],
+                "eval_groups": ["g2"],
+                "issues": [],
+            }
+            valid_sa["audit_sha256"] = compute_split_audit_sha256(valid_sa)
+
+            # 1. Tampered env_provenance (`provenance_sha256: null`) fails --check --verify-ledger & snapshot receipt
+            tampered_env = dict(valid_env, provenance_sha256=None)
+            ledger.write_text(
+                json.dumps({"run_id": "run-a-01", "status": "promoted", "metrics": {"acc": 0.99}, "env_provenance": tampered_env}) + "\n",
+                encoding="utf-8",
+            )
+            rc_env, out_env = _run_cli(["--repo-root", str(root), "--check", "--verify-ledger", "--json"])
+            self.assertEqual(rc_env, 1)
+            self.assertTrue(any("[EnvProvenanceInvalid]" in e for e in json.loads(out_env)["check"]["errors"]))
+
+            rc_snap_env, out_snap_env = _run_cli(
+                ["--repo-root", str(root), "--export-snapshot", "--output-dir", str(out_dir), "--allow-dirty", "--json"]
+            )
+            self.assertEqual(rc_snap_env, 1)
+            exp_env = json.loads(out_snap_env)["export_snapshot"]
+            self.assertFalse(exp_env["certified"])
+            self.assertEqual(exp_env["snapshot"]["validation_receipt"]["verify_ledger"]["status"], "failed")
+            self.assertTrue(
+                any("[EnvProvenanceInvalid]" in e for e in exp_env["snapshot"]["validation_receipt"]["verify_ledger"]["errors"])
+            )
+
+            # 2. Tampered split_audit (`audit_sha256` mismatch) fails --check --verify-ledger & snapshot receipt
+            tampered_sa = dict(valid_sa, audit_sha256="f" * 64)
+            ledger.write_text(
+                json.dumps(
+                    {
+                        "run_id": "run-a-01",
+                        "status": "promoted",
+                        "metrics": {"acc": 0.99},
+                        "env_provenance": valid_env,
+                        "split_audit": tampered_sa,
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            rc_sa, out_sa = _run_cli(
+                ["--repo-root", str(root), "--export-snapshot", "--output-dir", str(out_dir), "--allow-dirty", "--json"]
+            )
+            self.assertEqual(rc_sa, 1)
+            exp_sa = json.loads(out_sa)["export_snapshot"]
+            self.assertFalse(exp_sa["certified"])
+            self.assertEqual(exp_sa["snapshot"]["validation_receipt"]["verify_ledger"]["status"], "failed")
+            self.assertTrue(
+                any("[SplitAuditInvalid]" in e for e in exp_sa["snapshot"]["validation_receipt"]["verify_ledger"]["errors"])
+            )
+
+            # 3. Dirty-tree promoted row and duplicate run_id both fail closed
+            dirty_env = build_env_provenance(
+                root,
+                runtime_watch_paths=("src", "scripts"),
+                git_head_sha=commit_sha,
+                git_dirty=True,
+                runtime_code_sha256="b" * 64,
+            )
+            row_dirty = {"run_id": "run-a-01", "status": "promoted", "metrics": {"acc": 0.99}, "env_provenance": dirty_env}
+            ledger.write_text(json.dumps(row_dirty) + "\n" + json.dumps(row_dirty) + "\n", encoding="utf-8")
+            rc_dup, out_dup = _run_cli(["--repo-root", str(root), "--check", "--verify-ledger", "--json"])
+            self.assertEqual(rc_dup, 1)
+            errs_dup = json.loads(out_dup)["check"]["errors"]
+            self.assertTrue(any("[LedgerDirtyTreePromoted]" in e for e in errs_dup), errs_dup)
+            self.assertTrue(any("[LedgerDuplicateRunId]" in e for e in errs_dup), errs_dup)
+
+            # 4. Clean verified row passes --check --verify-ledger
+            ledger.write_text(
+                json.dumps(
+                    {
+                        "run_id": "run-a-01",
+                        "status": "promoted",
+                        "metrics": {"acc": 0.99},
+                        "env_provenance": valid_env,
+                        "split_audit": valid_sa,
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            rc_clean, out_clean = _run_cli(["--repo-root", str(root), "--check", "--verify-ledger", "--json"])
+            self.assertEqual(rc_clean, 0, out_clean)
+
+    def test_snapshot_ledger_strict_validation_atomic_newline_and_cli_verify(self) -> None:
+        with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as out_td:
+            root = Path(td)
+            out_dir = Path(out_td)
+            _init_git_repo(root)
+            _write_profile_b_repo(root, spec_version="1.0.0")
+            commit_sha = _commit_all(root, "v1.0.0")
+            _git(root, "tag", "spec-v1.0.0")
+
+            # Seed an existing valid entry WITHOUT a trailing newline to test atomic newline normalization
+            ledger_path = root / "spec" / SNAPSHOT_LEDGER_FILENAME
+            prior_entry = {
+                "schema_version": "1.0",
+                "certified": True,
+                "validation_ok": True,
+                "spec_dir": "spec",
+                "spec_tree_sha256": "1" * 64,
+                "spec_version": "0.9.0",
+                "git_commit_sha": "a" * 40,
+                "git_tag": "spec-v0.9.0",
+                "rule0_version": "0.20.0",
+                "file_count": 5,
+            }
+            ledger_path.write_text(json.dumps(prior_entry, separators=(",", ":")), encoding="utf-8")
+            # Ignore untracked snapshots.jsonl via .git/info/exclude so working tree remains clean
+            (root / ".git" / "info" / "exclude").write_text("spec/snapshots.jsonl\n", encoding="utf-8")
+
+            rc_exp, out_exp = _run_cli(
+                ["--repo-root", str(root), "--export-snapshot", "--output-dir", str(out_dir), "--snapshot-ledger", "--json"]
+            )
+            self.assertEqual(rc_exp, 0, out_exp)
+            raw_lines = ledger_path.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(raw_lines), 2)
+            self.assertTrue(ledger_path.read_bytes().endswith(b"\n"))
+
+            # `--verify-snapshot-ledger` passes on valid ledger (both default and explicit path)
+            rc_v1, out_v1 = _run_cli(["--repo-root", str(root), "--verify-snapshot-ledger", "--json"])
+            self.assertEqual(rc_v1, 0, out_v1)
+            self.assertEqual(json.loads(out_v1)["verify_snapshot_ledger"]["count"], 2)
+
+            # `spec.py --check` also validates `<spec_dir>/snapshots.jsonl` when present
+            rc_chk_ok, _ = _run_cli(["--repo-root", str(root), "--check"])
+            self.assertEqual(rc_chk_ok, 0)
+
+            # Tampered `certified: false`, `validation_ok: false`, `certified: 1`, or `schema_version: "2.0"` fail closed
+            for bad_patch in (
+                {"certified": False},
+                {"certified": 1},
+                {"validation_ok": False},
+                {"validation_ok": 1},
+                {"schema_version": "2.0"},
+            ):
+                bad_row = {**prior_entry, "git_commit_sha": commit_sha, **bad_patch}
+                ledger_path.write_text(json.dumps(bad_row) + "\n", encoding="utf-8")
+                self.assertFalse(verify_snapshot_ledger(ledger_path)["ok"], bad_patch)
+                rc_v_bad, _ = _run_cli(["--repo-root", str(root), "--verify-snapshot-ledger"])
+                self.assertEqual(rc_v_bad, 1, bad_patch)
+                rc_chk_bad, out_chk_bad = _run_cli(["--repo-root", str(root), "--check", "--json"])
+                self.assertEqual(rc_chk_bad, 1, bad_patch)
+                self.assertTrue(
+                    any("[SnapshotLedger]" in e for e in json.loads(out_chk_bad)["check"]["errors"]),
+                    bad_patch,
+                )
+
+    def test_custom_spec_dir_archive_cross_dir_sha256sums_and_nested_snapshot_ledger(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as td,
+            tempfile.TemporaryDirectory() as out_td,
+            tempfile.TemporaryDirectory() as arc_td,
+        ):
+            root = Path(td)
+            out_dir = Path(out_td)
+            arc_dir = Path(arc_td)
+            _init_git_repo(root)
+            _write_profile_b_repo(root, spec_version="1.0.0")
+            # Relocate `spec/` -> `docs/spec/` to test non-default spec_dir in archive & ledger
+            (root / "docs").mkdir()
+            (root / "spec").rename(root / "docs" / "spec")
+            for rel_doc in ("capabilities/CAP-001.md",):
+                p = root / "docs" / "spec" / rel_doc
+                p.write_text(p.read_text(encoding="utf-8").replace("spec/schemas/", "docs/spec/schemas/"), encoding="utf-8")
+            cfg_path = root / ".agents" / "rule0.json"
+            cfg_doc = json.loads(cfg_path.read_text(encoding="utf-8"))
+            cfg_doc["spec"]["spec_dir"] = "docs/spec"
+            cfg_path.write_text(json.dumps(cfg_doc, indent=2) + "\n", encoding="utf-8")
+            self.assertTrue(compile_index(root)["ok"])
+            _commit_all(root, "custom docs/spec layout")
+            _git(root, "tag", "spec-v1.0.0")
+
+            archive_target = arc_dir / "SDID_SNAPSHOT-custom.tar.gz"
+            nested_ledger_rel = "docs/spec/audit/snapshots.jsonl"
+            (root / ".git" / "info" / "exclude").write_text("docs/spec/audit/\n", encoding="utf-8")
+
+            rc_exp, out_exp = _run_cli(
+                [
+                    "--repo-root",
+                    str(root),
+                    "--export-snapshot",
+                    "--output-dir",
+                    str(out_dir),
+                    "--snapshot-archive",
+                    str(archive_target),
+                    "--snapshot-ledger",
+                    nested_ledger_rel,
+                    "--json",
+                ]
+            )
+            self.assertEqual(rc_exp, 0, out_exp)
+            exp_payload = json.loads(out_exp)["export_snapshot"]
+            snap_sha = exp_payload["snapshot"]["spec_tree_sha256"]
+
+            # Archive stores files under `docs/spec/...` rather than hardcoded `spec/...`
+            with tarfile.open(archive_target, "r:gz") as tf:
+                names = set(tf.getnames())
+            self.assertIn("docs/spec/architecture/system_graph.json", names)
+            self.assertFalse(any(n.startswith("spec/") for n in names), names)
+
+            # SHA256SUMS.txt in `arc_dir` resolves every target (including SDID_SNAPSHOT.{json,md} in `out_dir`)
+            sums_path = arc_dir / SNAPSHOT_CHECKSUMS_FILENAME
+            sum_lines = [ln.strip() for ln in sums_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+            self.assertEqual(len(sum_lines), 3)
+            for line in sum_lines:
+                expected_hex, rel_target = line.split("  ", 1)
+                resolved_target = (sums_path.parent / rel_target).resolve()
+                self.assertTrue(resolved_target.is_file(), rel_target)
+                self.assertEqual(_sha256_file(resolved_target), expected_hex)
+
+            # Nested `docs/spec/audit/snapshots.jsonl` is excluded consistently in `--verify-spec-version`
+            rc_ver, out_ver = _run_cli(["--repo-root", str(root), "--verify-spec-version", "--json"])
+            self.assertEqual(rc_ver, 0, out_ver)
+            self.assertEqual(json.loads(out_ver)["verify_spec_version"]["spec_tree_sha256"], snap_sha)
+
+            rc_vsl, out_vsl = _run_cli(
+                ["--repo-root", str(root), "--verify-snapshot-ledger", nested_ledger_rel, "--json"]
+            )
+            self.assertEqual(rc_vsl, 0, out_vsl)
+            self.assertEqual(json.loads(out_vsl)["verify_snapshot_ledger"]["count"], 1)
+
+    def test_ref_materialization_gitattributes_immunity_and_symlink_confinement(self) -> None:
+        with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as out_td:
+            root = Path(td)
+            out_dir = Path(out_td)
+            _init_git_repo(root)
+            _write_profile_a_repo(root, spec_version="1.0.0")
+            # Add aggressive `.gitattributes` rules (`export-ignore` and `export-subst`) that break `git archive`,
+            # plus an executable script and a valid intra-repo symlink.
+            (root / ".gitattributes").write_text(
+                "spec/** export-ignore\n"
+                "src/** export-ignore\n"
+                "experiments/** export-ignore\n"
+                "spec/capabilities/CAP-001.md export-subst\n",
+                encoding="utf-8",
+            )
+            exec_script = root / "scripts" / "tool.py"
+            exec_script.write_text("#!/usr/bin/env python3\nfrom src import app\nX = app.VALUE\n", encoding="utf-8")
+            exec_script.chmod(0o755)
+            os.symlink("README_TARGET.md", root / "README_LINK.md")
+            (root / "README_TARGET.md").write_text("# target\n", encoding="utf-8")
+            self.assertTrue(compile_index(root, verify_ledger=True)["ok"])
+            _commit_all(root, "gitattributes export-ignore + symlink")
+            _git(root, "tag", "spec-v1.0.0")
+
+            rc_ok, out_ok = _run_cli(
+                ["--repo-root", str(root), "--export-snapshot", "--ref", "spec-v1.0.0", "--output-dir", str(out_dir), "--json"]
+            )
+            self.assertEqual(rc_ok, 0, out_ok)
+            self.assertTrue(json.loads(out_ok)["export_snapshot"]["certified"])
+
+            # Commit an escaping symlink (`../../outside_secret`) and verify `--ref HEAD` fails closed
+            os.symlink("../../outside_secret", root / "escape_link")
+            _commit_all(root, "escaping symlink")
+            rc_esc, out_esc = _run_cli(
+                ["--repo-root", str(root), "--export-snapshot", "--ref", "HEAD", "--output-dir", str(out_dir), "--json"]
+            )
+            self.assertEqual(rc_esc, 1)
+            self.assertTrue(
+                any("Link escape" in e for e in json.loads(out_esc)["export_snapshot"]["errors"]),
+                out_esc,
+            )
+
+    def test_verify_spec_version_older_tag_missing_spec_dir_returns_structured_error(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _init_git_repo(root)
+            # Tag spec-v1.0.0 on a commit where `custom_spec/` does not exist
+            (root / "README.md").write_text("pre-spec\n", encoding="utf-8")
+            _commit_all(root, "pre-spec commit")
+            _git(root, "tag", "spec-v1.0.0")
+
+            # Now create valid spec under `spec/` with `spec_version = "1.0.0"` and a newer tag `spec-v2.0.0`,
+            # then query with `--spec-dir missing_at_v1` by relocating to `custom_spec/` after `spec-v1.0.0`
+            _write_profile_b_repo(root, spec_version="2.0.0")
+            (root / "spec").rename(root / "custom_spec")
+            cap_p = root / "custom_spec" / "capabilities" / "CAP-001.md"
+            cap_p.write_text(cap_p.read_text(encoding="utf-8").replace("spec/schemas/", "custom_spec/schemas/"), encoding="utf-8")
+            cfg_p = root / ".agents" / "rule0.json"
+            cfg_d = json.loads(cfg_p.read_text(encoding="utf-8"))
+            cfg_d["spec"]["spec_dir"] = "custom_spec"
+            cfg_p.write_text(json.dumps(cfg_d, indent=2) + "\n", encoding="utf-8")
+            self.assertTrue(compile_index(root)["ok"])
+            _commit_all(root, "v2.0.0 in custom_spec")
+            _git(root, "tag", "spec-v2.0.0")
+
+            # Point current `spec_version` back to `"1.0.0"` (where `expected_tag != latest_tag` and `custom_spec/` didn't exist)
+            # Wait: empty ls-tree returns 0 files; force an invalid/corrupt tag or missing spec_dir error by mocking compute_spec_tree_sha256 for expected_tag
+            graph_p = root / "custom_spec" / "architecture" / "system_graph.json"
+            graph_d = json.loads(graph_p.read_text(encoding="utf-8"))
+            graph_d["spec_version"] = "1.0.0"
+            graph_p.write_text(json.dumps(graph_d, indent=2) + "\n", encoding="utf-8")
+            from rule0._spec_yaml import SpecGuardError
+            import rule0._spec_snapshot as snap_mod
+
+            orig_compute = snap_mod.compute_spec_tree_sha256
+
+            def _guarded_compute(*args, **kwargs):
+                if kwargs.get("ref") == "spec-v1.0.0":
+                    raise SpecGuardError("simulated unreadable spec-v1.0.0 tree")
+                return orig_compute(*args, **kwargs)
+
+            with mock.patch.object(snap_mod, "compute_spec_tree_sha256", side_effect=_guarded_compute):
+                rc_err, out_err = _run_cli(["--repo-root", str(root), "--verify-spec-version", "--json"])
+            self.assertEqual(rc_err, 1)
+            ver_err = json.loads(out_err)["verify_spec_version"]
+            self.assertFalse(ver_err["ok"])
+            self.assertEqual(ver_err["status"], "error")
+            self.assertTrue(any("spec-v1.0.0" in e for e in ver_err["errors"]), ver_err)
 
 
 if __name__ == "__main__":

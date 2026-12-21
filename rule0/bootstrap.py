@@ -95,7 +95,7 @@ def _resolve_default_branch(repo_dir: Path, configured: Optional[str] = None) ->
 
 
 def _resolve_git_dir(repo_dir: Path) -> Optional[Path]:
-    rc, out, _ = _run_git(repo_dir, ["rev-parse", "--git-dir"])
+    rc, out, _ = _run_git(repo_dir, ["rev-parse", "--git-dir"])  # rule0-worktree-local-gitdir: per-worktree bootstrap sentinel
     if rc != 0 or not out:
         return None
     cand = Path(out)
