@@ -7,9 +7,12 @@ from __future__ import annotations
 
 import ast
 import fnmatch
+import hashlib
+import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
@@ -22,6 +25,82 @@ from rule0._spec_yaml import (
 from rule0.config import ProjectConfig, load_config
 
 _RULE0_OK_RE = re.compile(r"#\s*rule0-ok\s*:\s*\S+", re.IGNORECASE)
+_UPPER_SNAKE_RE = re.compile(r"^[A-Z][A-Z0-9_]+$")
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+
+SDID_ACK_FILENAME = ".sdid_ack.json"
+
+POLYGLOT_PROJECT_MANIFESTS: Tuple[str, ...] = (
+    "Cargo.toml",
+    "go.mod",
+    "package.json",
+    "pom.xml",
+    "build.gradle",
+    "build.gradle.kts",
+    "pyproject.toml",
+    "CMakeLists.txt",
+)
+
+POLYGLOT_SOURCE_EXTENSIONS: Tuple[str, ...] = (
+    ".rs",
+    ".ts",
+    ".tsx",
+    ".js",
+    ".jsx",
+    ".go",
+    ".java",
+    ".cpp",
+    ".cc",
+    ".cxx",
+    ".c",
+    ".h",
+    ".hpp",
+    ".kt",
+    ".swift",
+    ".cs",
+)
+
+_DEFAULT_NON_CODE_TOP_DIRS: frozenset[str] = frozenset(
+    {
+        "tests",
+        "test",
+        "docs",
+        "doc",
+        "spec",
+        "examples",
+        "scripts",
+        "enforcement",
+        "adapters",
+        "skills",
+        "standards",
+        "benchmarks",
+        "fixtures",
+        "assets",
+        "static",
+        "public",
+        "migrations",
+        "vendor",
+        "third_party",
+    }
+)
+
+_POLYGLOT_BUILD_SKIP_DIRS: frozenset[str] = frozenset(
+    {
+        ".git",
+        "__pycache__",
+        "node_modules",
+        "target",
+        "dist",
+        "build",
+        "out",
+        "vendor",
+        ".next",
+        ".nuxt",
+        ".gradle",
+        ".cargo",
+        ".venv",
+    }
+)
 
 HAZARD_SEVERITY_ORDER: Dict[str, int] = {
     "critical": 0,
@@ -195,12 +274,16 @@ def audit_spec_graph_imports_impl(
     validate_system_graph_fn: Callable[[Path, Path, str, List[str]], Dict[str, Dict[str, Any]]],
     spec_dir: Optional[str] = None,
     config: Optional[ProjectConfig] = None,
+    strict_undeclared_deps: bool = False,
 ) -> List[str]:
-    """Enforce `spec/architecture/system_graph.json` `forbidden_deps` against real Python AST imports.
+    """Enforce `spec/architecture/system_graph.json` import boundaries against Python AST imports.
 
     Nodes with `module_globs` map source files under `config.rule0.scan_dirs` to architectural nodes.
     Any Python import from a file owned by node A into a module owned by node B where B is in A's
-    `forbidden_deps` fails closed unless annotated with `# rule0-ok:`.
+    `forbidden_deps` fails closed with `[SpecForbiddenImport]` unless annotated with `# rule0-ok:`.
+    When `strict_undeclared_deps=True`, any cross-node import (`A != B`) where B is not declared in
+    A's `depends_on` (and not already reported as `[SpecForbiddenImport]`) also fails closed with
+    `[SpecUndeclaredImport]`.
     """
     root = Path(repo_root).resolve()
     cfg = config if config is not None else load_config(root)
@@ -266,11 +349,13 @@ def audit_spec_graph_imports_impl(
         if not src_nodes:
             continue
         forbidden_targets: Dict[str, Set[str]] = {}
+        declared_targets: Dict[str, Set[str]] = {}
         for sn in src_nodes:
             fdeps = set(nodes_by_id[sn].get("forbidden_deps") or ())
             if fdeps:
                 forbidden_targets[sn] = fdeps
-        if not forbidden_targets:
+            declared_targets[sn] = set(nodes_by_id[sn].get("depends_on") or ())
+        if not forbidden_targets and not strict_undeclared_deps:
             continue
 
         text = fp.read_text(encoding="utf-8-sig", errors="replace")
@@ -281,7 +366,7 @@ def audit_spec_graph_imports_impl(
             violations.append(f"[SpecGraphImports] SyntaxError in {rel}:{exc.lineno}: {exc.msg}")
             continue
 
-        file_findings: Dict[Tuple[str, int, str, str], Tuple[int, bool, str]] = {}
+        file_findings: Dict[Tuple[str, int, str, str, str], Tuple[int, bool, str]] = {}
         for node in ast.walk(tree):
             imported_mods: List[Tuple[int, str, bool, bool]] = []
             if isinstance(node, ast.Import):
@@ -316,21 +401,36 @@ def audit_spec_graph_imports_impl(
                 if not dst_nodes:
                     continue
                 specificity = mod.count(".")
-                for sn, fdeps in sorted(forbidden_targets.items()):
-                    hit_nodes = sorted(dst_nodes & fdeps)
-                    for dn in hit_nodes:
-                        key = (rel, lineno, sn, dn)
+                for sn in sorted(src_nodes):
+                    fdeps = forbidden_targets.get(sn, set())
+                    for dn in sorted(dst_nodes & fdeps):
+                        key = (rel, lineno, sn, dn, "forbidden")
                         prev = file_findings.get(key)
                         if prev is None or (specificity, is_alias) > (prev[0], prev[1]):
                             file_findings[key] = (specificity, is_alias, mod)
+                    if strict_undeclared_deps:
+                        declared = declared_targets.get(sn, set())
+                        for dn in sorted(dst_nodes):
+                            if dn == sn or dn in fdeps or dn in declared:
+                                continue
+                            key = (rel, lineno, sn, dn, "undeclared")
+                            prev = file_findings.get(key)
+                            if prev is None or (specificity, is_alias) > (prev[0], prev[1]):
+                                file_findings[key] = (specificity, is_alias, mod)
 
-        for (f_rel, lineno, sn, dn), (_specificity, _is_alias, mod) in sorted(
-            file_findings.items(), key=lambda item: (item[0][1], item[0][2], item[0][3])
+        for (f_rel, lineno, sn, dn, kind), (_specificity, _is_alias, mod) in sorted(
+            file_findings.items(), key=lambda item: (item[0][1], item[0][2], item[0][3], item[0][4])
         ):
-            violations.append(
-                f"[SpecForbiddenImport] {f_rel}:{lineno} (node '{sn}') imports `{mod}` "
-                f"(node '{dn}'), which is forbidden by {spec_rel}/architecture/system_graph.json"
-            )
+            if kind == "forbidden":
+                violations.append(
+                    f"[SpecForbiddenImport] {f_rel}:{lineno} (node '{sn}') imports `{mod}` "
+                    f"(node '{dn}'), which is forbidden by {spec_rel}/architecture/system_graph.json"
+                )
+            else:
+                violations.append(
+                    f"[SpecUndeclaredImport] {f_rel}:{lineno} (node '{sn}') imports `{mod}` "
+                    f"(node '{dn}'), which is not declared in '{sn}'.depends_on in {spec_rel}/architecture/system_graph.json"
+                )
 
     return violations
 
@@ -814,4 +914,588 @@ def render_context_markdown(ctx: Mapping[str, Any]) -> str:
             lines.append(f"- Contract `{ctr}`")
 
     return "\n".join(lines)
+
+
+def _reject_non_finite_json(const_str: str) -> Any:
+    raise ValueError(f"Non-finite JSON constant forbidden: {const_str!r}")
+
+
+def _resolve_merge_base(root: Path, base_ref: str) -> Tuple[Optional[str], Optional[str]]:
+    clean_ref = str(base_ref or "").strip()
+    if not clean_ref or clean_ref.startswith("-"):
+        return None, f"Invalid --base-ref value: {base_ref!r}"
+    try:
+        verify_proc = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--verify", f"{clean_ref}^{{commit}}"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10.0,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, f"Failed running git rev-parse for {clean_ref!r}: {exc}"
+    if verify_proc.returncode != 0:
+        detail = verify_proc.stderr.strip() or verify_proc.stdout.strip() or "unknown ref"
+        return None, f"Cannot resolve --base-ref {clean_ref!r}: {detail}"
+
+    try:
+        mb_proc = subprocess.run(
+            ["git", "-C", str(root), "merge-base", clean_ref, "HEAD"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10.0,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, f"Failed running git merge-base for {clean_ref!r}: {exc}"
+    if mb_proc.returncode != 0 or not mb_proc.stdout.strip():
+        detail = mb_proc.stderr.strip() or mb_proc.stdout.strip() or "no common ancestor"
+        return None, f"Cannot compute git merge-base between {clean_ref!r} and HEAD: {detail}"
+    return mb_proc.stdout.strip(), None
+
+
+def _compute_merge_base_diff_sha256(
+    root: Path,
+    merge_base: str,
+    *,
+    exclude_relpaths: Sequence[str] = (),
+) -> Tuple[Optional[str], Optional[str]]:
+    cmd = ["git", "-C", str(root), "-c", "core.quotepath=false", "diff", "--no-ext-diff", "--binary", merge_base, "HEAD", "--", "."]
+    for rel in sorted({r.replace("\\", "/").lstrip("./") for r in exclude_relpaths if r}):
+        cmd.append(f":(exclude){rel}")
+    try:
+        proc = subprocess.run(cmd, capture_output=True, check=False, timeout=30.0)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, f"Failed computing git diff SHA-256 against {merge_base[:12]}: {exc}"
+    if proc.returncode != 0:
+        detail = proc.stderr.decode("utf-8", errors="replace").strip()
+        return None, f"git diff failed computing SHA-256 against {merge_base[:12]}: {detail}"
+    return hashlib.sha256(proc.stdout).hexdigest(), None
+
+
+def compute_spec_diff_sha256(
+    repo_root: Path,
+    base_ref: str,
+    *,
+    spec_dir: Optional[str] = None,
+    no_spec_change_manifest: Optional[Path | str] = None,
+    config: Optional[ProjectConfig] = None,
+) -> str:
+    """Compute the canonical SHA-256 of `<merge-base>..HEAD` excluding the SDID ack manifest."""
+    root = Path(repo_root).resolve()
+    cfg = config if config is not None else load_config(root)
+    eff_spec_dir = spec_dir if spec_dir is not None else cfg.spec.spec_dir
+    spec_path = resolve_inside_root(eff_spec_dir, root, field="spec_dir", source="api_drift")
+    spec_rel = spec_path.relative_to(root).as_posix()
+
+    merge_base, err = _resolve_merge_base(root, base_ref)
+    if err is not None or merge_base is None:
+        raise SpecGuardError(err or f"Unable to resolve merge-base for {base_ref!r}")
+
+    excludes = [f"{spec_rel}/{SDID_ACK_FILENAME}"]
+    if no_spec_change_manifest is not None:
+        mp = Path(no_spec_change_manifest)
+        resolved_mp = mp.resolve() if mp.is_absolute() else (root / mp).resolve()
+        try:
+            excludes.append(resolved_mp.relative_to(root).as_posix())
+        except ValueError:
+            pass
+
+    digest, diff_err = _compute_merge_base_diff_sha256(root, merge_base, exclude_relpaths=excludes)
+    if diff_err is not None or digest is None:
+        raise SpecGuardError(diff_err or "Failed computing diff SHA-256")
+    return digest
+
+
+def _collect_merge_base_name_status(
+    root: Path,
+    merge_base: str,
+) -> Tuple[List[Tuple[str, Optional[str], str]], Optional[str]]:
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(root), "-c", "core.quotepath=false", "diff", "--name-status", "-z", "-M", merge_base, "HEAD"],
+            capture_output=True,
+            check=False,
+            timeout=20.0,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return [], f"Failed running git diff --name-status against {merge_base[:12]}: {exc}"
+    if proc.returncode != 0:
+        detail = proc.stderr.decode("utf-8", errors="replace").strip()
+        return [], f"git diff --name-status failed against {merge_base[:12]}: {detail}"
+
+    tokens = [tok.decode("utf-8", errors="replace") for tok in proc.stdout.split(b"\x00") if tok]
+    entries: List[Tuple[str, Optional[str], str]] = []
+    idx = 0
+    while idx < len(tokens):
+        status = tokens[idx]
+        idx += 1
+        if status.startswith(("R", "C")):
+            if idx + 1 >= len(tokens):
+                return [], f"Malformed git diff --name-status -z rename record for {status!r}"
+            old_p = tokens[idx].replace("\\", "/")
+            new_p = tokens[idx + 1].replace("\\", "/")
+            idx += 2
+            entries.append((status, old_p, new_p))
+        else:
+            if idx >= len(tokens):
+                return [], f"Malformed git diff --name-status -z record for {status!r}"
+            path_p = tokens[idx].replace("\\", "/")
+            idx += 1
+            old_p = None if status == "A" else path_p
+            entries.append((status, old_p, path_p))
+    return entries, None
+
+
+def _git_show_text(root: Path, rev: str, rel_posix: str) -> Optional[str]:
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(root), "show", f"{rev}:{rel_posix}"],
+            capture_output=True,
+            check=False,
+            timeout=15.0,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    return proc.stdout.decode("utf-8-sig", errors="replace")
+
+
+def _iter_assigned_target_names(target: ast.AST) -> List[str]:
+    if isinstance(target, ast.Name):
+        return [target.id]
+    if isinstance(target, (ast.Tuple, ast.List)):
+        out: List[str] = []
+        for elt in target.elts:
+            out.extend(_iter_assigned_target_names(elt))
+        return out
+    return []
+
+
+def _extract_top_level_public_symbols(
+    source: str,
+    filename: str,
+) -> Tuple[Dict[str, int], Dict[str, int], Dict[str, Tuple[str, int]]]:
+    tree = ast.parse(source, filename=filename)
+    funcs: Dict[str, int] = {}
+    classes: Dict[str, int] = {}
+    consts: Dict[str, Tuple[str, int]] = {}
+    for stmt in tree.body:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if not stmt.name.startswith("_"):
+                funcs[stmt.name] = stmt.lineno
+        elif isinstance(stmt, ast.ClassDef):
+            if not stmt.name.startswith("_"):
+                classes[stmt.name] = stmt.lineno
+        elif isinstance(stmt, ast.Assign):
+            val_dump = ast.dump(stmt.value, include_attributes=False)
+            for target in stmt.targets:
+                for name in _iter_assigned_target_names(target):
+                    if _UPPER_SNAKE_RE.match(name):
+                        consts[name] = (val_dump, stmt.lineno)
+        elif isinstance(stmt, ast.AnnAssign):
+            if (
+                isinstance(stmt.target, ast.Name)
+                and stmt.value is not None
+                and _UPPER_SNAKE_RE.match(stmt.target.id)
+            ):
+                consts[stmt.target.id] = (ast.dump(stmt.value, include_attributes=False), stmt.lineno)
+    return funcs, classes, consts
+
+
+def _load_sdid_ack_manifest(
+    root: Path,
+    spec_path: Path,
+    expected_diff_sha: str,
+    explicit_manifest: Optional[Path | str],
+) -> Optional[Dict[str, Any]]:
+    if explicit_manifest is not None:
+        raw_mp = Path(explicit_manifest)
+        cand = raw_mp.resolve() if raw_mp.is_absolute() else (root / raw_mp).resolve()
+        label = str(explicit_manifest)
+        if not cand.is_file():
+            raise SpecGuardError(f"[SpecApiDrift] no_spec_change manifest does not exist: {label}")
+    else:
+        cand = spec_path / SDID_ACK_FILENAME
+        if not cand.is_file():
+            return None
+        label = cand.relative_to(root).as_posix()
+
+    try:
+        data = json.loads(cand.read_text(encoding="utf-8"), parse_constant=_reject_non_finite_json)
+    except (OSError, UnicodeDecodeError, ValueError, json.JSONDecodeError) as exc:
+        raise SpecGuardError(f"[SpecApiDrift] Failed reading no_spec_change manifest {label}: {exc}") from exc
+
+    if not isinstance(data, dict):
+        raise SpecGuardError(f"[SpecApiDrift] no_spec_change manifest {label} must contain a JSON object")
+
+    raw_sha = data.get("diff_sha256")
+    if not isinstance(raw_sha, str) or not _SHA256_HEX_RE.match(raw_sha.strip()):
+        raise SpecGuardError(
+            f"[SpecApiDrift] no_spec_change manifest {label} is missing valid 64-char hex 'diff_sha256' "
+            f"(expected {expected_diff_sha})"
+        )
+    actual_sha = raw_sha.strip()
+    if actual_sha != expected_diff_sha:
+        raise SpecGuardError(
+            f"[SpecApiDrift] Stale or mismatched diff_sha256 in {label}: "
+            f"manifest has {actual_sha}, expected {expected_diff_sha}"
+        )
+
+    raw_nsc = data.get("no_spec_change")
+    rationale = ""
+    if isinstance(raw_nsc, str) and raw_nsc.strip():
+        rationale = raw_nsc.strip()
+    elif raw_nsc is True and isinstance(data.get("rationale"), str) and data["rationale"].strip():
+        rationale = data["rationale"].strip()
+    else:
+        raise SpecGuardError(
+            f"[SpecApiDrift] no_spec_change manifest {label} must provide a non-empty string 'no_spec_change' "
+            "rationale (or no_spec_change=true with non-empty string 'rationale')"
+        )
+
+    covered_nodes: Optional[Set[str]] = None
+    if "nodes" in data and data["nodes"] is not None:
+        raw_nodes = data["nodes"]
+        if (
+            not isinstance(raw_nodes, list)
+            or not raw_nodes
+            or not all(isinstance(n, str) and n.strip() for n in raw_nodes)
+        ):
+            raise SpecGuardError(
+                f"[SpecApiDrift] no_spec_change manifest {label} field 'nodes' must be a non-empty list of strings"
+            )
+        covered_nodes = {n.strip() for n in raw_nodes}
+
+    return {
+        "source": label,
+        "diff_sha256": actual_sha,
+        "rationale": rationale,
+        "nodes": covered_nodes,
+    }
+
+
+def _spec_doc_mentions_drift(text: str, node_id: str, rel_posix: str, symbol: str) -> bool:
+    if rel_posix in text or Path(rel_posix).name in text:
+        return True
+    if re.search(rf"(?<![A-Za-z0-9_]){re.escape(node_id)}(?![A-Za-z0-9_])", text):
+        return True
+    if re.search(rf"(?<![A-Za-z0-9_]){re.escape(symbol)}(?![A-Za-z0-9_])", text):
+        return True
+    return False
+
+
+def audit_spec_api_drift_impl(
+    repo_root: Path,
+    *,
+    base_ref: str,
+    validate_spec_fn: Callable[..., Dict[str, Any]],
+    spec_dir: Optional[str] = None,
+    no_spec_change_manifest: Optional[Path | str] = None,
+    config: Optional[ProjectConfig] = None,
+) -> List[str]:
+    """Fail closed when `<merge-base>..HEAD` adds public API symbols or modifies `UPPER_SNAKE_CASE` constants without spec sync.
+
+    Detects inside owned `module_globs`:
+      - newly added top-level public functions or classes (`FunctionDef`, `AsyncFunctionDef`, `ClassDef` not starting with `_`),
+      - added or modified top-level `UPPER_SNAKE_CASE` module-level constant assignments (`Assign` / `AnnAssign`).
+    Requires either a matching `spec/` update in `<merge-base>..HEAD` covering the owning node's
+    `CAP-*`/`CONTRACT-*`/`DEC-*` (or any updated `spec/` doc mentioning the node ID, module, or symbol),
+    OR an explicit diff-SHA-256-bound `no_spec_change` rationale manifest.
+    """
+    root = Path(repo_root).resolve()
+    cfg = config if config is not None else load_config(root)
+    eff_spec_dir = spec_dir if spec_dir is not None else cfg.spec.spec_dir
+
+    try:
+        spec_path = resolve_inside_root(eff_spec_dir, root, field="spec_dir", source="api_drift")
+    except SpecGuardError as exc:
+        return [f"[SpecApiDrift] {exc}"]
+    if not spec_path.is_dir():
+        return [f"[SpecApiDrift] Spec directory does not exist: {eff_spec_dir}"]
+    spec_rel = spec_path.relative_to(root).as_posix()
+
+    validated = validate_spec_fn(root, spec_dir=eff_spec_dir, config=cfg)
+    if not validated["ok"]:
+        return list(validated["errors"])
+
+    merge_base, mb_err = _resolve_merge_base(root, base_ref)
+    if mb_err is not None or merge_base is None:
+        return [f"[SpecApiDrift] {mb_err}"]
+
+    excludes = [f"{spec_rel}/{SDID_ACK_FILENAME}"]
+    if no_spec_change_manifest is not None:
+        raw_mp = Path(no_spec_change_manifest)
+        resolved_mp = raw_mp.resolve() if raw_mp.is_absolute() else (root / raw_mp).resolve()
+        try:
+            excludes.append(resolved_mp.relative_to(root).as_posix())
+        except ValueError:
+            pass
+
+    expected_diff_sha, sha_err = _compute_merge_base_diff_sha256(root, merge_base, exclude_relpaths=excludes)
+    if sha_err is not None or expected_diff_sha is None:
+        return [f"[SpecApiDrift] {sha_err}"]
+
+    ack_obj: Optional[Dict[str, Any]] = None
+    ack_err: Optional[str] = None
+    try:
+        ack_obj = _load_sdid_ack_manifest(root, spec_path, expected_diff_sha, no_spec_change_manifest)
+    except SpecGuardError as exc:
+        ack_err = str(exc)
+    if no_spec_change_manifest is not None and ack_err is not None:
+        return [ack_err]
+
+    diff_entries, ns_err = _collect_merge_base_name_status(root, merge_base)
+    if ns_err is not None:
+        return [f"[SpecApiDrift] {ns_err}"]
+
+    nodes_by_id: Dict[str, Dict[str, Any]] = validated["nodes"]
+    caps_by_id: Dict[str, Dict[str, Any]] = validated["capabilities"]
+    decs_by_id: Dict[str, Dict[str, Any]] = validated["decisions"]
+    hazards_by_id: Dict[str, Dict[str, Any]] = validated.get("hazards") or {}
+
+    node_globs: Dict[str, Tuple[str, ...]] = {
+        nid: tuple(node.get("module_globs") or ())
+        for nid, node in sorted(nodes_by_id.items())
+        if node.get("module_globs")
+    }
+    if not node_globs:
+        return []
+
+    def _matching_nodes(rel_posix: str) -> List[str]:
+        return sorted(nid for nid, globs in node_globs.items() if any(match_module_glob(rel_posix, g) for g in globs))
+
+    spec_prefixes = [f"{spec_rel}/"]
+    if cfg.spec.hazards_dir is not None:
+        try:
+            haz_path = resolve_inside_root(cfg.spec.hazards_dir, root, field="hazards_dir", source="api_drift")
+            haz_prefix = f"{haz_path.relative_to(root).as_posix()}/"
+            if haz_prefix not in spec_prefixes:
+                spec_prefixes.append(haz_prefix)
+        except SpecGuardError:
+            pass
+
+    ignored_spec_names = {"SPEC_INDEX.md", "spec_graph.json", SDID_ACK_FILENAME}
+    changed_spec_files: List[str] = []
+    for status, _old_p, new_p in diff_entries:
+        if status == "D":
+            continue
+        if any(new_p.startswith(pfx) for pfx in spec_prefixes) and Path(new_p).name not in ignored_spec_names:
+            changed_spec_files.append(new_p)
+    changed_spec_set = set(changed_spec_files)
+
+    # Precompute linked spec docs & reopen-trigger metadata per node
+    linked_spec_paths: Dict[str, Set[str]] = {}
+    linked_spec_hints: Dict[str, str] = {}
+    for nid, node in nodes_by_id.items():
+        paths: Set[str] = set()
+        hint_ids: List[str] = []
+        cap_ids = set(node.get("capabilities") or ())
+        dec_ids: Set[str] = set()
+        for cid in sorted(cap_ids):
+            cap = caps_by_id.get(cid)
+            if not cap:
+                continue
+            hint_ids.append(cid)
+            paths.add(cap["path"])
+            paths.update(cap.get("contracts") or ())
+            paths.update(cap.get("schemas") or ())
+            dec_ids.update(cap.get("decisions") or ())
+        for did, dec in decs_by_id.items():
+            if set(dec.get("capabilities") or ()) & cap_ids:
+                dec_ids.add(did)
+        for did in sorted(dec_ids):
+            dec = decs_by_id.get(did)
+            if dec:
+                paths.add(dec["path"])
+                hint_ids.append(did)
+        for hid, haz in hazards_by_id.items():
+            if nid in (haz.get("affected_nodes") or ()) or (set(haz.get("capabilities") or ()) & cap_ids):
+                paths.add(haz["path"])
+                paths.update(haz.get("mitigating_contracts") or ())
+                hint_ids.append(hid)
+        linked_spec_paths[nid] = paths
+        linked_spec_hints[nid] = ", ".join(hint_ids) if hint_ids else f"{spec_rel}/"
+
+    changed_spec_texts: Dict[str, str] = {}
+
+    def _get_spec_text(sp: str) -> str:
+        if sp not in changed_spec_texts:
+            changed_spec_texts[sp] = _git_show_text(root, "HEAD", sp) or ""
+        return changed_spec_texts[sp]
+
+    violations: List[str] = []
+    drift_items: List[Tuple[str, int, str, str, str]] = []
+
+    for status, old_p, new_p in diff_entries:
+        if status == "D" or not new_p.endswith(".py"):
+            continue
+        owning_nodes = _matching_nodes(new_p)
+        if not owning_nodes:
+            continue
+
+        new_src = _git_show_text(root, "HEAD", new_p)
+        if new_src is None:
+            violations.append(f"[SpecApiDrift] Unable to read HEAD:{new_p} from git")
+            continue
+        try:
+            new_funcs, new_classes, new_consts = _extract_top_level_public_symbols(new_src, new_p)
+        except SyntaxError as exc:
+            violations.append(f"[SpecApiDrift] SyntaxError in HEAD:{new_p}:{exc.lineno}: {exc.msg}")
+            continue
+
+        old_funcs: Dict[str, int] = {}
+        old_classes: Dict[str, int] = {}
+        old_consts: Dict[str, Tuple[str, int]] = {}
+        if old_p is not None and not status.startswith("C"):
+            old_src = _git_show_text(root, merge_base, old_p)
+            if old_src is not None:
+                try:
+                    old_funcs, old_classes, old_consts = _extract_top_level_public_symbols(old_src, old_p)
+                except SyntaxError:
+                    old_funcs, old_classes, old_consts = {}, {}, {}
+
+        changed_symbols: List[Tuple[int, str, str]] = []
+        for fname, lineno in sorted(new_funcs.items()):
+            if fname not in old_funcs:
+                changed_symbols.append((lineno, "func", fname))
+        for cname, lineno in sorted(new_classes.items()):
+            if cname not in old_classes:
+                changed_symbols.append((lineno, "class", cname))
+        for kname, (new_val, lineno) in sorted(new_consts.items()):
+            if kname not in old_consts or old_consts[kname][0] != new_val:
+                changed_symbols.append((lineno, "const", kname))
+
+        for lineno, kind, sym in sorted(changed_symbols):
+            for nid in owning_nodes:
+                drift_items.append((new_p, lineno, kind, sym, nid))
+
+    if not drift_items:
+        return violations
+
+    unresolved: List[Tuple[str, int, str, str, str]] = []
+    for rel_p, lineno, kind, sym, nid in drift_items:
+        if linked_spec_paths.get(nid, set()) & changed_spec_set:
+            continue
+        if any(_spec_doc_mentions_drift(_get_spec_text(sp), nid, rel_p, sym) for sp in changed_spec_files):
+            continue
+        if ack_obj is not None and (ack_obj["nodes"] is None or nid in ack_obj["nodes"]):
+            continue
+        unresolved.append((rel_p, lineno, kind, sym, nid))
+
+    if unresolved:
+        if ack_err is not None:
+            violations.append(ack_err)
+        for rel_p, lineno, kind, sym, nid in unresolved:
+            violations.append(
+                f"[SpecApiDrift] {rel_p}:{lineno} ({kind} `{sym}`, node '{nid}') changed since {base_ref} "
+                f"without matching {spec_rel}/ update (linked: {linked_spec_hints[nid]}) or "
+                f"diff-SHA-bound no_spec_change ack (diff_sha256={expected_diff_sha})"
+            )
+
+    return violations
+
+
+def audit_unmapped_source_roots_impl(
+    repo_root: Path,
+    *,
+    validate_system_graph_fn: Callable[[Path, Path, str, List[str]], Dict[str, Dict[str, Any]]],
+    spec_dir: Optional[str] = None,
+    config: Optional[ProjectConfig] = None,
+) -> List[str]:
+    """Fail closed when top-level polyglot source roots carry unmapped non-Python source files.
+
+    Detects top-level directories containing a recognized project manifest (`Cargo.toml`, `go.mod`,
+    `package.json`, `pom.xml`, `build.gradle`, `pyproject.toml`, `CMakeLists.txt`, etc.) AND source
+    files (`.rs`, `.ts`, `.tsx`, `.js`, `.jsx`, `.go`, `.java`, `.cpp`, `.c`, `.h`, `.hpp`, etc.)
+    not covered by `spec.source_extensions`, any node's `module_globs` in `system_graph.json`, or
+    `spec.module_coverage_ignore_globs`.
+    """
+    root = Path(repo_root).resolve()
+    cfg = config if config is not None else load_config(root)
+    eff_spec_dir = spec_dir if spec_dir is not None else cfg.spec.spec_dir
+    errors: List[str] = []
+
+    try:
+        spec_path = resolve_inside_root(eff_spec_dir, root, field="spec_dir", source="polyglot_roots")
+    except SpecGuardError as exc:
+        return [f"[SpecUnmappedSourceRoot] {exc}"]
+    if not spec_path.is_dir():
+        return [f"[SpecUnmappedSourceRoot] Spec directory does not exist: {eff_spec_dir}"]
+
+    spec_rel = spec_path.relative_to(root).as_posix()
+    nodes_by_id = validate_system_graph_fn(spec_path, root, spec_rel, errors)
+    if errors:
+        return errors
+
+    all_node_globs: Tuple[str, ...] = tuple(
+        g
+        for nid in sorted(nodes_by_id)
+        for g in (nodes_by_id[nid].get("module_globs") or ())
+    )
+    configured_exts = {ext.lower() for ext in cfg.spec.source_extensions}
+    ignore_globs = cfg.spec.module_coverage_ignore_globs
+    polyglot_ext_set = {ext.lower() for ext in POLYGLOT_SOURCE_EXTENSIONS}
+    walk_skip_dirs = set(cfg.rule0.skip_dirs) | set(_POLYGLOT_BUILD_SKIP_DIRS)
+
+    skip_top_dirs: Set[str] = set(_DEFAULT_NON_CODE_TOP_DIRS) | set(cfg.rule0.skip_dirs)
+    skip_top_dirs.add(spec_rel.split("/", 1)[0])
+    for td in cfg.test_audit.test_dirs:
+        top = str(td or "").replace("\\", "/").strip("/").split("/", 1)[0]
+        if top:
+            skip_top_dirs.add(top)
+    if cfg.spec.hazards_dir:
+        haz_top = str(cfg.spec.hazards_dir).replace("\\", "/").strip("/").split("/", 1)[0]
+        if haz_top:
+            skip_top_dirs.add(haz_top)
+
+    violations: List[str] = []
+    for entry in sorted(root.iterdir(), key=lambda p: p.name):
+        if not entry.is_dir() or entry.is_symlink():
+            continue
+        dir_name = entry.name
+        if dir_name.startswith(".") or dir_name in skip_top_dirs:
+            continue
+        manifests = [m for m in POLYGLOT_PROJECT_MANIFESTS if (entry / m).is_file()]
+        if not manifests:
+            continue
+
+        unmapped_files: List[str] = []
+        unmapped_exts: Set[str] = set()
+        for dirpath, dirnames, filenames in os.walk(entry, followlinks=False):
+            cur = Path(dirpath)
+            dirnames[:] = sorted(
+                d
+                for d in dirnames
+                if not d.startswith(".") and d not in walk_skip_dirs and not (cur / d).is_symlink()
+            )
+            for fn in sorted(filenames):
+                ext = Path(fn).suffix.lower()
+                if ext not in polyglot_ext_set:
+                    continue
+                cand = cur / fn
+                if cand.is_symlink():
+                    continue
+                rel = cand.relative_to(root).as_posix()
+                if ext in configured_exts:
+                    continue
+                if any(match_module_glob(rel, pat) for pat in ignore_globs):
+                    continue
+                if any(match_module_glob(rel, g) for g in all_node_globs):
+                    continue
+                unmapped_files.append(rel)
+                unmapped_exts.add(ext)
+
+        if unmapped_files:
+            sorted_exts = sorted(unmapped_exts)
+            violations.append(
+                f"[SpecUnmappedSourceRoot] Top-level directory '{dir_name}/' "
+                f"(manifest(s): {', '.join(manifests)}) contains {len(unmapped_files)} unmapped source file(s) "
+                f"with extension(s) {sorted_exts} (e.g. {unmapped_files[0]}) not covered by "
+                f"spec.source_extensions, {spec_rel}/architecture/system_graph.json module_globs, "
+                "or spec.module_coverage_ignore_globs"
+            )
+
+    return violations
 
