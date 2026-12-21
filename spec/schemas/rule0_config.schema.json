@@ -137,7 +137,10 @@
         "split_audit_exempt_phases": { "type": "array", "items": { "type": "string" }, "default": [], "description": "Optional denylist of non-ML ledger 'phase' values exempt from split_audit on promoted rows (must not overlap split_audit_required_phases)." },
         "split_audit_required_run_kinds": { "type": "array", "items": { "type": "string" }, "default": [], "description": "Optional allowlist of ledger 'run_kind' values requiring split_audit on promoted rows (empty = all run_kinds unless exempted)." },
         "split_audit_exempt_run_kinds": { "type": "array", "items": { "type": "string" }, "default": [], "description": "Optional denylist of non-ML ledger 'run_kind' values exempt from split_audit on promoted rows (must not overlap split_audit_required_run_kinds)." },
-        "jump_warning_pp": { "type": "number", "minimum": 1, "default": 20.0 }
+        "jump_warning_pp": { "type": "number", "minimum": 1, "default": 20.0 },
+        "require_env_provenance_for_promoted": { "type": "boolean", "default": false, "description": "Require a verified 4-layer env_provenance block on promoted ledger rows." },
+        "forbid_dirty_tree_for_promoted": { "type": "boolean", "default": false, "description": "Reject promoted ledger rows recorded with a dirty working tree (git_dirty=true or git_tree_dirty=true)." },
+        "env_world_watch_paths": { "type": "array", "items": { "type": "string" }, "default": [], "description": "Relative file or directory paths hashed into env_provenance.env_world_sha256." }
       }
     },
     "spec": {

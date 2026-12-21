@@ -168,22 +168,22 @@
     {
       "anti_spec": "Never accept non-64-hex digests, non-boolean git_dirty values, or mismatched provenance_sha256 self-integrity checksums",
       "decision_id": "DEC-011",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never compare two runs across drifted env_world_sha256 silently under --strict-env-match",
       "decision_id": "DEC-011",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never introduce dependencies from ledger_engine onto config_core or any other internal node",
       "decision_id": "DEC-011",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never make env_provenance or dirty-tree blocking mandatory by default (preserve backwards compatibility on legacy ledger rows)",
       "decision_id": "DEC-011",
-      "status": "provisional"
+      "status": "accepted"
     }
   ],
   "capabilities": [
@@ -1061,8 +1061,11 @@
         "124"
       ],
       "source_prs": [],
-      "status": "provisional",
-      "title": "Optional 4-Layer Environment Provenance, Promoted Dirty-Tree Guard & ENV_DRIFT Comparator"
+      "status": "accepted",
+      "title": "Optional 4-Layer Environment Provenance, Promoted Dirty-Tree Guard & ENV_DRIFT Comparator",
+      "verification_tests": [
+        "tests/test_ledger_env_provenance.py"
+      ]
     }
   ],
   "nodes": [
