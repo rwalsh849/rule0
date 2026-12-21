@@ -281,11 +281,12 @@ def audit_spec_graph_imports_impl(
             violations.append(f"[SpecGraphImports] SyntaxError in {rel}:{exc.lineno}: {exc.msg}")
             continue
 
+        file_findings: Dict[Tuple[str, int, str, str], Tuple[int, bool, str]] = {}
         for node in ast.walk(tree):
-            imported_mods: List[Tuple[int, str, bool]] = []
+            imported_mods: List[Tuple[int, str, bool, bool]] = []
             if isinstance(node, ast.Import):
                 for alias in node.names:
-                    imported_mods.append((node.lineno, alias.name, False))
+                    imported_mods.append((node.lineno, alias.name, False, False))
             elif isinstance(node, ast.ImportFrom):
                 lvl = int(getattr(node, "level", 0) or 0)
                 is_rel = lvl > 0
@@ -295,12 +296,12 @@ def audit_spec_graph_imports_impl(
                     else (node.module or "")
                 )
                 if base_mod:
-                    imported_mods.append((node.lineno, base_mod, is_rel))
+                    imported_mods.append((node.lineno, base_mod, is_rel, False))
                     for alias in node.names:
                         if alias.name != "*":
-                            imported_mods.append((node.lineno, f"{base_mod}.{alias.name}", is_rel))
+                            imported_mods.append((node.lineno, f"{base_mod}.{alias.name}", is_rel, True))
 
-            for lineno, mod, is_rel in imported_mods:
+            for lineno, mod, is_rel, is_alias in imported_mods:
                 line_txt = lines[lineno - 1] if 1 <= lineno <= len(lines) else ""
                 if _RULE0_OK_RE.search(line_txt):
                     continue
@@ -314,15 +315,22 @@ def audit_spec_graph_imports_impl(
                     dst_nodes.update(_matching_nodes(cand_rel))
                 if not dst_nodes:
                     continue
+                specificity = mod.count(".")
                 for sn, fdeps in sorted(forbidden_targets.items()):
                     hit_nodes = sorted(dst_nodes & fdeps)
                     for dn in hit_nodes:
-                        msg = (
-                            f"[SpecForbiddenImport] {rel}:{lineno} (node '{sn}') imports `{mod}` "
-                            f"(node '{dn}'), which is forbidden by {spec_rel}/architecture/system_graph.json"
-                        )
-                        if msg not in violations:
-                            violations.append(msg)
+                        key = (rel, lineno, sn, dn)
+                        prev = file_findings.get(key)
+                        if prev is None or (specificity, is_alias) > (prev[0], prev[1]):
+                            file_findings[key] = (specificity, is_alias, mod)
+
+        for (f_rel, lineno, sn, dn), (_specificity, _is_alias, mod) in sorted(
+            file_findings.items(), key=lambda item: (item[0][1], item[0][2], item[0][3])
+        ):
+            violations.append(
+                f"[SpecForbiddenImport] {f_rel}:{lineno} (node '{sn}') imports `{mod}` "
+                f"(node '{dn}'), which is forbidden by {spec_rel}/architecture/system_graph.json"
+            )
 
     return violations
 
