@@ -35,6 +35,21 @@ if __package__ in (None, ""):
         sys.path.insert(0, _THIS_ROOT)
 
 from rule0 import __version__
+from rule0._queue_spec_first import (
+    extract_issue_label_names as _extract_label_names,
+    extract_issue_target_files,
+    infer_repo_root as _infer_repo_root,
+    non_interactive_git_env as _non_interactive_git_env,
+    normalize_rel_path as _normalize_rel_path,
+    parse_and_validate_spec_ref_arg,
+    resolve_effective_cfg as _resolve_effective_cfg,
+    resolve_origin_default_ref as _resolve_origin_default_ref,
+    resolve_spec_workflow_settings,
+    stamp_issue_spec_ref,
+    targets_overlap,
+    validate_spec_first_issue_ref,
+    validate_spec_first_issue_ref_impl as _validate_spec_first_issue_ref_impl,
+)
 from rule0.config import ProjectConfig, load_config
 from rule0.tracker import (
     IssueRecord,
@@ -53,6 +68,7 @@ QUEUE_STATUS_LABELS: Dict[str, Dict[str, str]] = {
     "greenlit:local": {"color": "1d76db", "description": "Vetted spec requiring local datasets, hardware, GPU, or simulator"},
     "in-progress:cloud": {"color": "5319e7", "description": "Actively claimed by a remote sandbox worker"},
     "in-progress:local": {"color": "0052cc", "description": "Actively claimed by a local workstation worker"},
+    "in-progress:spec": {"color": "6f42c1", "description": "Stage-1 provisional SDID spec authoring in progress"},
     "pr-open:cloud": {"color": "bfdadc", "description": "Remote worker PR open and awaiting integration"},
     "pr-open:local": {"color": "c2e0c6", "description": "Local worker PR open and awaiting integration"},
     "integrated:train": {"color": "006b75", "description": "Merged onto rolling integrate/train; stays open until main"},
@@ -74,10 +90,18 @@ MODE_TO_LABEL: Dict[str, str] = {
     "blocked": "blocked",
 }
 
+IN_PROGRESS_SPEC_LABEL = "in-progress:spec"
 PR_OPEN_LOCK_LABELS = frozenset({"pr-open:cloud", "pr-open:local"})
 IN_PROGRESS_LOCK_LABELS = frozenset({"in-progress:cloud", "in-progress:local"})
 ACTIVE_AREA_LOCK_LABELS = IN_PROGRESS_LOCK_LABELS | PR_OPEN_LOCK_LABELS
-TRANSIENT_LOCK_LABELS = ("in-progress:cloud", "in-progress:local", "pr-open:cloud", "pr-open:local", "needs-local-context")
+TRANSIENT_LOCK_LABELS = (
+    "in-progress:cloud",
+    "in-progress:local",
+    IN_PROGRESS_SPEC_LABEL,
+    "pr-open:cloud",
+    "pr-open:local",
+    "needs-local-context",
+)
 CLOUD_CLAIMABLE_LABELS = frozenset({"greenlit:cloud", "greenlit:cloud-draft"})
 INTEGRATED_TRAIN_LABEL = "integrated:train"
 WORKTRAIN_LABEL = "worktrain"
@@ -85,31 +109,6 @@ BLOCKING_QUEUE_LABELS = frozenset(
     {"blocked", "needs-decision", "needs-design-and-approval", WORKTRAIN_LABEL, INTEGRATED_TRAIN_LABEL}
 )
 DEFAULT_AREA_COLOR = "5319e7"
-
-_TARGET_PATH_RE = re.compile(r"`([^`\n]+)`")
-_GLOB_CHARS = frozenset({"*", "?", "["})
-_VALID_SPEC_WORKFLOW_MODES = frozenset({"iterative", "spec_first"})
-_VALID_SPEC_TIERS = frozenset(
-    {"core", "domain", "service", "adapter", "interface", "runtime", "infra", "data", "eval", "tooling"}
-)
-_SPEC_REF_LINE_RE = re.compile(
-    r"^\s*(?:[-*+]\s+)?(?:\*\*)?Spec-Ref(?:\*\*)?\s*:\s*(?:\*\*)?(.*?)\s*$",
-    re.IGNORECASE,
-)
-_SPEC_REF_ID_RE = re.compile(
-    r"^(?:(?:CAP|DEC|CONTRACT)-[A-Za-z0-9]+(?:-[A-Za-z0-9_]+)*|HAZ-[A-Z0-9]+(?:-[A-Z0-9]+)*)$"
-)
-_FEATURE_ISSUE_LABELS = frozenset(
-    {"enhancement", "feature", "type:enhancement", "type:feature", "kind:enhancement", "kind:feature"}
-)
-_NON_FEATURE_ISSUE_LABELS = frozenset(
-    {"bug", "bugfix", "hotfix", "fix", "docs", "documentation", "chore", "dependencies", "test", "tests", "ci"}
-)
-_FEATURE_TITLE_RE = re.compile(r"^\s*feat(?:\([^)\n]+\))?!?:\s+", re.IGNORECASE)
-_NON_FEATURE_TITLE_RE = re.compile(
-    r"^\s*(?:fix|bugfix|hotfix|docs|chore|ci|build|test)(?:\([^)\n]+\))?!?:\s+",
-    re.IGNORECASE,
-)
 
 GitHubRequester = Callable[[str, str, Optional[Dict[str, Any]], str], Any]
 
@@ -119,13 +118,6 @@ class GitHubAPIError(WorkQueueError):
         self.status = int(status)
         self.url = url
         super().__init__(f"GitHub API HTTP {status} ({url}): {message}")
-
-
-def _non_interactive_git_env() -> Dict[str, str]:
-    env = dict(os.environ)
-    env["GCM_INTERACTIVE"] = "never"
-    env["GIT_TERMINAL_PROMPT"] = "0"
-    return env
 
 
 def resolve_github_token() -> str:
@@ -245,23 +237,6 @@ def _resolve_repo_slug(repo: Optional[str], cfg: ProjectConfig) -> str:
     return slug
 
 
-def _normalize_rel_path(raw: str) -> str:
-    s = str(raw or "").strip().strip("`'\"").replace("\\", "/")
-    while s.startswith("./"):
-        s = s[2:]
-    return s.rstrip("/")
-
-
-def _extract_label_names(issue: Mapping[str, Any]) -> List[str]:
-    out: List[str] = []
-    for item in issue.get("labels") or ():
-        if isinstance(item, dict) and item.get("name"):
-            out.append(str(item["name"]))
-        elif isinstance(item, str) and item.strip():
-            out.append(item.strip())
-    return sorted(set(out))
-
-
 def normalize_area_labels(areas: Sequence[str], cfg: ProjectConfig) -> List[str]:
     known = set(cfg.queue.area_labels.keys())
     out: List[str] = []
@@ -297,32 +272,6 @@ def infer_area_labels_from_paths(paths: Sequence[str], cfg: ProjectConfig) -> Li
     return sorted(matched)
 
 
-def extract_issue_target_files(body: str) -> List[str]:
-    """Extract repo-relative paths declared under `## Target Files` or `- **Files:**`."""
-    text = str(body or "")
-    lines = text.splitlines()
-    found: List[str] = []
-    in_section = False
-    for line in lines:
-        stripped = line.strip()
-        if re.match(r"^#{1,3}\s+target\s+files\b", stripped, re.IGNORECASE):
-            in_section = True
-            continue
-        if in_section and re.match(r"^#{1,3}\s+", stripped):
-            in_section = False
-            continue
-        if in_section or re.match(r"^[-*]\s+\*\*Files:\*\*", stripped, re.IGNORECASE):
-            for match in _TARGET_PATH_RE.findall(stripped):
-                cand = _normalize_rel_path(match)
-                if cand and ("/" in cand or "." in cand) and " " not in cand and cand not in found:
-                    found.append(cand)
-            if in_section and stripped.startswith(("-", "*")) and "`" not in stripped:
-                cand = _normalize_rel_path(stripped.lstrip("-* ").split()[0]) if stripped.lstrip("-* ").strip() else ""
-                if cand and ("/" in cand or "." in cand) and cand not in found:
-                    found.append(cand)
-    return found
-
-
 def _is_lockable_target(path: str, cfg: ProjectConfig) -> bool:
     norm = _normalize_rel_path(path)
     if not norm:
@@ -335,41 +284,6 @@ def _is_lockable_target(path: str, cfg: ProjectConfig) -> bool:
     if norm.startswith("tests/") or "/test_" in norm or Path(norm).name.startswith("test_"):
         return False
     return True
-
-
-def _glob_static_prefix(pat: str) -> str:
-    idx = len(pat)
-    for i, ch in enumerate(pat):
-        if ch in _GLOB_CHARS:
-            idx = i
-            break
-    return pat[:idx].rstrip("/")
-
-
-def targets_overlap(a: str, b: str) -> bool:
-    na, nb = _normalize_rel_path(a), _normalize_rel_path(b)
-    if na == nb:
-        return True
-    a_glob = any(c in _GLOB_CHARS for c in na)
-    b_glob = any(c in _GLOB_CHARS for c in nb)
-    if not a_glob and not b_glob:
-        return False
-    if a_glob and not b_glob:
-        if na.endswith("/**"):
-            prefix = na[:-3].rstrip("/")
-            if nb == prefix or nb.startswith(prefix + "/"):
-                return True
-        return fnmatch(nb, na)
-    if b_glob and not a_glob:
-        if nb.endswith("/**"):
-            prefix = nb[:-3].rstrip("/")
-            if na == prefix or na.startswith(prefix + "/"):
-                return True
-        return fnmatch(na, nb)
-    pa, pb = _glob_static_prefix(na), _glob_static_prefix(nb)
-    if not pa or not pb:
-        return True
-    return pa == pb or pa.startswith(pb + "/") or pb.startswith(pa + "/")
 
 
 def _parse_github_issue_id(issue_id: int | str) -> int:
@@ -951,10 +865,15 @@ def list_queue(
     norm_area = normalize_area_labels([area_filter], cfg)[0] if area_filter else None
     known_areas = set(cfg.queue.area_labels.keys())
     claimable: List[Dict[str, Any]] = []
+    needs_spec: List[Dict[str, Any]] = []
     conflicts_map: Dict[int | str, List[Dict[str, Any]]] = {}
     active_areas: Set[str] = set()
     eff_repo_root = _infer_repo_root(repo_dir, cfg)
     spec_state_cache: Dict[str, Any] = {}
+    try:
+        _eff_cfg, eff_wf_mode, _eff_tiers = resolve_spec_workflow_settings(cfg, workflow_mode, spec_first_tiers)
+    except WorkQueueError:
+        eff_wf_mode = "spec_first"
 
     for issue in issues:
         labels = set(_extract_label_names(issue))
@@ -967,14 +886,20 @@ def list_queue(
             continue
         issue_key = _issue_id_value(issue)
         is_ready = bool(labels & (CLOUD_CLAIMABLE_LABELS | {"greenlit:local"}))
-        if not include_all and not is_ready:
-            continue
         if labels & (BLOCKING_QUEUE_LABELS | ACTIVE_AREA_LOCK_LABELS):
+            continue
+        evaluate_for_spec_intake = (
+            eff_wf_mode == "spec_first"
+            and not is_ready
+            and "needs-local-context" not in labels
+        )
+        if not include_all and not is_ready and not evaluate_for_spec_intake:
             continue
         c_list = detect_active_conflicts(issue, issues, cfg)
         for blk_id in _open_blockers(issue, issues):
             c_list.append({"issue": blk_id, "reason": "blocked_by_open_issue"})
-        if is_ready:
+        spec_err: Optional[str] = None
+        if is_ready or evaluate_for_spec_intake:
             spec_err = _validate_spec_first_issue_ref_impl(
                 issue,
                 repo_root=eff_repo_root,
@@ -986,6 +911,8 @@ def list_queue(
             )
             if spec_err is not None:
                 c_list.append({"issue": issue_key, "reason": "spec_first_missing_ref", "detail": spec_err})
+        if evaluate_for_spec_intake and not include_all and spec_err is None:
+            continue
         entry = {
             "id": str(issue_key),
             "number": issue_key,
@@ -996,18 +923,63 @@ def list_queue(
             "target_files": extract_issue_target_files(str(issue.get("body") or "")),
         }
         if c_list:
-            conflicts_map[issue_key] = c_list
+            if is_ready or include_all:
+                conflicts_map[issue_key] = c_list
+            if (
+                IN_PROGRESS_SPEC_LABEL not in labels
+                and "needs-local-context" not in labels
+                and all(c.get("reason") == "spec_first_missing_ref" for c in c_list)
+            ):
+                needs_spec.append({**entry, "spec_first_detail": spec_err or ""})
         elif is_ready:
             claimable.append(entry)
 
     claimable.sort(key=lambda x: (not x["priority_high"], _issue_sort_key(x["number"])))
+    needs_spec.sort(key=lambda x: (not x["priority_high"], _issue_sort_key(x["number"])))
     return {
         "backend": eff_tracker.backend_name,
         "repo": _tracker_target_name(eff_tracker),
         "claimable_now": claimable,
         "claimable_now_count": len(claimable),
+        "needs_spec": needs_spec,
+        "needs_spec_count": len(needs_spec),
         "blocking_conflicts": conflicts_map,
         "active_areas": sorted(active_areas),
+    }
+
+
+def list_needs_spec(
+    repo: str,
+    cfg: ProjectConfig,
+    token: str,
+    *,
+    area_filter: Optional[str] = None,
+    repo_dir: Optional[Path] = None,
+    default_branch: Optional[str] = None,
+    workflow_mode: Optional[str] = None,
+    spec_first_tiers: Optional[Sequence[str]] = None,
+    requester: GitHubRequester = default_github_request,
+    tracker: Optional[IssueTrackerBackend] = None,
+) -> Dict[str, Any]:
+    """Return open `spec_first` issues whose sole blocker is `spec_first_missing_ref` (`DEC-015` Stage 1)."""
+    q = list_queue(
+        repo,
+        cfg,
+        token,
+        area_filter=area_filter,
+        include_all=False,
+        repo_dir=repo_dir,
+        default_branch=default_branch,
+        workflow_mode=workflow_mode,
+        spec_first_tiers=spec_first_tiers,
+        requester=requester,
+        tracker=tracker,
+    )
+    return {
+        "backend": q["backend"],
+        "repo": q["repo"],
+        "needs_spec": q["needs_spec"],
+        "needs_spec_count": q["needs_spec_count"],
     }
 
 
@@ -1019,357 +991,6 @@ def _build_remote_escalation_footer(cfg: ProjectConfig) -> str:
         f"- Work on a feature branch off `origin/{cfg.queue.integration_branch}` (or the repository's default branch); never push directly to the default branch.\n"
         "- Follow `standards/RULE0.md` (Pre-Edit Fail-Closed & Deletions Contract, zero shims, `rule0/guard.py --check --check-diff`).\n"
         f"- If missing local context (`{choices}`), **STOP** and open a Draft PR via `flag-context --needed <{choices}> --create-draft-pr`.\n"
-    )
-
-
-def _infer_repo_root(repo_dir: Optional[Path], cfg: Optional[ProjectConfig]) -> Path:
-    if repo_dir is not None:
-        return Path(repo_dir).resolve()
-    if cfg is not None and cfg.config_path is not None:
-        cp = Path(cfg.config_path).resolve()
-        if cp.parent.name == ".agents":
-            return cp.parent.parent
-        return cp.parent
-    return Path.cwd().resolve()
-
-
-def _glob_star_token_repl(match: re.Match[str]) -> str:
-    tok = match.group(0)
-    if tok == r"\*\*/":
-        return r"(?:[^/]+/)*"
-    if tok == r"\*\*":
-        return r".*"
-    if tok == r"\*":
-        return r"[^/]*"
-    return r"[^/]"
-
-
-def _match_spec_node_glob(path_or_glob: str, node_glob: str) -> bool:
-    cand = _normalize_rel_path(path_or_glob)
-    pat = _normalize_rel_path(node_glob)
-    if not cand or not pat:
-        return False
-    if not any(ch in _GLOB_CHARS for ch in cand):
-        if pat.endswith("/**"):
-            prefix = pat[:-3].rstrip("/")
-            return cand == prefix or cand.startswith(prefix + "/")
-        if "**" in pat:
-            regex = "^" + re.sub(r"\\\*\\\*/|\\\*\\\*|\\\*|\\\?", _glob_star_token_repl, re.escape(pat)) + "$"
-            return bool(re.match(regex, cand))
-        return fnmatch(cand, pat)
-    return targets_overlap(cand, pat)
-
-
-def _is_enhancement_or_feature_issue(issue: Mapping[str, Any]) -> bool:
-    lower_labels = {lbl.lower() for lbl in _extract_label_names(issue)}
-    title = str(issue.get("title") or "")
-    if (lower_labels & _FEATURE_ISSUE_LABELS) or _FEATURE_TITLE_RE.match(title):
-        return True
-    if (lower_labels & _NON_FEATURE_ISSUE_LABELS) or _NON_FEATURE_TITLE_RE.match(title):
-        return False
-    return True
-
-
-def _resolve_confined_repo_relpath(repo_root: Path, raw_rel: Any, field_name: str) -> Tuple[Path, str]:
-    root_res = Path(repo_root).resolve()
-    if not isinstance(raw_rel, str) or not raw_rel.strip() or os.path.isabs(raw_rel.strip()):
-        raise WorkQueueError(
-            f"[SpecFirstMissingRef] Invalid {field_name} {raw_rel!r}: must be a repo-relative path inside {root_res}."
-        )
-    resolved = (root_res / raw_rel.strip()).resolve()
-    try:
-        return resolved, resolved.relative_to(root_res).as_posix()
-    except ValueError as exc:
-        raise WorkQueueError(
-            f"[SpecFirstMissingRef] Invalid {field_name} {raw_rel!r}: escapes repository root {root_res}."
-        ) from exc
-
-
-def _resolve_spec_workflow_settings(
-    cfg: Optional[ProjectConfig],
-    workflow_mode: Optional[str],
-    spec_first_tiers: Optional[Sequence[str]],
-) -> Tuple[ProjectConfig, str, Tuple[str, ...]]:
-    eff_cfg = _resolve_effective_cfg(cfg)
-    raw_mode = workflow_mode if workflow_mode is not None else getattr(eff_cfg.spec, "workflow_mode", "iterative")
-    eff_mode = str(raw_mode if raw_mode is not None else "iterative").strip() or "iterative"
-    if eff_mode not in _VALID_SPEC_WORKFLOW_MODES:
-        raise WorkQueueError(
-            f"[SpecFirstMissingRef] Invalid spec.workflow_mode {eff_mode!r}; expected 'iterative' or 'spec_first'."
-        )
-    raw_tiers = spec_first_tiers if spec_first_tiers is not None else getattr(eff_cfg.spec, "spec_first_tiers", ())
-    if raw_tiers is None:
-        raw_tiers = ()
-    if isinstance(raw_tiers, (str, bytes)) or not isinstance(raw_tiers, Iterable):
-        raise WorkQueueError("[SpecFirstMissingRef] Invalid spec.spec_first_tiers: expected a sequence of tier names.")
-    eff_tiers = tuple(str(t).strip() for t in raw_tiers if str(t).strip())
-    unknown_tiers = sorted(set(eff_tiers) - _VALID_SPEC_TIERS)
-    if unknown_tiers:
-        raise WorkQueueError(
-            f"[SpecFirstMissingRef] Invalid spec.spec_first_tiers {unknown_tiers}; allowed={sorted(_VALID_SPEC_TIERS)}."
-        )
-    return eff_cfg, eff_mode, eff_tiers
-
-
-def _resolve_spec_first_origin_ref(
-    repo_root: Path,
-    eff_cfg: ProjectConfig,
-    default_branch: Optional[str],
-) -> str:
-    chosen = default_branch if (default_branch and str(default_branch).strip()) else eff_cfg.worktree.default_branch
-    if chosen and str(chosen).strip():
-        clean = (
-            str(chosen)
-            .strip()
-            .removeprefix("refs/remotes/")
-            .removeprefix("origin/")
-            .removeprefix("refs/heads/")
-            .strip()
-        )
-        if clean:
-            return f"origin/{clean}"
-    return _resolve_origin_default_ref(repo_root)
-
-
-def _load_system_graph_nodes_for_spec_first(
-    repo_root: Path,
-    spec_path: Path,
-    spec_rel: str,
-    *,
-    origin_ref_getter: Callable[[], str],
-) -> List[Dict[str, Any]]:
-    root_res = Path(repo_root).resolve()
-    graph_file = (spec_path / "architecture" / "system_graph.json").resolve()
-    graph_rel = f"{spec_rel}/architecture/system_graph.json"
-    try:
-        graph_file.relative_to(root_res)
-    except ValueError as exc:
-        raise WorkQueueError(
-            f"[SpecFirstMissingRef] {graph_rel} escapes repository root {root_res}."
-        ) from exc
-
-    if graph_file.is_file():
-        try:
-            payload = json.loads(graph_file.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise WorkQueueError(f"[SpecFirstMissingRef] Failed parsing {graph_rel}: {exc}") from exc
-    else:
-        origin_ref = origin_ref_getter()
-        proc = subprocess.run(
-            ["git", "-C", str(root_res), "show", f"{origin_ref}:{graph_rel}"],
-            capture_output=True,
-            text=True,
-            check=False,
-            env=_non_interactive_git_env(),
-            timeout=15.0,
-        )
-        if proc.returncode != 0:
-            raise WorkQueueError(
-                f"[SpecFirstMissingRef] Missing {graph_rel} (not found on disk or {origin_ref}) required for spec_first mode."
-            )
-        try:
-            payload = json.loads(proc.stdout)
-        except json.JSONDecodeError as exc:
-            raise WorkQueueError(
-                f"[SpecFirstMissingRef] Failed parsing {origin_ref}:{graph_rel}: {exc}"
-            ) from exc
-
-    if not isinstance(payload, dict) or not isinstance(payload.get("nodes"), list) or not payload["nodes"]:
-        raise WorkQueueError(
-            f"[SpecFirstMissingRef] Invalid {graph_rel}: expected a JSON object with a non-empty 'nodes' list."
-        )
-    parsed_nodes: List[Dict[str, Any]] = []
-    for idx, raw_node in enumerate(payload["nodes"]):
-        if not isinstance(raw_node, dict):
-            raise WorkQueueError(f"[SpecFirstMissingRef] Invalid {graph_rel}: nodes[{idx}] must be an object.")
-        tier = str(raw_node.get("tier") or "").strip()
-        raw_globs = raw_node.get("module_globs")
-        if raw_globs is None:
-            globs: Tuple[str, ...] = ()
-        elif isinstance(raw_globs, list) and all(isinstance(g, str) for g in raw_globs):
-            globs = tuple(g.strip() for g in raw_globs if g.strip())
-        else:
-            raise WorkQueueError(
-                f"[SpecFirstMissingRef] Invalid {graph_rel}: nodes[{idx}].module_globs must be a list of strings."
-            )
-        parsed_nodes.append({"id": str(raw_node.get("id") or ""), "tier": tier, "module_globs": globs})
-    return parsed_nodes
-
-
-def _extract_issue_spec_refs(body: str) -> List[str]:
-    refs: List[str] = []
-    matched_lines = 0
-    in_fence = False
-    for line in str(body or "").splitlines():
-        stripped = line.strip()
-        if stripped.startswith(("```", "~~~")):
-            in_fence = not in_fence
-            continue
-        if in_fence:
-            continue
-        m = _SPEC_REF_LINE_RE.match(line)
-        if not m:
-            continue
-        matched_lines += 1
-        cleaned = re.sub(r"<!--.*?-->", "", m.group(1))
-        cleaned = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", cleaned).strip()
-        tokens = [
-            tok.strip().strip("`'\"")
-            for tok in re.split(r"[,\s]+", cleaned)
-            if tok.strip().strip("`'\"")
-        ]
-        if not tokens:
-            raise WorkQueueError(
-                "[SpecFirstMissingRef] Empty 'Spec-Ref:' line in issue body; "
-                "expected 'Spec-Ref: <CAP|DEC|CONTRACT|HAZ ID>'."
-            )
-        for tok in tokens:
-            if not _SPEC_REF_ID_RE.match(tok):
-                raise WorkQueueError(
-                    f"[SpecFirstMissingRef] Invalid Spec-Ref ID {tok!r}; "
-                    "expected CAP-*, DEC-*, CONTRACT-*, or HAZ-*."
-                )
-            if tok not in refs:
-                refs.append(tok)
-    if matched_lines == 0:
-        raise WorkQueueError(
-            "[SpecFirstMissingRef] Missing required 'Spec-Ref: <CAP|DEC|CONTRACT|HAZ ID>' line in issue body "
-            "for spec_first mode."
-        )
-    return refs
-
-
-def _validate_spec_first_issue_ref_impl(
-    issue: Mapping[str, Any],
-    *,
-    repo_root: Path,
-    cfg: Optional[ProjectConfig],
-    default_branch: Optional[str] = None,
-    workflow_mode: Optional[str] = None,
-    spec_first_tiers: Optional[Sequence[str]] = None,
-    state_cache: Optional[Dict[str, Any]] = None,
-) -> Optional[str]:
-    try:
-        eff_cfg, eff_mode, eff_tiers = _resolve_spec_workflow_settings(cfg, workflow_mode, spec_first_tiers)
-        if eff_mode == "iterative":
-            return None
-        if not _is_enhancement_or_feature_issue(issue):
-            return None
-
-        root_res = Path(repo_root).resolve()
-        cache = state_cache if state_cache is not None else {}
-
-        if "paths" not in cache:
-            spec_path, spec_rel = _resolve_confined_repo_relpath(
-                root_res, eff_cfg.spec.spec_dir or "spec", "spec.spec_dir"
-            )
-            if eff_cfg.spec.hazards_dir:
-                _haz_path, hazards_rel = _resolve_confined_repo_relpath(
-                    root_res, eff_cfg.spec.hazards_dir, "spec.hazards_dir"
-                )
-            else:
-                hazards_rel = f"{spec_rel}/hazards"
-            cache["paths"] = (spec_path, spec_rel, hazards_rel)
-        else:
-            spec_path, spec_rel, hazards_rel = cache["paths"]
-
-        def _get_origin_ref() -> str:
-            if "origin_ref" not in cache:
-                cache["origin_ref"] = _resolve_spec_first_origin_ref(root_res, eff_cfg, default_branch)
-            return str(cache["origin_ref"])
-
-        if "nodes" not in cache:
-            cache["nodes"] = _load_system_graph_nodes_for_spec_first(
-                root_res, spec_path, spec_rel, origin_ref_getter=_get_origin_ref
-            )
-        nodes: List[Dict[str, Any]] = cache["nodes"]
-
-        tier_set = set(eff_tiers)
-        governed_nodes = [n for n in nodes if not tier_set or n["tier"] in tier_set]
-        if not governed_nodes:
-            return None
-
-        body = str(issue.get("body") or "")
-        declared_targets = extract_issue_target_files(body)
-        if declared_targets:
-            candidate_targets = declared_targets
-        else:
-            candidate_targets = []
-            for lbl in sorted(_extract_label_names(issue)):
-                if lbl in eff_cfg.queue.area_labels:
-                    candidate_targets.extend(eff_cfg.queue.area_labels[lbl])
-
-        if candidate_targets:
-            matches_governed = any(
-                _match_spec_node_glob(cand, mod_glob)
-                for cand in candidate_targets
-                for node in governed_nodes
-                for mod_glob in node["module_globs"]
-            )
-            if not matches_governed:
-                return None
-
-        spec_refs = _extract_issue_spec_refs(body)
-
-        if "tree_files" not in cache:
-            origin_ref = _get_origin_ref()
-            tree_paths = [spec_rel]
-            if hazards_rel != spec_rel and not hazards_rel.startswith(spec_rel + "/"):
-                tree_paths.append(hazards_rel)
-            ls_cmd = ["git", "-C", str(root_res), "-c", "core.quotepath=false", "ls-tree", "-r", "--name-only", origin_ref, "--", *tree_paths]
-            proc = subprocess.run(ls_cmd, capture_output=True, text=True, check=False, env=_non_interactive_git_env(), timeout=15.0)
-            if proc.returncode != 0:
-                detail = (proc.stderr or proc.stdout or "").strip() or f"exit code {proc.returncode}"
-                raise WorkQueueError(f"[SpecFirstMissingRef] Cannot verify Spec-Ref on {origin_ref} via git ls-tree: {detail}")
-            cache["tree_files"] = {ln.strip() for ln in proc.stdout.splitlines() if ln.strip()}
-
-        origin_ref = _get_origin_ref()
-        tree_files: Set[str] = cache["tree_files"]
-        for ref_id in spec_refs:
-            if ref_id.startswith("CAP-"):
-                expected = f"{spec_rel}/capabilities/{ref_id}.md"
-                found = expected in tree_files
-            elif ref_id.startswith("DEC-"):
-                expected = f"{spec_rel}/decisions/{ref_id}.md"
-                found = expected in tree_files
-            elif ref_id.startswith("HAZ-"):
-                expected = f"{hazards_rel}/{ref_id}.md"
-                found = expected in tree_files
-            else:
-                exact = f"{spec_rel}/contracts/{ref_id}.md"
-                pref = f"{spec_rel}/contracts/{ref_id}-"
-                expected = f"{exact} (or {pref}*.md)"
-                found = (exact in tree_files) or any(
-                    p.startswith(pref) and p.endswith(".md") for p in tree_files
-                )
-            if not found:
-                raise WorkQueueError(
-                    f"[SpecFirstMissingRef] Spec-Ref {ref_id!r} ({expected}) is missing on {origin_ref}; "
-                    f"land the spec on {origin_ref} before claiming or greenlighting implementation."
-                )
-        return None
-    except WorkQueueError as exc:
-        msg = str(exc)
-        return msg if msg.startswith("[SpecFirstMissingRef]") else f"[SpecFirstMissingRef] {msg}"
-
-
-def validate_spec_first_issue_ref(
-    issue: Mapping[str, Any],
-    *,
-    repo_root: Path,
-    cfg: Optional[ProjectConfig],
-    default_branch: Optional[str] = None,
-    workflow_mode: Optional[str] = None,
-    spec_first_tiers: Optional[Sequence[str]] = None,
-) -> Optional[str]:
-    """Validate that a `spec_first` enhancement issue references an existing spec on `origin/<default_branch>`."""
-    return _validate_spec_first_issue_ref_impl(
-        issue,
-        repo_root=repo_root,
-        cfg=cfg,
-        default_branch=default_branch,
-        workflow_mode=workflow_mode,
-        spec_first_tiers=spec_first_tiers,
     )
 
 
@@ -1426,6 +1047,8 @@ def claim_issue(
     issue_number: int | str,
     branch: str,
     env: str = "cloud",
+    stage: str = "impl",
+    spec_ref: Optional[str] = None,
     force: bool = False,
     repo_dir: Optional[Path] = None,
     default_branch: Optional[str] = None,
@@ -1434,6 +1057,15 @@ def claim_issue(
     requester: GitHubRequester = default_github_request,
     tracker: Optional[IssueTrackerBackend] = None,
 ) -> Dict[str, Any]:
+    if stage not in ("impl", "spec"):
+        raise WorkQueueError(f"Invalid --stage {stage!r}; expected 'impl' or 'spec'.")
+    if stage == "impl" and spec_ref is not None and str(spec_ref).strip():
+        raise WorkQueueError(
+            "Fail-closed: --spec-ref is only valid with Stage-1 spec claiming ('claim --stage spec' or 'claim-spec')."
+        )
+    if stage == "spec" and spec_ref is not None and str(spec_ref).strip():
+        parse_and_validate_spec_ref_arg(spec_ref)
+
     eff_tracker = _resolve_effective_tracker(repo, token, requester, tracker)
     issue_key = _normalize_id_arg(issue_number)
     issue = eff_tracker.get_issue(str(issue_key))
@@ -1441,12 +1073,71 @@ def claim_issue(
     blocked_hits = sorted(labels & BLOCKING_QUEUE_LABELS)
     if blocked_hits and not force:
         raise WorkQueueError(f"Issue #{issue_key} cannot be claimed; blocking labels: {blocked_hits}")
+
+    eff_repo_root = _infer_repo_root(repo_dir, cfg)
+    if stage == "spec":
+        active_locks = sorted(labels & (ACTIVE_AREA_LOCK_LABELS | {IN_PROGRESS_SPEC_LABEL, "needs-local-context"}))
+        if active_locks and not force:
+            raise WorkQueueError(
+                f"Issue #{issue_key} cannot be claimed for Stage-1 spec authoring; active labels: {active_locks}"
+            )
+        if not force:
+            spec_err = validate_spec_first_issue_ref(
+                issue,
+                repo_root=eff_repo_root,
+                cfg=cfg,
+                default_branch=default_branch,
+                workflow_mode=workflow_mode,
+                spec_first_tiers=spec_first_tiers,
+            )
+            if spec_err is None:
+                raise WorkQueueError(
+                    f"Issue #{issue_key} is not in 'needs_spec' (already has a landed Spec-Ref or is exempt from "
+                    "spec_first); use Stage-2 'claim' instead."
+                )
+            open_issues = eff_tracker.list_open_issues()
+            open_blk = _open_blockers(issue, open_issues)
+            if open_blk:
+                raise WorkQueueError(f"Issue #{issue_key} is blocked by open issue(s): {open_blk}")
+            conflicts = detect_active_conflicts(issue, open_issues, cfg)
+            if conflicts:
+                raise WorkQueueError(f"Issue #{issue_key} conflicts with active work: {conflicts}")
+
+        updated_body: Optional[str] = None
+        stamped_refs: List[str] = []
+        if spec_ref is not None and str(spec_ref).strip():
+            updated_body, stamped_refs = stamp_issue_spec_ref(str(issue.get("body") or ""), spec_ref)
+
+        ready_set = CLOUD_CLAIMABLE_LABELS | {"greenlit:local"}
+        ready_add = set() if (labels & ready_set) else ({"greenlit:cloud"} if env == "cloud" else {"greenlit:local"})
+        eff_branch = str(branch or "").strip() or f"spec/issue-{issue_key}"
+        new_labels = sorted((labels - set(TRANSIENT_LOCK_LABELS)) | {IN_PROGRESS_SPEC_LABEL} | ready_add)
+        eff_tracker.update_issue(str(issue_key), labels=new_labels, body=updated_body)
+        comment_msg = f"Claimed Stage-1 provisional spec authoring (`{IN_PROGRESS_SPEC_LABEL}`) on branch `{eff_branch}`"
+        if stamped_refs:
+            comment_msg += f" (`Spec-Ref: {', '.join(stamped_refs)}`)"
+        comment_msg += "."
+        eff_tracker.add_comment(str(issue_key), comment_msg)
+        return {
+            "number": issue_key,
+            "stage": "spec",
+            "claimed_label": IN_PROGRESS_SPEC_LABEL,
+            "branch": eff_branch,
+            "labels": new_labels,
+            **({"spec_ref": ", ".join(stamped_refs), "spec_refs": stamped_refs} if stamped_refs else {}),
+            **(
+                {"bootstrap_commands": dict(cfg.queue.bootstrap_commands)}
+                if cfg.queue.bootstrap_commands
+                else {}
+            ),
+        }
+
     if env == "cloud" and not (labels & CLOUD_CLAIMABLE_LABELS) and not force:
         raise WorkQueueError(f"Issue #{issue_key} is not labeled greenlit:cloud / greenlit:cloud-draft.")
     if not force:
         spec_err = validate_spec_first_issue_ref(
             issue,
-            repo_root=_infer_repo_root(repo_dir, cfg),
+            repo_root=eff_repo_root,
             cfg=cfg,
             default_branch=default_branch,
             workflow_mode=workflow_mode,
@@ -1467,6 +1158,7 @@ def claim_issue(
     eff_tracker.add_comment(str(issue_key), f"Claimed (`{lock_label}`) on branch `{branch}`.")
     return {
         "number": issue_key,
+        "stage": "impl",
         "claimed_label": lock_label,
         "branch": branch,
         "labels": new_labels,
@@ -1476,6 +1168,44 @@ def claim_issue(
             else {}
         ),
     }
+
+
+def claim_spec_issue(
+    repo: str,
+    cfg: ProjectConfig,
+    token: str,
+    *,
+    issue_number: int | str,
+    branch: str = "",
+    env: str = "cloud",
+    spec_ref: Optional[str] = None,
+    force: bool = False,
+    repo_dir: Optional[Path] = None,
+    default_branch: Optional[str] = None,
+    workflow_mode: Optional[str] = None,
+    spec_first_tiers: Optional[Sequence[str]] = None,
+    requester: GitHubRequester = default_github_request,
+    tracker: Optional[IssueTrackerBackend] = None,
+) -> Dict[str, Any]:
+    """Claim an unspec'd `needs_spec` issue for Stage-1 `status: provisional` `DEC-*` authoring (`DEC-015`)."""
+    eff_branch = str(branch or "").strip() or f"spec/issue-{_normalize_id_arg(issue_number)}"
+    return claim_issue(
+        repo,
+        cfg,
+        token,
+        issue_number=issue_number,
+        branch=eff_branch,
+        env=env,
+        stage="spec",
+        spec_ref=spec_ref,
+        force=force,
+        repo_dir=repo_dir,
+        default_branch=default_branch,
+        workflow_mode=workflow_mode,
+        spec_first_tiers=spec_first_tiers,
+        requester=requester,
+        tracker=tracker,
+    )
 
 
 def _git_verify_commit_on_ref(repo_dir: Path, commit: str, ref: str) -> None:
@@ -1491,42 +1221,6 @@ def _git_verify_commit_on_ref(repo_dir: Path, commit: str, ref: str) -> None:
     )
     if proc.returncode != 0:
         raise WorkQueueError(f"Fail-closed: commit {clean_commit!r} is NOT an ancestor of {ref!r}.")
-
-
-def _resolve_origin_default_ref(repo_dir: Path, *, default_branch: Optional[str] = None) -> str:
-    env = _non_interactive_git_env()
-    candidates: List[str] = []
-    if default_branch and default_branch.strip():
-        clean = default_branch.strip().removeprefix("origin/").removeprefix("refs/heads/").strip()
-        if clean:
-            candidates.append(f"origin/{clean}")
-    sym = subprocess.run(
-        ["git", "-C", str(repo_dir), "symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
-        capture_output=True,
-        text=True,
-        check=False,
-        env=env,
-        timeout=15.0,
-    )
-    if sym.returncode == 0 and sym.stdout.strip().startswith("origin/"):
-        ref = sym.stdout.strip()
-        if ref not in candidates:
-            candidates.append(ref)
-    for fallback in ("origin/main", "origin/master"):
-        if fallback not in candidates:
-            candidates.append(fallback)
-    for cand in candidates:
-        proc = subprocess.run(
-            ["git", "-C", str(repo_dir), "rev-parse", "--verify", cand],
-            capture_output=True,
-            text=True,
-            check=False,
-            env=env,
-            timeout=15.0,
-        )
-        if proc.returncode == 0:
-            return cand
-    return candidates[0]
 
 
 def _compute_newly_unblocked_on_train(
@@ -1682,14 +1376,6 @@ def resolve_issues(
     return {"resolved": resolved, "already_resolved": already_resolved, "commit": commit or ""}
 
 
-def _resolve_effective_cfg(cfg: Optional[ProjectConfig]) -> ProjectConfig:
-    if cfg is None:
-        return ProjectConfig()
-    if not hasattr(cfg, "queue"):
-        raise WorkQueueError(f"Expected ProjectConfig or None for cfg, got {type(cfg).__name__}")
-    return cfg
-
-
 def _resolve_pr_base(base: Optional[str], cfg: ProjectConfig) -> str:
     if base is not None:
         clean = str(base).strip()
@@ -1726,7 +1412,7 @@ def flag_context(
     issue_key = _normalize_id_arg(issue_number)
     issue = eff_tracker.get_issue(str(issue_key))
     labels = set(_extract_label_names(issue))
-    new_labels = sorted((labels - IN_PROGRESS_LOCK_LABELS) | {"needs-local-context"})
+    new_labels = sorted((labels - IN_PROGRESS_LOCK_LABELS - {IN_PROGRESS_SPEC_LABEL}) | {"needs-local-context"})
     eff_tracker.update_issue(str(issue_key), labels=new_labels)
     comment = f"Paused (`needs-local-context`, needed: `{needed}`): {reason}"
     if branch:
@@ -1787,7 +1473,7 @@ def complete_issue(
         it = issue if str(num) == str(issue_key) else eff_tracker.get_issue(str(num))
         il = set(_extract_label_names(it))
         pr_areas.update(il & known_areas)
-        updated_labels = sorted((il - IN_PROGRESS_LOCK_LABELS - {"needs-local-context"}) | {pr_label})
+        updated_labels = sorted((il - IN_PROGRESS_LOCK_LABELS - {IN_PROGRESS_SPEC_LABEL, "needs-local-context"}) | {pr_label})
         eff_tracker.update_issue(str(num), labels=updated_labels)
         eff_tracker.add_comment(str(num), f"Completed on `{branch}`.\n\n{summary}")
 
@@ -1928,6 +1614,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_list.add_argument("--area", default=None)
     p_list.add_argument("--all", dest="include_all", action="store_true")
 
+    p_lns = sub.add_parser("list-needs-spec")
+    p_lns.add_argument("--area", default=None)
+
     p_view = sub.add_parser("view")
     p_view.add_argument("issue", type=str)
 
@@ -1944,7 +1633,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_claim.add_argument("issue", type=str)
     p_claim.add_argument("--branch", required=True)
     p_claim.add_argument("--env", choices=("cloud", "local"), default="cloud")
+    p_claim.add_argument("--stage", choices=("impl", "spec"), default="impl")
+    p_claim.add_argument("--spec-ref", default=None)
     p_claim.add_argument("--force", action="store_true")
+
+    p_claim_spec = sub.add_parser("claim-spec")
+    p_claim_spec.add_argument("issue", type=str)
+    p_claim_spec.add_argument("--branch", default=None)
+    p_claim_spec.add_argument("--env", choices=("cloud", "local"), default="cloud")
+    p_claim_spec.add_argument("--spec-ref", default=None)
+    p_claim_spec.add_argument("--force", action="store_true")
 
     p_flag = sub.add_parser("flag-context")
     p_flag.add_argument("issue", type=str)
@@ -2024,6 +1722,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 repo_dir=repo_dir,
                 tracker=tracker,
             )
+        elif args.command == "list-needs-spec":
+            out = list_needs_spec(
+                target,
+                cfg,
+                "",
+                area_filter=args.area,
+                repo_dir=repo_dir,
+                tracker=tracker,
+            )
         elif args.command == "view":
             out = tracker.get_issue(args.issue)
         elif args.command == "create":
@@ -2049,6 +1756,21 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 issue_number=args.issue,
                 branch=args.branch,
                 env=args.env,
+                stage=args.stage,
+                spec_ref=args.spec_ref,
+                force=args.force,
+                repo_dir=repo_dir,
+                tracker=tracker,
+            )
+        elif args.command == "claim-spec":
+            out = claim_spec_issue(
+                target,
+                cfg,
+                "",
+                issue_number=args.issue,
+                branch=args.branch or "",
+                env=args.env,
+                spec_ref=args.spec_ref,
                 force=args.force,
                 repo_dir=repo_dir,
                 tracker=tracker,
@@ -2117,6 +1839,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             q = list_queue(target, cfg, "", repo_dir=repo_dir, tracker=tracker)
             out = {
                 "queue": q,
+                "needs_spec": q["needs_spec"],
+                "needs_spec_count": q["needs_spec_count"],
                 **(
                     {"bootstrap_commands": dict(cfg.queue.bootstrap_commands)}
                     if cfg.queue.bootstrap_commands

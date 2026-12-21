@@ -58,6 +58,7 @@ from rule0._guard_hooks import (
     classify_diff_guard_mode,
     classify_release_cmd,
 )
+from rule0._guard_spec_first import audit_spec_first_pr_backstop, resolve_spec_first_diff_base
 from rule0.config import (
     ConfigError,
     DEFAULT_FORBIDDEN_RUNTIME_PREFIXES,
@@ -1544,6 +1545,7 @@ def audit_diff_rule0_invariants(
     base_ref: Optional[str] = None,
     config: Optional[ProjectConfig] = None,
     staged: bool = False,
+    pr_body: Optional[str] = None,
 ) -> List[str]:
     """Audit Python files touched in the active diff (or staged index when ``staged=True``)."""
     root = Path(repo_root).resolve()
@@ -1667,7 +1669,11 @@ def audit_diff_rule0_invariants(
     if cfg.spec.workflow_mode == "spec_first" and not staged:
         from rule0.spec import audit_spec_first_diff
 
-        violations.extend(audit_spec_first_diff(root, base_ref=base_ref or eff_base, config=cfg))
+        sf_base = resolve_spec_first_diff_base(root, cfg, base_ref=base_ref, resolved_base=eff_base)
+        violations.extend(audit_spec_first_diff(root, base_ref=sf_base, config=cfg))
+        violations.extend(
+            audit_spec_first_pr_backstop(root, base_ref=base_ref, resolved_base=sf_base, config=cfg, pr_body=pr_body)
+        )
 
     if r0.extra_checks_module:
         try:
@@ -1941,6 +1947,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Diff staged index changes (`git diff --cached`) instead of working tree for --check-diff",
     )
     parser.add_argument("--base-ref", type=str, default=None, help="Explicit git base ref for --check-diff")
+    parser.add_argument("--pr-body", type=str, default=None, help="Optional PR body for --check-diff spec_first checks")
     parser.add_argument("--no-cache", action="store_true", help="Bypass rule0_ast_cache.json for cold sweep")
     parser.add_argument("--stamp-diff", action="store_true", help="Stamp current diff SHA-256 as audited")
     parser.add_argument("--list-swallowers", nargs="+", default=None, metavar="PATH")
@@ -2033,7 +2040,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print("ERROR: --staged and --base-ref are mutually exclusive.", file=sys.stderr)
             return 2
         diff_violations = audit_diff_rule0_invariants(
-            root, base_ref=args.base_ref, config=cfg, staged=args.staged
+            root, base_ref=args.base_ref, config=cfg, staged=args.staged, pr_body=args.pr_body
         )
         record_friction_event(root, source=infer_friction_source(), tool="guard", outcome="fail" if diff_violations else "pass", messages=diff_violations, config=cfg)
         if diff_violations:

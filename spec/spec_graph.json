@@ -1608,7 +1608,8 @@
       "id": "queue_tracker",
       "module_globs": [
         "rule0/tracker.py",
-        "rule0/queue.py"
+        "rule0/queue.py",
+        "rule0/_queue_*.py"
       ],
       "name": "Pluggable Issue Tracker & Work Queue",
       "purpose": "Coordinate parallel local and remote workers using normalized issue records, target-file overlap locking, `blocked_by` DAG enforcement, and pluggable GitHub/local/custom backends.",

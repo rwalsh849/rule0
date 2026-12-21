@@ -9,6 +9,7 @@
 1. **Declare `## Target Files` on Every Queue Issue:** Workers touching disjoint non-seam source files inside the same subsystem may run concurrently when **both** issues declare `## Target Files`.
 2. **Fail-Closed Subsystem Fallback:** If either issue lacks declared target files, claiming fails closed to strict `area:*` mutex locking across active `in-progress:*` and `pr-open:*` work.
 3. **Append-Only Seam Files:** Cross-cutting files listed in `.agents/rule0.json` (`queue.seam_files`) do not block cross-area parallelism on their own and are reconciled cleanly during integration.
+4. **Two-Stage `spec_first` Intake Funnel (`needs_spec` -> `ready`, `DEC-015`):** When `spec.workflow_mode == "spec_first"`, open enhancement/feature issues targeting governed `system_graph.json` nodes or unmapped code paths (`spec.source_extensions` / `strict_src_dirs` / `scan_dirs`, excluding pure `.md` docs, `test_audit.test_dirs`, and `spec.module_coverage_ignore_globs`) without a landed `Spec-Ref` on `origin/<default_branch>` surface in `needs_spec` (`rule0/queue.py list`, `dispatch-plan`, `list-needs-spec`). Route `needs_spec` issues through Stage-1 spec authoring (`claim-spec <issue> --spec-ref DEC-XXX` / `claim --stage spec`, opening a `status: provisional` `spec/**`-only PR) first; once the provisional spec PR merges onto the base ref, `queue.py` verifies `DEC-XXX.md` via `git ls-tree` and automatically promotes the issue into `claimable_now` (`ready`) for Stage-2 implementation workers.
 
 ---
 
