@@ -1057,6 +1057,11 @@ def audit_repo_rule0_invariants(
 
         violations.extend(audit_spec_module_coverage(root, config=cfg))
 
+    if cfg.spec.enforce_polyglot_roots:
+        from rule0.spec import audit_unmapped_source_roots
+
+        violations.extend(audit_unmapped_source_roots(root, config=cfg))
+
     ledger_files = _discover_ledger_files(root, cfg)
     if ledger_files:
         from rule0.ledger import (
@@ -1331,6 +1336,15 @@ def _audit_diff_new_module_spec_touch(
         custom_haz_rel = haz_path.relative_to(root).as_posix()
         if custom_haz_rel not in spec_pathspecs:
             spec_pathspecs.append(custom_haz_rel)
+    pending_rel: Optional[str] = None
+    if cfg.spec.pending_dir and cfg.spec.pending_dir.strip():
+        try:
+            pend_path = resolve_inside_root(cfg.spec.pending_dir, root, field="pending_dir", source="diff_spec_touch")
+        except SpecGuardError as exc:
+            return [f"[Diff SpecDrift] {exc}"]
+        pending_rel = pend_path.relative_to(root).as_posix()
+        if pending_rel not in spec_pathspecs and not pending_rel.startswith(f"{spec_rel}/"):
+            spec_pathspecs.append(pending_rel)
 
     if staged or eff_base is None:
         added_cmd = ["git", "-C", str(root), "-c", "core.quotepath=false", "diff", "--cached", "--name-only", "--diff-filter=A"]
@@ -1473,6 +1487,10 @@ def _audit_diff_new_module_spec_touch(
         haz_pref = custom_haz_rel.rstrip("/") + "/"
         if haz_pref not in layer_prefixes_list:
             layer_prefixes_list.append(haz_pref)
+    if pending_rel is not None:
+        pend_pref = pending_rel.rstrip("/") + "/"
+        if pend_pref not in layer_prefixes_list:
+            layer_prefixes_list.append(pend_pref)
     layer_prefixes = tuple(layer_prefixes_list)
     has_layer_touch = any(p.startswith(layer_prefixes) for p in spec_touched)
     if has_graph_touch and has_layer_touch:
@@ -1481,7 +1499,12 @@ def _audit_diff_new_module_spec_touch(
     mods_str = ", ".join(sorted(new_strict_modules))
     layers_desc = (
         f"{spec_rel}/capabilities/, {spec_rel}/contracts/, "
-        f"{spec_rel}/decisions/, {spec_rel}/schemas/, or {spec_rel}/hazards/"
+        f"{spec_rel}/decisions/, {spec_rel}/schemas/, "
+        + (
+            f"{spec_rel}/hazards/, or {pending_rel.rstrip('/')}/"
+            if pending_rel is not None
+            else f"or {spec_rel}/hazards/"
+        )
     )
     if not has_graph_touch and not has_layer_touch:
         return [
@@ -1860,6 +1883,7 @@ def handle_hook_payload(
             cmd_line,
             cmd_worktree,
             config=cfg,
+            source_root=root,
         )
         if leak_violation:
             return {"decision": "deny", "reason": leak_violation}
