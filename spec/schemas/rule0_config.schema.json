@@ -38,6 +38,7 @@
         "check_data_swallowers": { "type": "boolean", "default": true },
         "check_auto_defaults": { "type": "boolean", "default": true },
         "check_private_imports": { "type": "boolean", "default": true },
+        "allow_intra_package_private_imports": { "type": "boolean", "default": false },
         "check_hardcoded_paths_in_src": { "type": "boolean", "default": true },
         "check_runtime_airgap": { "type": "boolean", "default": true },
         "check_dockerignore_airgap": { "type": "boolean", "default": false },

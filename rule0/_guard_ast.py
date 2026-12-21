@@ -319,6 +319,44 @@ def _collect_subprocess_aliases(tree: ast.AST) -> tuple[Set[str], Dict[str, str]
     return mod_aliases, fn_aliases
 
 
+def _is_type_checking_guard(test: ast.expr) -> bool:
+    if isinstance(test, ast.Name) and test.id == "TYPE_CHECKING":
+        return True
+    if isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING":
+        return True
+    return False
+
+
+def _collect_type_checking_import_nodes(tree: ast.AST) -> Set[ast.AST]:
+    """Collect `ast.ImportFrom` descendants inside `if [mod.]TYPE_CHECKING:` bodies (excluding `else:`)."""
+    tc_imports: Set[ast.AST] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.If) and _is_type_checking_guard(node.test):
+            for stmt in node.body:
+                for sub in ast.walk(stmt):
+                    if isinstance(sub, ast.ImportFrom):
+                        tc_imports.add(sub)
+    return tc_imports
+
+
+def _resolve_top_level_package(py_path: Path, rel_posix: str) -> Optional[str]:
+    """Return the outermost Python package segment owning ``rel_posix`` (handles PEP 517 ``src/``)."""
+    rel_parts = [p for p in rel_posix.replace("\\", "/").split("/") if p]
+    rel_dirs = rel_parts[:-1]
+    if not rel_dirs:
+        return None
+    if len(py_path.parents) > len(rel_dirs):
+        repo_root = py_path.parents[len(rel_dirs)]
+        cur = repo_root
+        for part in rel_dirs:
+            cur = cur / part
+            if (cur / "__init__.py").is_file():
+                return part
+    if rel_dirs[0] == "src" and len(rel_dirs) >= 2:
+        return rel_dirs[1]
+    return rel_dirs[0]
+
+
 def scan_python_file(
     py_path: Path,
     rel_posix: str,
@@ -354,6 +392,12 @@ def scan_python_file(
             parent_map[child] = pnode
 
     subprocess_mod_aliases, subprocess_fn_aliases = _collect_subprocess_aliases(tree)
+    type_checking_imports = _collect_type_checking_import_nodes(tree)
+    top_pkg = (
+        _resolve_top_level_package(py_path, rel_posix)
+        if r0.allow_intra_package_private_imports
+        else None
+    )
 
     for node in ast.walk(tree):
         if isinstance(node, ast.ExceptHandler):
@@ -432,18 +476,26 @@ def scan_python_file(
             disp_mod = ("." * lvl + mod) if lvl > 0 else mod
             if in_strict_src and lvl == 0 and (mod == "rule0" or mod.startswith("rule0.")) and not has_rule0_ok(lines, node.lineno):
                 runtime_airgap.append({"file": rel_posix, "line": node.lineno, "stmt": f"from {mod} import ..."})
-            if disp_mod and not has_rule0_ok(lines, node.lineno):
-                for alias in node.names:
-                    sym = alias.name
-                    if sym.startswith("_") and not (sym.startswith("__") and sym.endswith("__")):
-                        priv_imports.append(
-                            {
-                                "file": rel_posix,
-                                "line": node.lineno,
-                                "module": disp_mod,
-                                "symbol": sym,
-                            }
-                        )
+            if disp_mod and node not in type_checking_imports and not has_rule0_ok(lines, node.lineno):
+                is_intra_pkg = r0.allow_intra_package_private_imports and (
+                    lvl > 0
+                    or (
+                        top_pkg is not None
+                        and (mod == top_pkg or mod.startswith(f"{top_pkg}."))
+                    )
+                )
+                if not is_intra_pkg:
+                    for alias in node.names:
+                        sym = alias.name
+                        if sym.startswith("_") and not (sym.startswith("__") and sym.endswith("__")):
+                            priv_imports.append(
+                                {
+                                    "file": rel_posix,
+                                    "line": node.lineno,
+                                    "module": disp_mod,
+                                    "symbol": sym,
+                                }
+                            )
 
         elif in_strict_src and isinstance(node, ast.Constant) and isinstance(node.value, str):
             parent = parent_map.get(node)

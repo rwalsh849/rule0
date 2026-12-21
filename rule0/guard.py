@@ -211,7 +211,7 @@ def _check_dockerignore_airgap(
     return violations
 
 
-_AST_CACHE_VERSION = 4
+_AST_CACHE_VERSION = 5
 
 
 def _guard_cache_key(cfg: ProjectConfig) -> str:
@@ -446,6 +446,38 @@ def _collect_ast_category_findings(
     return syntax_violations, by_category, scanned_rels
 
 
+_AUX_SCAN_DIRS: frozenset[str] = frozenset({"tests", "test", "docs", "doc", "examples", "benchmarks"})
+
+
+def _dir_contains_python_file(base_dir: Path, skip_dirs: Set[str]) -> bool:
+    for dirpath, dirnames, filenames in os.walk(base_dir, followlinks=False):
+        dirnames[:] = sorted(
+            d for d in dirnames if d not in skip_dirs and not (Path(dirpath) / d).is_symlink()
+        )
+        for fn in filenames:
+            if fn.endswith(".py") and not (Path(dirpath) / fn).is_symlink():
+                return True
+    return False
+
+
+def _discover_unscanned_python_dirs(root: Path, skip_dirs: Set[str]) -> List[str]:
+    """Discover top-level Python source roots when configured ``scan_dirs`` matched 0 files."""
+    found: List[str] = []
+    has_root_py = False
+    for entry in sorted(root.iterdir(), key=lambda p: p.name):
+        name = entry.name
+        if name.startswith(".") or name in skip_dirs or entry.is_symlink():
+            continue
+        if entry.is_file() and name.endswith(".py"):
+            has_root_py = True
+        elif entry.is_dir() and _dir_contains_python_file(entry, skip_dirs):
+            found.append(name)
+    if has_root_py:
+        found.insert(0, ".")
+    non_aux = [d for d in found if d not in _AUX_SCAN_DIRS]
+    return non_aux if non_aux else found
+
+
 def build_brownfield_baseline_report(
     repo_root: Path,
     *,
@@ -494,9 +526,23 @@ def build_brownfield_baseline_report(
         if counts_by_category.get(cat, 0) < cap
     }
 
+    warnings: List[str] = []
+    suggested_scan_dirs: List[str] = []
+    if not scanned_rels:
+        suggested_scan_dirs = _discover_unscanned_python_dirs(root, set(r0.skip_dirs))
+        if suggested_scan_dirs:
+            warnings.append(
+                f"0 Python files scanned under configured rule0.scan_dirs={list(r0.scan_dirs)}, "
+                f"but Python files exist under {suggested_scan_dirs}. "
+                "Configure `rule0.scan_dirs` and `rule0.strict_src_dirs` in `.agents/rule0.json`."
+            )
+
     probes_path = (root / r0.domain_probes_doc).resolve()
     return {
         "repo_root": str(root),
+        "configured_scan_dirs": list(r0.scan_dirs),
+        "suggested_scan_dirs": suggested_scan_dirs,
+        "warnings": warnings,
         "total_files_scanned": len(scanned_rels),
         "clean_file_count": len(clean_files),
         "dirty_file_count": len(dirty_files),
@@ -572,9 +618,23 @@ def build_adoption_advice(
                 }
             )
 
-    # 2. Brownfield ratchet tightening opportunities
+    # 2. Zero-file cold-scan & brownfield ratchet tightening opportunities
+    baseline = build_brownfield_baseline_report(root, config=cfg)
+    if baseline.get("total_files_scanned", 0) == 0 and baseline.get("suggested_scan_dirs"):
+        sug_dirs = baseline["suggested_scan_dirs"]
+        recommendations.append(
+            {
+                "id": "configure_scan_dirs",
+                "level": 1,
+                "reason": (
+                    f"0 Python files scanned under rule0.scan_dirs={baseline['configured_scan_dirs']}, "
+                    f"but Python files exist under {sug_dirs}."
+                ),
+                "suggestion": f"Set `rule0.scan_dirs` and `rule0.strict_src_dirs` in `.agents/rule0.json` to {sug_dirs}.",
+                "suggested_scan_dirs": sug_dirs,
+            }
+        )
     if r0.ratchet_caps:
-        baseline = build_brownfield_baseline_report(root, config=cfg)
         tighten = baseline.get("tighten_opportunities") or {}
         if tighten:
             recommendations.append(
@@ -1883,6 +1943,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 f"({report['clean_file_count']} clean, {report['dirty_file_count']} with debt)"
             )
             print("Counts by category:", json.dumps(report["counts_by_category"]))
+            for warn in report.get("warnings") or ():
+                print(f"WARNING: {warn}")
+            if report.get("suggested_scan_dirs"):
+                print("Suggested scan_dirs:", json.dumps(report["suggested_scan_dirs"]))
             print(
                 f"Domain probes doc ({report['domain_probes_doc']}): "
                 f"{'PRESENT' if report['domain_probes_exists'] else 'MISSING (run adopt-rule0 cold start)'}"

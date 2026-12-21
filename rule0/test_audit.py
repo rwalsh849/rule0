@@ -700,14 +700,21 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     static_violations: List[str] = []
     if args.check_static:
-        static_violations = audit_test_files_static(
-            root,
-            test_dirs=eff_test_dirs,
-            skip_dirs=cfg.rule0.skip_dirs,
-            check_sleep_calls=tcfg.check_sleep_calls,
-            max_sleep_seconds=tcfg.max_sleep_seconds,
-            max_subprocesses_per_test=tcfg.max_subprocesses_per_test,
-        )
+        try:
+            static_violations = audit_test_files_static(
+                root,
+                test_dirs=eff_test_dirs,
+                skip_dirs=cfg.rule0.skip_dirs,
+                check_sleep_calls=tcfg.check_sleep_calls,
+                max_sleep_seconds=tcfg.max_sleep_seconds,
+                max_subprocesses_per_test=tcfg.max_subprocesses_per_test,
+            )
+        except FileNotFoundError as exc:
+            if args.json:
+                print(json.dumps({"ok": False, "repo_root": str(root), "error": str(exc)}, indent=2))
+            else:
+                print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
         if args.fail_on_static and static_violations:
             exit_code = 1
 

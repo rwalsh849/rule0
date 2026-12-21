@@ -1741,6 +1741,115 @@ class TestRule0GuardDualProfile(unittest.TestCase):
             self.assertFalse(force_full_c)
             self.assertEqual(classify_diff_guard_mode("gh pr create --title x", root), "working_tree")
 
+    def test_baseline_report_warns_on_zero_files_scanned_with_unscanned_python_dirs(self) -> None:
+        from contextlib import redirect_stdout
+        import io
+
+        from rule0.guard import build_adoption_advice, build_brownfield_baseline_report, main as guard_main
+
+        # Flat-package layout (e.g. httpx/) with auxiliary tests/ dir
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            (root / "httpx").mkdir()
+            (root / "httpx" / "__init__.py").write_text("", encoding="utf-8")
+            (root / "httpx" / "client.py").write_text("X = 1\n", encoding="utf-8")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_client.py").write_text("def test_ok(): pass\n", encoding="utf-8")
+
+            report = build_brownfield_baseline_report(root)
+            self.assertEqual(report["total_files_scanned"], 0)
+            self.assertEqual(report["configured_scan_dirs"], ["src", "scripts"])
+            self.assertEqual(report["suggested_scan_dirs"], ["httpx"])
+            self.assertTrue(report["warnings"])
+            self.assertIn("httpx", report["warnings"][0])
+
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = guard_main(["--repo-root", str(root), "--baseline-report"])
+            self.assertEqual(rc, 0)
+            self.assertIn("WARNING:", buf.getvalue())
+            self.assertIn('Suggested scan_dirs: ["httpx"]', buf.getvalue())
+
+            advice = build_adoption_advice(root)
+            rec = next((r for r in advice["recommendations"] if r["id"] == "configure_scan_dirs"), None)
+            self.assertIsNotNone(rec, advice)
+            self.assertEqual(rec["suggested_scan_dirs"], ["httpx"])
+
+        # Root-script layout (e.g. nanoGPT train.py)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            (root / "train.py").write_text("EPOCHS = 1\n", encoding="utf-8")
+            (root / "config").mkdir()
+            (root / "config" / "default.py").write_text("LR = 0.01\n", encoding="utf-8")
+
+            report = build_brownfield_baseline_report(root)
+            self.assertEqual(report["total_files_scanned"], 0)
+            self.assertEqual(report["suggested_scan_dirs"], [".", "config"])
+            self.assertTrue(report["warnings"])
+
+    def test_private_import_ignores_type_checking_and_respects_allow_intra_package_toggle(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            (root / ".agents").mkdir()
+            (root / "src" / "mypkg").mkdir(parents=True)
+            (root / "src" / "otherpkg").mkdir(parents=True)
+            (root / "src" / "mypkg" / "__init__.py").write_text("", encoding="utf-8")
+            (root / "src" / "mypkg" / "helpers.py").write_text("_priv = 1\n", encoding="utf-8")
+            (root / "src" / "otherpkg" / "__init__.py").write_text("", encoding="utf-8")
+            (root / "src" / "otherpkg" / "mod.py").write_text("_secret = 2\n", encoding="utf-8")
+            (root / "src" / "mypkg" / "consumer.py").write_text(
+                "import typing\n"
+                "from typing import TYPE_CHECKING\n"
+                "if TYPE_CHECKING:\n"
+                "    from hashlib import _Hash\n"
+                "if typing.TYPE_CHECKING:\n"
+                "    from pathlib import _Accessor\n"
+                "else:\n"
+                "    from otherpkg.mod import _else_secret\n"
+                "from .helpers import _priv\n"
+                "from mypkg.helpers import _priv_abs\n"
+                "from otherpkg.mod import _secret\n",
+                encoding="utf-8",
+            )
+
+            # Default (false): skips TYPE_CHECKING bodies, still flags else:, intra-pkg, and cross-pkg
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps({"schema_version": "1.0", "rule0": {"scan_dirs": ["src"], "strict_src_dirs": ["src"]}}),
+                encoding="utf-8",
+            )
+            viols_default = [v for v in audit_repo_rule0_invariants(root, use_cache=False) if "[PrivateImport]" in v]
+            joined_def = "\n".join(viols_default)
+            self.assertNotIn("_Hash", joined_def)
+            self.assertNotIn("_Accessor", joined_def)
+            self.assertIn("_else_secret", joined_def)
+            self.assertIn("_priv", joined_def)
+            self.assertIn("_priv_abs", joined_def)
+            self.assertIn("_secret", joined_def)
+
+            # Opt-in allow_intra_package_private_imports: true allows .helpers and mypkg.helpers,
+            # while still flagging else: and cross-package otherpkg.mod
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "rule0": {
+                            "scan_dirs": ["src"],
+                            "strict_src_dirs": ["src"],
+                            "allow_intra_package_private_imports": True,
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            viols_allow = [v for v in audit_repo_rule0_invariants(root, use_cache=False) if "[PrivateImport]" in v]
+            joined_allow = "\n".join(viols_allow)
+            self.assertNotIn("_Hash", joined_allow)
+            self.assertNotIn("_Accessor", joined_allow)
+            self.assertNotIn("from .helpers import _priv", joined_allow)
+            self.assertNotIn("from mypkg.helpers import _priv_abs", joined_allow)
+            self.assertIn("_else_secret", joined_allow)
+            self.assertIn("_secret", joined_allow)
+
 
 if __name__ == "__main__":
     unittest.main()
