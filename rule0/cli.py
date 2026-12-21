@@ -48,6 +48,14 @@ CONFIG_RELPATH = ".agents/rule0.json"
 VERSION_RELPATH = ".agents/rule0/VERSION"
 MANIFEST_RELPATH = ".agents/rule0/MANIFEST.json"
 MANAGED_HOOK_MARKER = "# rule0-managed-hook:"
+MANAGED_ADAPTER_MARKER = "rule0-managed-adapter:"
+
+SUPPORTED_HARNESSES: Tuple[str, ...] = ("claude", "cursor", "codex", "antigravity")
+CLAUDE_SETTINGS_RELPATH = ".claude/settings.json"
+CURSOR_RULE_RELPATH = ".cursor/rules/rule0.mdc"
+CODEX_AGENTS_RELPATH = "AGENTS.md"
+ANTIGRAVITY_RULE_RELPATH = ".agents/rules/rule0.md"
+CLAUDE_GUARD_HOOK_COMMAND = "rule0 guard --repo-root . --check --check-diff"
 
 LEVEL_ASSETS: Dict[int, Dict[str, Tuple[str, ...]]] = {
     1: {
@@ -171,7 +179,13 @@ def _resolve_level_assets(assets_root: Path, level: int) -> Tuple[List[str], Lis
     return standards, skills
 
 
-def materialize_assets(repo_root: Path, *, level: int, assets_root: Optional[Path] = None) -> Dict[str, Any]:
+def materialize_assets(
+    repo_root: Path,
+    *,
+    level: int,
+    assets_root: Optional[Path] = None,
+    harnesses: Sequence[str] = (),
+) -> Dict[str, Any]:
     """Materialize the chosen level's `standards/` and `skills/` into `.agents/rule0/` with version stamp."""
     root = Path(repo_root).resolve()
     src_root = assets_root.resolve() if assets_root is not None else resolve_bundled_assets_root()
@@ -219,10 +233,352 @@ def materialize_assets(repo_root: Path, *, level: int, assets_root: Optional[Pat
         "schema_version": "1.0",
         "version": __version__,
         "level": level,
+        "harnesses": list(harnesses),
         "files": materialized_files,
     }
     _atomic_write_text(root / MANIFEST_RELPATH, json.dumps(manifest, indent=2, sort_keys=True) + "\n")
     return manifest
+
+
+def _has_antigravity_marker(repo_root: Path) -> bool:
+    if (repo_root / ".gemini").is_dir():
+        return True
+    agents_dir = repo_root / ".agents"
+    if not agents_dir.is_dir():
+        return False
+    try:
+        entries = {p.name for p in agents_dir.iterdir()}
+    except OSError:
+        return False
+    if not entries:
+        return True
+    return bool(entries - {"rule0", "rule0.json"})
+
+
+def _detect_present_harnesses(repo_root: Path) -> List[str]:
+    detected: List[str] = []
+    if (repo_root / ".claude").is_dir():
+        detected.append("claude")
+    if (repo_root / ".cursor").is_dir():
+        detected.append("cursor")
+    if (repo_root / "AGENTS.md").is_file() or (repo_root / "CODEX.md").is_file():
+        detected.append("codex")
+    if _has_antigravity_marker(repo_root):
+        detected.append("antigravity")
+    return detected
+
+
+def detect_harnesses(repo_root: Path) -> List[str]:
+    """Auto-detect coding-agent harnesses present in `repo_root`, defaulting to `['codex']`."""
+    present = _detect_present_harnesses(Path(repo_root).resolve())
+    return present if present else ["codex"]
+
+
+def _parse_harness_arg(
+    raw_values: Optional[Sequence[str]],
+    repo_root: Path,
+    *,
+    default_none: bool,
+) -> Tuple[Optional[List[str]], Optional[str]]:
+    if not raw_values:
+        return ([], None) if default_none else (None, None)
+
+    tokens: List[str] = []
+    for raw_item in raw_values:
+        parts = raw_item.split(",")
+        for part in parts:
+            cleaned = part.strip().lower()
+            if not cleaned:
+                return (
+                    None,
+                    "Empty value in --harness; expected 'auto', 'none', or a comma-separated list of "
+                    f"{', '.join(SUPPORTED_HARNESSES)}.",
+                )
+            tokens.append(cleaned)
+
+    valid_all = set(SUPPORTED_HARNESSES) | {"auto", "none"}
+    invalid = sorted({tok for tok in tokens if tok not in valid_all})
+    if invalid:
+        return (
+            None,
+            f"Unsupported --harness value(s): {', '.join(invalid)}. "
+            f"Expected 'auto', 'none', or one or more of: {', '.join(SUPPORTED_HARNESSES)}.",
+        )
+
+    if "none" in tokens:
+        if len(set(tokens)) > 1:
+            return None, "Cannot combine --harness none with other harness values."
+        return [], None
+
+    chosen: set[str] = set()
+    explicit = [tok for tok in tokens if tok != "auto"]
+    if "auto" in tokens:
+        present = _detect_present_harnesses(repo_root)
+        chosen.update(present)
+        if not present and not explicit:
+            chosen.add("codex")
+    chosen.update(explicit)
+
+    ordered = [h for h in SUPPORTED_HARNESSES if h in chosen]
+    return ordered, None
+
+
+def _is_rule0_managed_adapter_file(path: Path) -> bool:
+    if path.is_symlink() or not path.is_file():
+        return False
+    try:
+        content = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return MANAGED_ADAPTER_MARKER in content
+
+
+def _is_claude_rule0_hook_entry(entry: Any) -> bool:
+    if not isinstance(entry, dict):
+        return False
+    hooks = entry.get("hooks")
+    if not isinstance(hooks, list):
+        return False
+    for item in hooks:
+        if not isinstance(item, dict):
+            continue
+        if item.get("type") != "command":
+            continue
+        cmd = item.get("command")
+        if isinstance(cmd, str) and ("rule0 guard" in cmd or "rule0-guard" in cmd):
+            return True
+    return False
+
+
+def _build_claude_hook_entries() -> Dict[str, Dict[str, Any]]:
+    return {
+        "PreToolUse": {
+            "matcher": "Bash",
+            "hooks": [
+                {
+                    "type": "command",
+                    "command": CLAUDE_GUARD_HOOK_COMMAND,
+                }
+            ],
+        },
+        "Stop": {
+            "hooks": [
+                {
+                    "type": "command",
+                    "command": CLAUDE_GUARD_HOOK_COMMAND,
+                }
+            ],
+        },
+    }
+
+
+def _parse_and_validate_claude_settings(settings_path: Path) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    if not settings_path.exists() and not settings_path.is_symlink():
+        return {}, None
+    try:
+        raw_text = settings_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        err_msg = f"Failed reading {CLAUDE_SETTINGS_RELPATH}: {exc}"
+        return None, err_msg
+    try:
+        data = json.loads(raw_text)
+    except json.JSONDecodeError as exc:
+        err_msg = f"Invalid JSON in {CLAUDE_SETTINGS_RELPATH}: {exc}"
+        return None, err_msg
+    if not isinstance(data, dict):
+        return None, f"{CLAUDE_SETTINGS_RELPATH} must contain a JSON object."
+    if "hooks" in data:
+        hooks_obj = data["hooks"]
+        if not isinstance(hooks_obj, dict):
+            return None, f"{CLAUDE_SETTINGS_RELPATH} field 'hooks' must be a JSON object."
+        for event_name in ("PreToolUse", "Stop"):
+            if event_name in hooks_obj and not isinstance(hooks_obj[event_name], list):
+                return None, f"{CLAUDE_SETTINGS_RELPATH} field 'hooks.{event_name}' must be a JSON array."
+    return data, None
+
+
+def _merge_claude_settings(existing: Dict[str, Any]) -> Dict[str, Any]:
+    merged: Dict[str, Any] = dict(existing)
+    existing_hooks = existing.get("hooks")
+    hooks_obj: Dict[str, Any] = dict(existing_hooks) if isinstance(existing_hooks, dict) else {}
+    desired_entries = _build_claude_hook_entries()
+
+    for event_name, desired_entry in desired_entries.items():
+        current_list = list(hooks_obj.get(event_name, []))
+        new_list: List[Any] = []
+        replaced = False
+        for entry in current_list:
+            if _is_claude_rule0_hook_entry(entry):
+                if not replaced:
+                    new_list.append(desired_entry)
+                    replaced = True
+            else:
+                new_list.append(entry)
+        if not replaced:
+            new_list.append(desired_entry)
+        hooks_obj[event_name] = new_list
+
+    merged["hooks"] = hooks_obj
+    return merged
+
+
+def _render_cursor_rule_mdc(level: int) -> str:
+    lines = [
+        "---",
+        "description: Rule 0 mechanical guardrails and Thin-Router pointers for AI coding agents",
+        "alwaysApply: true",
+        "---",
+        f"<!-- {MANAGED_ADAPTER_MARKER} v1 -->",
+        "# Rule 0 Guardrails",
+        "",
+        "- Follow `.agents/rule0/standards/RULE0.md` (zero hacks, fail-closed defaults, zero shims).",
+        "- Before committing, follow `.agents/rule0/skills/rule0-diff-audit/SKILL.md` and run `rule0 guard --check` (and `rule0 guard --check-diff`).",
+    ]
+    if level >= 2:
+        lines.append(
+            "- When editing architecture or specs, follow `.agents/rule0/standards/SDID.md` and run `rule0 spec --check`."
+        )
+    if level >= 3:
+        lines.append(
+            "- For parallel multi-worker work, follow `.agents/rule0/standards/WORK_QUEUE_AND_TRAIN.md`."
+        )
+    lines.append("- Never merge to `main`, cut release tags, or deploy without explicit human approval.")
+    return "\n".join(lines) + "\n"
+
+
+def _render_codex_agents_md(repo_name: str, level: int) -> str:
+    lines = [
+        f"<!-- {MANAGED_ADAPTER_MARKER} v1 -->",
+        f"# Agent Guide ({repo_name})",
+        "",
+        "Keep this file a **thin router** (`< 8 KB` target, `24 KB` hard cap): 1-line stop-rules + 1-line `<trigger> -> <pointer>` rows. Detailed standards live in `.agents/rule0/`.",
+        "",
+        "## Hard Stop-Rules (Always On)",
+        "1. **Rule 0:** Two-line Pre-Edit Contract, fail-closed defaults, zero shims -> `.agents/rule0/standards/RULE0.md`",
+        "2. **Human Gate:** Never merge to `main`, cut release tags, or deploy without explicit approval.",
+        "3. **Audit Footer:** End implementation/audit responses with `### ✅` or `### ⚠️ Warnings & Audit Summary`.",
+        "",
+        "## Routing Table (Read On Demand)",
+        "| When doing... | Read |",
+        "| :--- | :--- |",
+        "| Pre-commit / diff review | `.agents/rule0/skills/rule0-diff-audit/SKILL.md` |",
+    ]
+    if level >= 2:
+        lines.append("| Proactive audit | `.agents/rule0/skills/looking-for-trouble/SKILL.md` |")
+        lines.append("| Distill / audit `spec/` (SDID) | `.agents/rule0/skills/spec-distill-and-audit/SKILL.md` |")
+    if level >= 3:
+        lines.append("| Upgrading `rule0` | `.agents/rule0/skills/upgrade-rule0/SKILL.md` |")
+        lines.append("| Multi-worker queue & train | `.agents/rule0/standards/WORK_QUEUE_AND_TRAIN.md` |")
+    lines.extend(
+        [
+            "",
+            "## Verify",
+            "- `rule0 guard --repo-root . --check --check-diff`",
+        ]
+    )
+    if level >= 2:
+        lines.append("- `rule0 spec --repo-root . --check --check-index-fresh` *(when `spec/` is present)*")
+    return "\n".join(lines) + "\n"
+
+
+def _render_antigravity_rule_md(level: int) -> str:
+    lines = [
+        f"<!-- {MANAGED_ADAPTER_MARKER} v1 -->",
+        "# Rule 0 Operational Guardrails",
+        "",
+        "Materialized standards and Open Agent Skills live in `.agents/rule0/`.",
+        "",
+        "## Always-On Rules",
+        "1. **Rule 0:** Zero hacks, fail-closed defaults, zero shims -> `.agents/rule0/standards/RULE0.md`",
+        "2. **Pre-Commit Diff Audit:** Follow `.agents/rule0/skills/rule0-diff-audit/SKILL.md` and run `rule0 guard --repo-root . --check --check-diff`.",
+    ]
+    if level >= 2:
+        lines.append(
+            "3. **Living Specs (SDID):** Follow `.agents/rule0/standards/SDID.md` and `.agents/rule0/skills/spec-distill-and-audit/SKILL.md`."
+        )
+    if level >= 3:
+        lines.append(
+            "4. **Parallel Queue & Train:** Follow `.agents/rule0/standards/WORK_QUEUE_AND_TRAIN.md`."
+        )
+    lines.append("- **Human Gate:** Never merge to `main`, cut release tags, or deploy without explicit approval.")
+    return "\n".join(lines) + "\n"
+
+
+def _harness_file_targets(harnesses: Sequence[str]) -> List[Tuple[str, str]]:
+    mapping = {
+        "cursor": CURSOR_RULE_RELPATH,
+        "codex": CODEX_AGENTS_RELPATH,
+        "antigravity": ANTIGRAVITY_RULE_RELPATH,
+    }
+    return [(h, mapping[h]) for h in harnesses if h in mapping]
+
+
+def _check_harnesses_preflight(
+    repo_root: Path,
+    *,
+    harnesses: Sequence[str],
+    mode: str,
+    force: bool,
+) -> Optional[str]:
+    if "claude" in harnesses:
+        _, claude_err = _parse_and_validate_claude_settings(repo_root / CLAUDE_SETTINGS_RELPATH)
+        if claude_err is not None:
+            return claude_err
+
+    if mode == "init" and not force:
+        conflicts: List[str] = []
+        for _harness, relpath in _harness_file_targets(harnesses):
+            target = repo_root / relpath
+            if (target.exists() or target.is_symlink()) and not _is_rule0_managed_adapter_file(target):
+                conflicts.append(relpath)
+        if conflicts:
+            joined = ", ".join(conflicts)
+            return (
+                f"Refusing to clobber existing non-rule0 harness file(s): {joined}. "
+                "Re-run with --force to overwrite or wire the Thin-Router snippet manually."
+            )
+    return None
+
+
+def _apply_harnesses(
+    repo_root: Path,
+    *,
+    harnesses: Sequence[str],
+    level: int,
+    mode: str,
+    force: bool,
+) -> Tuple[List[str], List[str]]:
+    written: List[str] = []
+    notes: List[str] = []
+
+    if "claude" in harnesses:
+        settings_path = repo_root / CLAUDE_SETTINGS_RELPATH
+        existing, err = _parse_and_validate_claude_settings(settings_path)
+        if err is not None or existing is None:
+            raise ValueError(err or f"Failed parsing {CLAUDE_SETTINGS_RELPATH}")
+        merged = _merge_claude_settings(existing)
+        _atomic_write_text(settings_path, json.dumps(merged, indent=2) + "\n")
+        written.append(CLAUDE_SETTINGS_RELPATH)
+
+    for harness, relpath in _harness_file_targets(harnesses):
+        target = repo_root / relpath
+        exists = target.exists() or target.is_symlink()
+        if exists and not _is_rule0_managed_adapter_file(target):
+            if mode == "sync" and not force:
+                notes.append(f"Preserved existing non-rule0 {relpath}; skipped overwrite.")
+                continue
+        if harness == "cursor":
+            content = _render_cursor_rule_mdc(level)
+        elif harness == "codex":
+            content = _render_codex_agents_md(repo_root.name, level)
+        elif harness == "antigravity":
+            content = _render_antigravity_rule_md(level)
+        else:
+            raise ValueError(f"Unsupported file harness emitter: {harness!r}")
+        _atomic_write_text(target, content)
+        written.append(relpath)
+
+    return written, notes
 
 
 def _run_git(repo_root: Path, args: Sequence[str], timeout: float = 10.0) -> Tuple[int, str, str]:
@@ -475,6 +831,11 @@ def _run_init(args: argparse.Namespace) -> int:
         print(f"ERROR: Target repository root does not exist: {root}", file=sys.stderr)
         return 2
 
+    selected_harnesses, harness_parse_err = _parse_harness_arg(args.harness, root, default_none=True)
+    if harness_parse_err is not None or selected_harnesses is None:
+        print(f"ERROR: {harness_parse_err}", file=sys.stderr)
+        return 1
+
     cfg_path = root / CONFIG_RELPATH
     if cfg_path.exists() and not args.force:
         print(
@@ -491,6 +852,16 @@ def _run_init(args: argparse.Namespace) -> int:
         if hook_err is not None:
             print(f"ERROR: {hook_err}", file=sys.stderr)
             return 1
+
+    harness_err = _check_harnesses_preflight(
+        root,
+        harnesses=selected_harnesses,
+        mode="init",
+        force=args.force,
+    )
+    if harness_err is not None:
+        print(f"ERROR: {harness_err}", file=sys.stderr)
+        return 1
 
     try:
         assets_root = resolve_bundled_assets_root()
@@ -524,7 +895,12 @@ def _run_init(args: argparse.Namespace) -> int:
         return 1
 
     try:
-        manifest = materialize_assets(root, level=args.level, assets_root=assets_root)
+        manifest = materialize_assets(
+            root,
+            level=args.level,
+            assets_root=assets_root,
+            harnesses=selected_harnesses,
+        )
     except (FileNotFoundError, ValueError, OSError) as exc:
         print(f"ERROR: Failed materializing assets: {exc}", file=sys.stderr)
         return 1
@@ -533,6 +909,21 @@ def _run_init(args: argparse.Namespace) -> int:
     if hooks_dir is not None:
         installed_hooks = _write_managed_hooks(hooks_dir, only_existing_managed=False)
 
+    harness_files: List[str] = []
+    harness_notes: List[str] = []
+    if selected_harnesses:
+        try:
+            harness_files, harness_notes = _apply_harnesses(
+                root,
+                harnesses=selected_harnesses,
+                level=args.level,
+                mode="init",
+                force=args.force,
+            )
+        except (ValueError, OSError) as exc:
+            print(f"ERROR: Failed writing harness adapters: {exc}", file=sys.stderr)
+            return 1
+
     summary: Dict[str, Any] = {
         "repo_root": str(root),
         "version": __version__,
@@ -540,6 +931,9 @@ def _run_init(args: argparse.Namespace) -> int:
         "config_path": CONFIG_RELPATH,
         "assets_dir": ASSETS_RELDIR,
         "materialized_files": manifest["files"],
+        "harnesses": selected_harnesses,
+        "harness_files": harness_files,
+        "harness_notes": harness_notes,
         "installed_hooks": installed_hooks,
         "hook_notes": hook_notes,
         "baseline_summary": {
@@ -560,35 +954,56 @@ def _run_init(args: argparse.Namespace) -> int:
             f"Baseline: {baseline_report['total_files_scanned']} file(s) scanned "
             f"({baseline_report['clean_file_count']} clean, {baseline_report['dirty_file_count']} with debt)"
         )
+        if harness_files:
+            print(f"Installed harness adapters ({', '.join(selected_harnesses)}): {', '.join(harness_files)}")
         if installed_hooks:
             print(f"Installed Git hooks: {', '.join(installed_hooks)}")
-        for note in hook_notes:
+        for note in [*harness_notes, *hook_notes]:
             print(f"NOTE: {note}")
     return 0
 
 
-def _read_manifest_level(manifest_path: Path, explicit_level: Optional[int]) -> Tuple[Optional[int], Optional[str]]:
+def _read_manifest_state(
+    manifest_path: Path,
+    explicit_level: Optional[int],
+) -> Tuple[Optional[int], List[str], Optional[str]]:
     if manifest_path.is_file():
         try:
             raw_data = json.loads(manifest_path.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             err_msg = f"Failed reading/parsing {MANIFEST_RELPATH}: {exc}"
-            return None, err_msg
+            return None, [], err_msg
         if not isinstance(raw_data, dict):
-            return None, f"{MANIFEST_RELPATH} must contain a JSON object."
+            return None, [], f"{MANIFEST_RELPATH} must contain a JSON object."
         recorded_level = raw_data.get("level")
         if (
             not isinstance(recorded_level, int)
             or isinstance(recorded_level, bool)
             or recorded_level not in (1, 2, 3)
         ):
-            return None, f"{MANIFEST_RELPATH} has invalid 'level' ({recorded_level!r}); expected 1, 2, or 3."
-        return (explicit_level if explicit_level is not None else recorded_level), None
+            return (
+                None,
+                [],
+                f"{MANIFEST_RELPATH} has invalid 'level' ({recorded_level!r}); expected 1, 2, or 3.",
+            )
+        recorded_harnesses_raw = raw_data.get("harnesses", [])
+        if not isinstance(recorded_harnesses_raw, list) or any(
+            not isinstance(h, str) or h not in SUPPORTED_HARNESSES for h in recorded_harnesses_raw
+        ):
+            return (
+                None,
+                [],
+                f"{MANIFEST_RELPATH} has invalid 'harnesses' ({recorded_harnesses_raw!r}); "
+                f"expected list of {', '.join(SUPPORTED_HARNESSES)}.",
+            )
+        recorded_harnesses = [h for h in SUPPORTED_HARNESSES if h in recorded_harnesses_raw]
+        return (explicit_level if explicit_level is not None else recorded_level), recorded_harnesses, None
 
     if explicit_level is not None:
-        return explicit_level, None
+        return explicit_level, [], None
     return (
         None,
+        [],
         f"Missing {MANIFEST_RELPATH}; run 'rule0 init --level 1|2|3' first or pass '--level 1|2|3' explicitly.",
     )
 
@@ -599,14 +1014,35 @@ def _run_sync(args: argparse.Namespace) -> int:
         print(f"ERROR: Target repository root does not exist: {root}", file=sys.stderr)
         return 2
 
-    level, level_err = _read_manifest_level(root / MANIFEST_RELPATH, args.level)
+    level, recorded_harnesses, level_err = _read_manifest_state(root / MANIFEST_RELPATH, args.level)
     if level_err is not None or level is None:
         print(f"ERROR: {level_err}", file=sys.stderr)
         return 1
 
+    explicit_harnesses, harness_parse_err = _parse_harness_arg(args.harness, root, default_none=False)
+    if harness_parse_err is not None:
+        print(f"ERROR: {harness_parse_err}", file=sys.stderr)
+        return 1
+    effective_harnesses = recorded_harnesses if explicit_harnesses is None else explicit_harnesses
+
+    harness_err = _check_harnesses_preflight(
+        root,
+        harnesses=effective_harnesses,
+        mode="sync",
+        force=False,
+    )
+    if harness_err is not None:
+        print(f"ERROR: {harness_err}", file=sys.stderr)
+        return 1
+
     try:
         assets_root = resolve_bundled_assets_root()
-        manifest = materialize_assets(root, level=level, assets_root=assets_root)
+        manifest = materialize_assets(
+            root,
+            level=level,
+            assets_root=assets_root,
+            harnesses=effective_harnesses,
+        )
     except (FileNotFoundError, ValueError, OSError) as exc:
         print(f"ERROR: Failed syncing assets: {exc}", file=sys.stderr)
         return 1
@@ -621,12 +1057,30 @@ def _run_sync(args: argparse.Namespace) -> int:
         if hooks_dir is not None:
             refreshed_hooks = _write_managed_hooks(hooks_dir, only_existing_managed=True)
 
+    harness_files: List[str] = []
+    harness_notes: List[str] = []
+    if effective_harnesses:
+        try:
+            harness_files, harness_notes = _apply_harnesses(
+                root,
+                harnesses=effective_harnesses,
+                level=level,
+                mode="sync",
+                force=False,
+            )
+        except (ValueError, OSError) as exc:
+            print(f"ERROR: Failed syncing harness adapters: {exc}", file=sys.stderr)
+            return 1
+
     summary: Dict[str, Any] = {
         "repo_root": str(root),
         "version": __version__,
         "level": level,
         "assets_dir": ASSETS_RELDIR,
         "materialized_files": manifest["files"],
+        "harnesses": effective_harnesses,
+        "harness_files": harness_files,
+        "harness_notes": harness_notes,
         "refreshed_hooks": refreshed_hooks,
         "hook_notes": hook_notes,
     }
@@ -637,9 +1091,11 @@ def _run_sync(args: argparse.Namespace) -> int:
             f"Synced rule0 {__version__} (Level {level}) in {root}: "
             f"refreshed {len(manifest['files'])} file(s) in {ASSETS_RELDIR}/"
         )
+        if harness_files:
+            print(f"Refreshed harness adapters ({', '.join(effective_harnesses)}): {', '.join(harness_files)}")
         if refreshed_hooks:
             print(f"Refreshed rule0-managed Git hooks: {', '.join(refreshed_hooks)}")
-        for note in hook_notes:
+        for note in [*harness_notes, *hook_notes]:
             print(f"NOTE: {note}")
     return 0
 
@@ -717,9 +1173,19 @@ def build_parser() -> argparse.ArgumentParser:
         help="Incremental adoption level to materialize (1, 2, or 3; default: 1)",
     )
     init_parser.add_argument(
+        "--harness",
+        action="append",
+        default=None,
+        metavar="HARNESS",
+        help=(
+            "Native harness adapter(s) to generate: auto, none, or comma-separated/repeatable "
+            "values from {claude,cursor,codex,antigravity} (default: none)"
+        ),
+    )
+    init_parser.add_argument(
         "--force",
         action="store_true",
-        help="Overwrite an existing `.agents/rule0.json`",
+        help="Overwrite an existing `.agents/rule0.json` and non-rule0 harness adapter files",
     )
     init_parser.add_argument(
         "--skip-hooks",
@@ -730,7 +1196,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sync_parser = subparsers.add_parser(
         "sync",
-        help="Refresh version-stamped `.agents/rule0/` assets and managed Git hooks after upgrading `rule0`",
+        help="Refresh version-stamped `.agents/rule0/` assets, harness adapters, and managed Git hooks after upgrading `rule0`",
     )
     sync_parser.add_argument("--repo-root", type=str, default=None, help="Target repository root (default: cwd)")
     sync_parser.add_argument(
@@ -739,6 +1205,16 @@ def build_parser() -> argparse.ArgumentParser:
         choices=(1, 2, 3),
         default=None,
         help="Optional override adoption level (defaults to `.agents/rule0/MANIFEST.json`)",
+    )
+    sync_parser.add_argument(
+        "--harness",
+        action="append",
+        default=None,
+        metavar="HARNESS",
+        help=(
+            "Optional override harness adapter(s): auto, none, or comma-separated/repeatable "
+            "values from {claude,cursor,codex,antigravity} (defaults to `.agents/rule0/MANIFEST.json`)"
+        ),
     )
     sync_parser.add_argument(
         "--skip-hooks",

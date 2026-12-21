@@ -11,8 +11,8 @@ Operator and consumer reference for publishing and installing `rule0` across Git
 
 ### Option A — Materialized & Version-Stamped Assets (No Submodule Required)
 Because `rule0` is pure Python `>= 3.12` standard library (`dependencies = []`), `sdist` and `py3-none-any` wheel builds bundle `standards/`, `skills/`, `enforcement/git-hooks/`, and `examples/` directly inside the package (read via `importlib.resources.files("rule0")`):
-- **Submodule-free onboarding (`pip` / `pipx` / `uvx` / `brew`):** `rule0 init --level 1|2|3` materializes only the chosen adoption Level's Markdown standards and Open Agent Skills into a version-stamped `.agents/rule0/` directory (`VERSION` + `MANIFEST.json`) so any coding agent discovers them directly on disk, and installs lightweight `.git/hooks/` wrappers without requiring `.rule0/` as a Git submodule.
-- **Upgrades & drift detection:** `rule0 guard --check` warns when `.agents/rule0/VERSION` lags behind the installed `rule0` package version; `rule0 sync` refreshes materialized assets in place.
+- **Submodule-free onboarding (`pip` / `pipx` / `uvx` / `brew`):** `rule0 init --level 1|2|3 --harness auto|claude|cursor|codex|antigravity` materializes only the chosen adoption Level's Markdown standards and Open Agent Skills into a version-stamped `.agents/rule0/` directory (`VERSION` + `MANIFEST.json`), generates non-clobbering native harness files (`.claude/settings.json` hook merge, `.cursor/rules/rule0.mdc`, root `AGENTS.md`, or `.agents/rules/rule0.md`), and installs lightweight `.git/hooks/` wrappers without requiring `.rule0/` as a Git submodule.
+- **Upgrades & drift detection:** `rule0 guard --check` warns when `.agents/rule0/VERSION` lags behind the installed `rule0` package version; `rule0 sync` refreshes materialized assets, managed Git hooks, and recorded harness adapters in place.
 - **Submodule compatibility:** Mounting `.rule0/` as a pinned Git submodule remains fully supported from the same single source of truth.
 
 ### 3-Step Operator Checklist to Enable OIDC Trusted Publishing
@@ -124,12 +124,18 @@ steps:
 *(Marketplace publishing note: GitHub Actions Marketplace listing is activated on GitHub by checking **"Publish this Action to the GitHub Marketplace"** when editing or creating a tagged GitHub Release once `action.yml` with `branding:` is on the release tag.)*
 
 ### C. AI Coding Agent & IDE Plugin Ecosystems
+
+Run `rule0 init --level 1 --harness auto` (or pass `--harness claude,cursor,codex,antigravity` explicitly) to generate non-clobbering native adapters and record them in `.agents/rule0/MANIFEST.json` for `rule0 sync`:
+
 | Harness / IDE | Native Packaging Artifact | Distribution & Wiring Path |
 | :--- | :--- | :--- |
-| **Antigravity** | [`adapters/antigravity/plugin.json`](../adapters/antigravity/plugin.json) + [`hooks.json`](../adapters/antigravity/hooks.json) | Ready for `.agents/plugins.json` workspace registration and Antigravity Plugin Marketplace submission (`PreInvocation`, `PreToolUse`, `Stop` hooks + skills/rules). |
-| **Claude Code** | `CLAUDE.md` -> `AGENTS.md` + Open Agent Skills (`skills/*/SKILL.md`) | Materialize via `rule0 init` (`.agents/rule0/`) or `.rule0/` submodule; wire optional `.claude/settings.json` `PreToolUse`/`Stop` command hooks calling `rule0-guard`. |
-| **Cursor** | Root `AGENTS.md` + `.cursor/rules/*.mdc` thin pointers | Point `.cursor/rules/rule0.mdc` at `.agents/rule0/standards/RULE0.md` and enforce mechanically via `pre-commit` / Git hooks. |
-| **OpenAI Codex** | Root `AGENTS.md` + Open Agent Skills (`skills/*/SKILL.md`) | Natively reads `AGENTS.md` and `SKILL.md` frontmatter on disk alongside portable Git hooks and GitHub Actions CI. |
+| **Antigravity** | `.agents/rules/rule0.md` + [`adapters/antigravity/plugin.json`](../adapters/antigravity/plugin.json) + [`hooks.json`](../adapters/antigravity/hooks.json) | `rule0 init --level 1 --harness antigravity` emits `.agents/rules/rule0.md` alongside `.agents/rule0/`; full plugin bundle also ready for `.agents/plugins.json` workspace registration (`PreInvocation`, `PreToolUse`, `Stop` hooks + skills/rules). |
+| **Claude Code** | `.claude/settings.json` (`PreToolUse`/`Stop` hooks) + Open Agent Skills (`skills/*/SKILL.md`) | `rule0 init --level 1 --harness claude` cleanly merges `hooks.PreToolUse` and `hooks.Stop` entries invoking `rule0 guard --repo-root . --check --check-diff` without erasing existing user settings or hooks (failing closed on invalid JSON). |
+| **Cursor** | `.cursor/rules/rule0.mdc` thin pointer | `rule0 init --level 1 --harness cursor` creates a non-clobbering `.cursor/rules/rule0.mdc` rule pointing to `.agents/rule0/standards/RULE0.md` and `rule0 guard --check`. |
+| **OpenAI Codex** | Root `AGENTS.md` + Open Agent Skills (`skills/*/SKILL.md`) | `rule0 init --level 1 --harness codex` (or `--harness auto` fallback) emits a concise non-clobbering `AGENTS.md` Thin-Router snippet alongside portable Git hooks and GitHub Actions CI. |
+
+#### Positioning: Standalone First — Works Underneath OpenSpec, GitHub Spec Kit & BMAD
+`rule0` is packaged first and foremost as **standalone, harness-agnostic mechanical guardrails** (Level 1 AST/diff/test/hook enforcement) with opt-in Level 2–3 SDID and experiment-ledger tooling. Teams already using **OpenSpec**, **GitHub Spec Kit**, or **BMAD** for pre-code feature specifications can install `rule0` Level 1 (plus optional `spec/architecture/system_graph.json` and `rule0 ledger`) underneath those workflows as the deterministic CI/AST enforcement layer without replacing their existing spec format.
 
 ### D. Docker / GHCR Container Image — Explicit Non-Goal
 Publishing a `ghcr.io/rwalsh849/rule0` Docker image is **intentionally deferred as a non-goal**:

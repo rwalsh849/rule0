@@ -528,17 +528,376 @@ class TestInitSyncAndAssetMaterialization(unittest.TestCase):
             self.assertIn("unreadable", warn_corrupt or "")
 
 
+class TestMultiHarnessInitAndSync(unittest.TestCase):
+    def _make_minimal_repo(self, root: Path) -> None:
+        (root / "src").mkdir(exist_ok=True)
+        (root / "src" / "app.py").write_text("def ok() -> int:\n    return 1\n", encoding="utf-8")
+
+    def test_init_individual_harnesses_claude_cursor_codex_antigravity(self) -> None:
+        # 1. claude
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            self._make_minimal_repo(root)
+            rc, out, err = _run_cli(
+                ["init", "--repo-root", str(root), "--level", "1", "--harness", "claude", "--skip-hooks", "--json"]
+            )
+            self.assertEqual(rc, 0, err)
+            summary = json.loads(out)
+            self.assertEqual(summary["harnesses"], ["claude"])
+            self.assertEqual(summary["harness_files"], [".claude/settings.json"])
+            settings = json.loads((root / ".claude" / "settings.json").read_text(encoding="utf-8"))
+            self.assertIn("PreToolUse", settings["hooks"])
+            self.assertIn("Stop", settings["hooks"])
+            self.assertIn("rule0 guard", settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"])
+            self.assertIn("rule0 guard", settings["hooks"]["Stop"][0]["hooks"][0]["command"])
+            manifest = json.loads((root / ".agents" / "rule0" / "MANIFEST.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["harnesses"], ["claude"])
+
+        # 2. cursor
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            self._make_minimal_repo(root)
+            rc, out, err = _run_cli(
+                ["init", "--repo-root", str(root), "--level", "1", "--harness", "cursor", "--skip-hooks", "--json"]
+            )
+            self.assertEqual(rc, 0, err)
+            summary = json.loads(out)
+            self.assertEqual(summary["harnesses"], ["cursor"])
+            self.assertEqual(summary["harness_files"], [".cursor/rules/rule0.mdc"])
+            mdc_text = (root / ".cursor" / "rules" / "rule0.mdc").read_text(encoding="utf-8")
+            self.assertIn(cli.MANAGED_ADAPTER_MARKER, mdc_text)
+            self.assertIn(".agents/rule0/standards/RULE0.md", mdc_text)
+            self.assertIn("rule0 guard --check", mdc_text)
+
+        # 3. codex
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            self._make_minimal_repo(root)
+            rc, out, err = _run_cli(
+                ["init", "--repo-root", str(root), "--level", "1", "--harness", "codex", "--skip-hooks", "--json"]
+            )
+            self.assertEqual(rc, 0, err)
+            summary = json.loads(out)
+            self.assertEqual(summary["harnesses"], ["codex"])
+            self.assertEqual(summary["harness_files"], ["AGENTS.md"])
+            agents_text = (root / "AGENTS.md").read_text(encoding="utf-8")
+            self.assertIn(cli.MANAGED_ADAPTER_MARKER, agents_text)
+            self.assertIn(".agents/rule0/standards/RULE0.md", agents_text)
+            self.assertIn("rule0 guard --repo-root . --check --check-diff", agents_text)
+
+        # 4. antigravity
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            self._make_minimal_repo(root)
+            rc, out, err = _run_cli(
+                ["init", "--repo-root", str(root), "--level", "1", "--harness", "antigravity", "--skip-hooks", "--json"]
+            )
+            self.assertEqual(rc, 0, err)
+            summary = json.loads(out)
+            self.assertEqual(summary["harnesses"], ["antigravity"])
+            self.assertEqual(summary["harness_files"], [".agents/rules/rule0.md"])
+            ag_text = (root / ".agents" / "rules" / "rule0.md").read_text(encoding="utf-8")
+            self.assertIn(cli.MANAGED_ADAPTER_MARKER, ag_text)
+            self.assertIn(".agents/rule0/standards/RULE0.md", ag_text)
+            self.assertTrue((root / ".agents" / "rule0" / "standards" / "RULE0.md").is_file())
+
+    def test_harness_auto_detection_and_repeatable_comma_parsing(self) -> None:
+        # Empty repo defaults to ["codex"]
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            self._make_minimal_repo(root)
+            rc, out, err = _run_cli(
+                ["init", "--repo-root", str(root), "--level", "1", "--harness", "auto", "--skip-hooks", "--json"]
+            )
+            self.assertEqual(rc, 0, err)
+            summary = json.loads(out)
+            self.assertEqual(summary["harnesses"], ["codex"])
+            self.assertTrue((root / "AGENTS.md").is_file())
+
+        # Multiple markers detected accurately (.claude/, .cursor/, .gemini/)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            self._make_minimal_repo(root)
+            (root / ".claude").mkdir()
+            (root / ".cursor").mkdir()
+            (root / ".gemini").mkdir()
+            rc, out, err = _run_cli(
+                ["init", "--repo-root", str(root), "--level", "1", "--harness", "auto", "--skip-hooks", "--json"]
+            )
+            self.assertEqual(rc, 0, err)
+            summary = json.loads(out)
+            self.assertEqual(summary["harnesses"], ["claude", "cursor", "antigravity"])
+            self.assertTrue((root / ".claude" / "settings.json").is_file())
+            self.assertTrue((root / ".cursor" / "rules" / "rule0.mdc").is_file())
+            self.assertTrue((root / ".agents" / "rules" / "rule0.md").is_file())
+            self.assertFalse((root / "AGENTS.md").exists())
+
+        # Pre-existing .agents/ detects antigravity; CODEX.md detects codex
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            self._make_minimal_repo(root)
+            (root / ".agents").mkdir()
+            (root / "CODEX.md").write_text("# Codex notes\n", encoding="utf-8")
+            rc, out, err = _run_cli(
+                ["init", "--repo-root", str(root), "--level", "1", "--harness", "auto", "--skip-hooks", "--json"]
+            )
+            self.assertEqual(rc, 0, err)
+            summary = json.loads(out)
+            self.assertEqual(summary["harnesses"], ["codex", "antigravity"])
+
+        # Comma-separated + repeatable flags and invalid values fail closed
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            self._make_minimal_repo(root)
+            rc_bad, _out_bad, err_bad = _run_cli(
+                ["init", "--repo-root", str(root), "--level", "1", "--harness", "vscode", "--skip-hooks"]
+            )
+            self.assertEqual(rc_bad, 1)
+            self.assertIn("Unsupported --harness", err_bad)
+
+            rc_mix, _out_mix, err_mix = _run_cli(
+                ["init", "--repo-root", str(root), "--level", "1", "--harness", "none,claude", "--skip-hooks"]
+            )
+            self.assertEqual(rc_mix, 1)
+            self.assertIn("Cannot combine", err_mix)
+
+            rc_empty, _out_empty, err_empty = _run_cli(
+                ["init", "--repo-root", str(root), "--level", "1", "--harness", "claude,", "--skip-hooks"]
+            )
+            self.assertEqual(rc_empty, 1)
+            self.assertIn("Empty value", err_empty)
+
+            rc_ok, out_ok, err_ok = _run_cli(
+                [
+                    "init",
+                    "--repo-root",
+                    str(root),
+                    "--level",
+                    "1",
+                    "--harness",
+                    "cursor,claude",
+                    "--harness",
+                    "antigravity",
+                    "--skip-hooks",
+                    "--json",
+                ]
+            )
+            self.assertEqual(rc_ok, 0, err_ok)
+            self.assertEqual(json.loads(out_ok)["harnesses"], ["claude", "cursor", "antigravity"])
+
+    def test_claude_settings_json_merge_preserves_existing_keys_and_fails_closed_on_corrupt_json(self) -> None:
+        # 1. Valid existing settings.json preserves all unrelated keys & hooks, and is idempotent on sync.
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            self._make_minimal_repo(root)
+            claude_settings = root / ".claude" / "settings.json"
+            claude_settings.parent.mkdir(parents=True)
+            claude_settings.write_text(
+                json.dumps(
+                    {
+                        "permissions": {"allow": ["Read"]},
+                        "env": {"FOO": "bar"},
+                        "hooks": {
+                            "Notification": [{"hooks": [{"type": "command", "command": "echo notify"}]}],
+                            "PreToolUse": [
+                                {"matcher": "Edit", "hooks": [{"type": "command", "command": "echo custom-pre"}]}
+                            ],
+                            "Stop": [{"hooks": [{"type": "command", "command": "echo custom-stop"}]}],
+                        },
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+
+            rc, _out, err = _run_cli(
+                ["init", "--repo-root", str(root), "--level", "1", "--harness", "claude", "--skip-hooks"]
+            )
+            self.assertEqual(rc, 0, err)
+            merged = json.loads(claude_settings.read_text(encoding="utf-8"))
+            self.assertEqual(merged["permissions"], {"allow": ["Read"]})
+            self.assertEqual(merged["env"], {"FOO": "bar"})
+            self.assertEqual(len(merged["hooks"]["Notification"]), 1)
+            self.assertEqual(len(merged["hooks"]["PreToolUse"]), 2)
+            self.assertEqual(merged["hooks"]["PreToolUse"][0]["matcher"], "Edit")
+            self.assertIn("rule0 guard", merged["hooks"]["PreToolUse"][1]["hooks"][0]["command"])
+            self.assertEqual(len(merged["hooks"]["Stop"]), 2)
+            self.assertEqual(merged["hooks"]["Stop"][0]["hooks"][0]["command"], "echo custom-stop")
+            self.assertIn("rule0 guard", merged["hooks"]["Stop"][1]["hooks"][0]["command"])
+
+            # Re-running rule0 sync does NOT duplicate rule0 hooks and preserves custom entries.
+            rc_sync, _out_s, err_s = _run_cli(["sync", "--repo-root", str(root), "--skip-hooks"])
+            self.assertEqual(rc_sync, 0, err_s)
+            merged2 = json.loads(claude_settings.read_text(encoding="utf-8"))
+            self.assertEqual(len(merged2["hooks"]["PreToolUse"]), 2)
+            self.assertEqual(len(merged2["hooks"]["Stop"]), 2)
+
+        # 2. Corrupt JSON fails closed without writing partial .agents/rule0.json or mutating settings.json.
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            self._make_minimal_repo(root)
+            claude_settings = root / ".claude" / "settings.json"
+            claude_settings.parent.mkdir(parents=True)
+            claude_settings.write_text("{broken json", encoding="utf-8")
+
+            rc, _out, err = _run_cli(
+                ["init", "--repo-root", str(root), "--level", "1", "--harness", "claude", "--skip-hooks"]
+            )
+            self.assertEqual(rc, 1)
+            self.assertIn("Invalid JSON", err)
+            self.assertEqual(claude_settings.read_text(encoding="utf-8"), "{broken json")
+            self.assertFalse((root / ".agents" / "rule0.json").exists())
+
+        # 3. Malformed hooks shape (non-list PreToolUse) also fails closed.
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            self._make_minimal_repo(root)
+            claude_settings = root / ".claude" / "settings.json"
+            claude_settings.parent.mkdir(parents=True)
+            claude_settings.write_text(json.dumps({"hooks": {"PreToolUse": "not-a-list"}}), encoding="utf-8")
+
+            rc, _out, err = _run_cli(
+                ["init", "--repo-root", str(root), "--level", "1", "--harness", "claude", "--skip-hooks"]
+            )
+            self.assertEqual(rc, 1)
+            self.assertIn("hooks.PreToolUse", err)
+            self.assertFalse((root / ".agents" / "rule0.json").exists())
+
+    def test_non_clobbering_refusal_without_force_and_overwrite_with_force(self) -> None:
+        cases = (
+            ("codex", "AGENTS.md", "# Custom User AGENTS\n"),
+            ("cursor", ".cursor/rules/rule0.mdc", "# Custom Cursor Rule\n"),
+            ("antigravity", ".agents/rules/rule0.md", "# Custom Antigravity Rule\n"),
+        )
+        for harness, relpath, custom_content in cases:
+            with self.subTest(harness=harness), tempfile.TemporaryDirectory() as td:
+                root = Path(td).resolve()
+                self._make_minimal_repo(root)
+                target = root / relpath
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(custom_content, encoding="utf-8")
+
+                rc_fail, _out_f, err_f = _run_cli(
+                    ["init", "--repo-root", str(root), "--level", "1", "--harness", harness, "--skip-hooks"]
+                )
+                self.assertEqual(rc_fail, 1)
+                self.assertIn("Refusing to clobber", err_f)
+                self.assertIn(relpath, err_f)
+                self.assertEqual(target.read_text(encoding="utf-8"), custom_content)
+                self.assertFalse((root / ".agents" / "rule0.json").exists())
+
+                # With --force, overwrites cleanly with managed adapter content.
+                rc_force, _out_ok, err_ok = _run_cli(
+                    [
+                        "init",
+                        "--repo-root",
+                        str(root),
+                        "--level",
+                        "1",
+                        "--harness",
+                        harness,
+                        "--force",
+                        "--skip-hooks",
+                    ]
+                )
+                self.assertEqual(rc_force, 0, err_ok)
+                self.assertIn(cli.MANAGED_ADAPTER_MARKER, target.read_text(encoding="utf-8"))
+
+        # --harness auto also refuses to clobber pre-existing non-rule0 AGENTS.md without --force.
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            self._make_minimal_repo(root)
+            (root / "AGENTS.md").write_text("# Hand-written guide\n", encoding="utf-8")
+            rc_auto, _out_a, err_a = _run_cli(
+                ["init", "--repo-root", str(root), "--level", "1", "--harness", "auto", "--skip-hooks"]
+            )
+            self.assertEqual(rc_auto, 1)
+            self.assertIn("AGENTS.md", err_a)
+            self.assertEqual((root / "AGENTS.md").read_text(encoding="utf-8"), "# Hand-written guide\n")
+
+    def test_sync_refreshes_recorded_harnesses_and_preserves_user_edited_non_managed_files(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            self._make_minimal_repo(root)
+            rc_init, _out_i, err_i = _run_cli(
+                [
+                    "init",
+                    "--repo-root",
+                    str(root),
+                    "--level",
+                    "1",
+                    "--harness",
+                    "claude,cursor,codex,antigravity",
+                    "--skip-hooks",
+                ]
+            )
+            self.assertEqual(rc_init, 0, err_i)
+
+            # Mutate managed files (preserving marker) and replace cursor file with user-authored non-managed content.
+            (root / "AGENTS.md").write_text(f"<!-- {cli.MANAGED_ADAPTER_MARKER} v0 -->\nstale\n", encoding="utf-8")
+            (root / ".agents" / "rules" / "rule0.md").write_text(
+                f"<!-- {cli.MANAGED_ADAPTER_MARKER} v0 -->\nstale\n", encoding="utf-8"
+            )
+            (root / ".cursor" / "rules" / "rule0.mdc").write_text("# User custom cursor rule\n", encoding="utf-8")
+
+            # Upgrade to Level 2 via sync without specifying --harness: uses recorded harnesses from MANIFEST.json.
+            rc_sync, out_s, err_s = _run_cli(
+                ["sync", "--repo-root", str(root), "--level", "2", "--skip-hooks", "--json"]
+            )
+            self.assertEqual(rc_sync, 0, err_s)
+            summary = json.loads(out_s)
+            self.assertEqual(summary["harnesses"], ["claude", "cursor", "codex", "antigravity"])
+            self.assertIn(".claude/settings.json", summary["harness_files"])
+            self.assertIn("AGENTS.md", summary["harness_files"])
+            self.assertIn(".agents/rules/rule0.md", summary["harness_files"])
+            self.assertNotIn(".cursor/rules/rule0.mdc", summary["harness_files"])
+            self.assertTrue(any(".cursor/rules/rule0.mdc" in n for n in summary["harness_notes"]))
+
+            # Managed files were refreshed with Level 2 SDID pointers; user-edited cursor file stayed intact.
+            self.assertIn("spec-distill-and-audit", (root / "AGENTS.md").read_text(encoding="utf-8"))
+            self.assertIn("SDID.md", (root / ".agents" / "rules" / "rule0.md").read_text(encoding="utf-8"))
+            self.assertEqual(
+                (root / ".cursor" / "rules" / "rule0.mdc").read_text(encoding="utf-8"),
+                "# User custom cursor rule\n",
+            )
+
+            # Invalid harnesses field in MANIFEST.json fails closed.
+            manifest_path = root / ".agents" / "rule0" / "MANIFEST.json"
+            manifest_path.write_text(
+                json.dumps({"version": __version__, "level": 2, "harnesses": ["unknown"]}),
+                encoding="utf-8",
+            )
+            rc_bad, _out_b, err_b = _run_cli(["sync", "--repo-root", str(root), "--skip-hooks"])
+            self.assertEqual(rc_bad, 1)
+            self.assertIn("invalid 'harnesses'", err_b)
+
+        # Repo initialized with --harness none should not falsely detect antigravity on subsequent sync --harness auto.
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            self._make_minimal_repo(root)
+            rc_i, _out_i, err_i = _run_cli(["init", "--repo-root", str(root), "--level", "1", "--skip-hooks"])
+            self.assertEqual(rc_i, 0, err_i)
+            rc_s, out_s, err_s = _run_cli(
+                ["sync", "--repo-root", str(root), "--harness", "auto", "--skip-hooks", "--json"]
+            )
+            self.assertEqual(rc_s, 0, err_s)
+            self.assertEqual(json.loads(out_s)["harnesses"], ["codex"])
+
+
 class TestPackagingAndResourceResolution(unittest.TestCase):
     def test_pyproject_metadata_and_scripts(self) -> None:
         data = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+        self.assertIn("setuptools>=77", data["build-system"]["requires"])
         project = data["project"]
         self.assertEqual(project["name"], "rule0")
         self.assertEqual(project["version"], __version__)
         self.assertEqual(project["dependencies"], [])
-        self.assertEqual(project["license"], {"text": "Apache-2.0"})
+        self.assertEqual(project["license"], "Apache-2.0")
+        self.assertEqual(project["license-files"], ["LICENSE", "NOTICE"])
         self.assertTrue(project["authors"])
         self.assertTrue(project["keywords"])
         self.assertTrue(project["classifiers"])
+        self.assertFalse(any(c.startswith("License ::") for c in project["classifiers"]))
         self.assertIn("Repository", project["urls"])
         self.assertIn("Issues", project["urls"])
 

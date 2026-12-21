@@ -2,13 +2,13 @@
 
 > **Stop yelling at your LLM.** Turn recurring agent failure modes into zero-dependency, fail-closed mechanical checks instead of louder prose.
 
-Shared, harness-agnostic standards, Open Agent Skills, pure-stdlib mechanical enforcement CLIs, and optional harness adapters for disciplined agentic software engineering.
+Standalone, harness-agnostic **mechanical guardrails for AI coding agents** — pure-stdlib AST/diff/test/hook enforcement first (Level 1), with opt-in living specs, experiment ledgers, and multi-worker SDLC tooling (Levels 2–3).
 
 ## Why This Repo Exists
 
-Projects using AI coding agents rapidly accumulate duplicated governance rules, AST guards, PR merge-train tooling, and session checklists that drift apart across repositories. `rule0` extracts the ~80% that is domain-agnostic into one version-pinned repository while keeping each consumer repo's domain layer thin via `.agents/rule0.json` and an optional `scripts/rule0_repo_checks.py` plugin.
+Projects using AI coding agents rapidly accumulate duplicated governance rules, AST guards, PR merge-train tooling, and session checklists that drift apart across repositories. `rule0` gives you a standalone, zero-dependency enforcement layer (`rule0 guard`, `rule0 test-audit`, Git hooks, CI) while keeping each consumer repo's domain layer thin via `.agents/rule0.json` and an optional `scripts/rule0_repo_checks.py` plugin.
 
-It also pairs static enforcement with [**Spec-Driven Iterative Development (SDID)**](#engineering-philosophy-spec-driven-iterative-development-sdid) — a two-stroke workflow where teams explore and measure against real data first, then distill verified architecture, contracts, decisions, and optional FMEA hazards into a mechanically validated `spec/` tree so agents never lose institutional memory or repeat failed experiments.
+When you want more than Level 1 mechanical guardrails, you can optionally opt into [**Spec-Driven Iterative Development (SDID)**](#engineering-philosophy-spec-driven-iterative-development-sdid) (Level 2) — a two-stroke workflow where teams explore and measure against real data first, then distill verified architecture, contracts, decisions, and optional FMEA hazards into a mechanically validated `spec/` tree so agents never lose institutional memory or repeat failed experiments.
 
 ## Incremental Adoption (Start Small)
 
@@ -21,6 +21,15 @@ Every `.agents/rule0.json` section and CLI in `rule0/` is independent — adopt 
 | **Level 3 — Multi-Worker Queue & Train** | Add `rule0/queue.py` (`github`, `local`, or `custom` tracker via `tracker.py`), `train.py`, and `worktree.py` | Only needed for parallel/remote workers |
 
 Any single CLI (`guard.py`, `spec.py`, `ledger.py`, `queue.py`) also runs standalone.
+
+## Works Underneath OpenSpec, GitHub Spec Kit & BMAD
+
+`rule0` is **standalone mechanical guardrails first** — you do **not** need to adopt SDID or replace an existing spec/planning framework to get immediate value.
+
+If your team already uses **OpenSpec**, **GitHub Spec Kit**, or **BMAD** to author pre-code feature specs and task plans, run `rule0` **underneath** them as the deterministic CI/AST enforcement layer:
+
+- **Keep your pre-code workflow untouched:** Continue planning features in OpenSpec / Spec Kit / BMAD, and enable `rule0` **Level 1** (`rule0 init --level 1 --harness auto`) to mechanically catch broad exception swallows, silent fallbacks, diff regressions, slow/flaky tests, and dev-governance air-gap leaks on every commit and PR.
+- **Layer architectural & empirical checks selectively:** Add only `spec/architecture/system_graph.json` (`rule0 spec --check-graph-imports`) for acyclic module-boundary enforcement and/or `rule0 ledger` for append-only benchmark/eval provenance — without migrating your feature specs away from OpenSpec, Spec Kit, or BMAD.
 
 ### What's in `rule0/` (by Level)
 
@@ -42,7 +51,7 @@ Any single CLI (`guard.py`, `spec.py`, `ledger.py`, `queue.py`) also runs standa
 
 ## Getting Started (For Humans & AI Agents)
 
-**Harness Support:** All core CLIs, standards, Open Agent Skills, Git hooks, and CI workflows are harness-agnostic and work with **Antigravity, Claude Code, OpenAI Codex, Devin, Cursor, Windsurf, Copilot, or plain CLI**. `rule0` is primarily developed and tested in **Antigravity**, which currently ships the only first-party native lifecycle-hook adapter (`adapters/antigravity/`); PRs adding native hook adapters for other harnesses are welcome.
+**Harness Support:** All core CLIs, standards, Open Agent Skills, Git hooks, and CI workflows are harness-agnostic and work with **Antigravity, Claude Code, OpenAI Codex, Devin, Cursor, Windsurf, Copilot, or plain CLI**. Run `rule0 init --level 1 --harness auto|claude|cursor|codex|antigravity` to generate non-clobbering native configs (`.claude/settings.json` hook merge, `.cursor/rules/rule0.mdc`, root `AGENTS.md`, or `.agents/rules/rule0.md`) alongside `.agents/rule0/`; Antigravity also ships an optional full plugin bundle in `adapters/antigravity/`.
 
 ### Option A — One-Prompt Agent Onboarding (Recommended)
 
@@ -78,14 +87,18 @@ If your team prefers avoiding Git submodules, install the unified `rule0` CLI (p
 
 ```bash
 pip install "git+https://github.com/rwalsh849/rule0.git@v0.19.0"
-rule0 init --repo-root . --level 1   # writes .agents/rule0.json, .agents/rule0/ assets, and Git hooks
+rule0 init --repo-root . --level 1 --harness auto   # writes .agents/rule0.json, .agents/rule0/, Git hooks, and detected harness adapters
+# or target specific harness(es) explicitly:
+# rule0 init --repo-root . --level 1 --harness claude,cursor
+# rule0 init --repo-root . --level 1 --harness codex
+# rule0 init --repo-root . --level 1 --harness antigravity
 rule0 check --repo-root .            # runs guard --check and warns if .agents/rule0/VERSION lags
-rule0 sync --repo-root .             # refreshes materialized .agents/rule0/ assets after upgrading rule0
+rule0 sync --repo-root .             # refreshes materialized .agents/rule0/ assets and recorded harness adapters after upgrading rule0
 # or run ephemerally with uvx:
 uvx --from "git+https://github.com/rwalsh849/rule0.git@v0.19.0" rule0 check --repo-root .
 ```
 
-*(Note: `rule0 init --level 1|2|3` materializes only the chosen Level's `standards/` and `skills/` into a version-stamped `.agents/rule0/` directory and installs non-clobbering Git hooks; existing `.rule0/` Git submodule installs remain fully supported. To call the hosted CI workflow without a submodule, pass `rule0_path: ""` and optionally `rule0_ref: v0.19.0`.)*
+*(Note: `rule0 init --level 1|2|3 [--harness auto|claude|cursor|codex|antigravity|none]` materializes only the chosen Level's `standards/` and `skills/` into a version-stamped `.agents/rule0/` directory, installs non-clobbering Git hooks, and emits non-clobbering native harness files while recording selected harnesses in `.agents/rule0/MANIFEST.json` for `rule0 sync`; existing `.rule0/` Git submodule installs remain fully supported. To call the hosted CI workflow without a submodule, pass `rule0_path: ""` and optionally `rule0_ref: v0.19.0`.)*
 
 *(Language scope: built-in AST rules in `rule0/guard.py` target Python source trees; polyglot repositories enforce language-native rules via `extra_check_commands` such as `tsc`/`eslint`/`clippy`, `spec.source_extensions`, and `rule0-test-audit --junit-xml`. In Antigravity, the optional `Stop` hook is a single-bounce nudge to avoid infinite loops — portable Git hooks and CI remain the airtight gates.)*
 
