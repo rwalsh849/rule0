@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 from contextlib import redirect_stderr, redirect_stdout
+import dataclasses
 import io
 import json
+import os
 from pathlib import Path
+import subprocess
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -17,6 +21,7 @@ from rule0.queue import (
     WorkQueueError,
     claim_issue,
     complete_issue,
+    create_issue,
     default_github_request,
     detect_active_conflicts,
     extract_issue_target_files,
@@ -24,9 +29,12 @@ from rule0.queue import (
     infer_area_labels_from_paths,
     list_queue,
     main as queue_main,
+    mark_integrated,
     probe_host_resources,
+    resolve_issues,
     resolve_tracker,
     targets_overlap,
+    validate_spec_first_issue_ref,
 )
 from rule0.tracker import LocalJsonlTrackerBackend, load_tracker_plugin
 
@@ -1557,6 +1565,491 @@ class TestReferenceTrackerTemplates(unittest.TestCase):
                     base="",
                     requester=fake_req,
                 )
+
+
+class TestVerifyCommitFailClosed(unittest.TestCase):
+    def test_python_api_resolve_and_mark_integrated_fail_closed_without_commit(self) -> None:
+        calls: list[str] = []
+
+        class _NeverTouchedTracker:
+            def get_issue(self, issue_id: str):
+                calls.append(f"get:{issue_id}")
+                return {"number": 1, "state": "open", "labels": []}
+
+            def update_issue(self, issue_id: str, **kwargs):
+                calls.append(f"update:{issue_id}")
+                return {}
+
+            def add_comment(self, issue_id: str, body: str):
+                calls.append(f"comment:{issue_id}")
+                return {}
+
+            def list_open_issues(self):
+                calls.append("list")
+                return []
+
+        tr = _NeverTouchedTracker()
+        for bad_commit in (None, "", "   ", "--all"):
+            with self.assertRaises(ValueError):
+                resolve_issues(
+                    "acme/sample-service",
+                    "tok",
+                    issue_numbers=[1],
+                    commit=bad_commit,
+                    verify_on_main=True,
+                    tracker=tr,
+                )
+            with self.assertRaises(ValueError):
+                mark_integrated(
+                    "acme/sample-service",
+                    "tok",
+                    issue_numbers=[1],
+                    branch="integrate/train",
+                    commit=bad_commit,
+                    verify_on_branch=True,
+                    tracker=tr,
+                )
+        self.assertEqual(calls, [])
+
+    def test_cli_resolve_and_mark_integrated_fail_closed_without_commit(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / ".agents").mkdir()
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "queue": {
+                            "tracker_backend": "local",
+                            "local_queue_relpath": ".agents/local_queue.jsonl",
+                            "area_labels": {"area:api": ["backend/app/**"]},
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            tr = LocalJsonlTrackerBackend(root, ".agents/local_queue.jsonl")
+            tr.create_issue(title="Train slice", body="b", labels=["pr-open:cloud", "area:api"])
+
+            rc_mi, err_mi = _run_queue_cli(
+                [
+                    "--repo-dir",
+                    str(root),
+                    "mark-integrated",
+                    "LOCAL-1",
+                    "--branch",
+                    "integrate/train",
+                    "--verify-on-branch",
+                ]
+            )
+            self.assertEqual(rc_mi, 1)
+            self.assertIn("--commit", err_mi["error"])
+
+            rc_res, err_res = _run_queue_cli(
+                [
+                    "--repo-dir",
+                    str(root),
+                    "resolve",
+                    "LOCAL-1",
+                    "--verify-on-main",
+                ]
+            )
+            self.assertEqual(rc_res, 1)
+            self.assertIn("--commit", err_res["error"])
+
+            untouched = tr.get_issue("LOCAL-1")
+            self.assertEqual(untouched["state"], "open")
+            self.assertNotIn("integrated:train", [lbl["name"] for lbl in untouched["labels"]])
+            self.assertEqual(untouched["comments"], [])
+
+
+def _setup_spec_first_repo(root: Path) -> None:
+    """Create a real local Git repo with `origin/main` having provisional specs and a local-only branch spec."""
+    env = dict(os.environ)
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    (root / "spec" / "architecture").mkdir(parents=True)
+    (root / "spec" / "capabilities").mkdir(parents=True)
+    (root / "spec" / "decisions").mkdir(parents=True)
+    (root / "spec" / "contracts").mkdir(parents=True)
+    (root / "spec" / "hazards").mkdir(parents=True)
+
+    (root / "spec" / "architecture" / "system_graph.json").write_text(
+        json.dumps(
+            {
+                "schema_version": "1.0",
+                "nodes": [
+                    {
+                        "id": "core_router",
+                        "name": "Core Router",
+                        "tier": "core",
+                        "purpose": "Profile A core routing",
+                        "depends_on": [],
+                        "forbidden_deps": [],
+                        "capabilities": ["CAP-001"],
+                        "module_globs": ["src/router.py", "src/core/**"],
+                    },
+                    {
+                        "id": "eval_harness",
+                        "name": "Eval Harness",
+                        "tier": "eval",
+                        "purpose": "Profile A exempt eval harness",
+                        "depends_on": [],
+                        "forbidden_deps": [],
+                        "capabilities": [],
+                        "module_globs": ["src/eval/**"],
+                    },
+                    {
+                        "id": "monorepo_api",
+                        "name": "Monorepo API",
+                        "tier": "service",
+                        "purpose": "Profile B backend API",
+                        "depends_on": [],
+                        "forbidden_deps": [],
+                        "capabilities": [],
+                        "module_globs": ["backend/app/**"],
+                    },
+                    {
+                        "id": "monorepo_ui",
+                        "name": "Monorepo UI",
+                        "tier": "interface",
+                        "purpose": "Profile B frontend UI",
+                        "depends_on": [],
+                        "forbidden_deps": [],
+                        "capabilities": [],
+                        "module_globs": ["frontend/**"],
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (root / "spec" / "capabilities" / "CAP-001.md").write_text(
+        "---\nid: CAP-001\ntitle: Provisional Routing Spec\nstatus: provisional\n---\n\nBody\n",
+        encoding="utf-8",
+    )
+    (root / "spec" / "decisions" / "DEC-001.md").write_text(
+        "---\nid: DEC-001\ntitle: Provisional ADR\nstatus: provisional\n---\n\nBody\n",
+        encoding="utf-8",
+    )
+    (root / "spec" / "contracts" / "CONTRACT-001-wire-safety.md").write_text(
+        "# CONTRACT-001 — Wire Safety\n",
+        encoding="utf-8",
+    )
+    (root / "spec" / "hazards" / "HAZ-001.md").write_text(
+        "---\nid: HAZ-001\ntitle: Open Hazard\nseverity: medium\nstatus: open\n---\n\nBody\n",
+        encoding="utf-8",
+    )
+
+    for argv in (
+        ["git", "init", "-b", "main"],
+        ["git", "add", "."],
+        ["git", "-c", "user.name=Test", "-c", "user.email=t@example.com", "commit", "-m", "land provisional specs"],
+        ["git", "update-ref", "refs/remotes/origin/main", "HEAD"],
+        ["git", "checkout", "-b", "feat/local-unmerged-spec"],
+    ):
+        subprocess.run(argv, cwd=root, check=True, capture_output=True, text=True, env=env, timeout=15.0)
+
+    # Create CAP-999 ONLY on local feature branch (NOT on origin/main!)
+    (root / "spec" / "capabilities" / "CAP-999.md").write_text(
+        "---\nid: CAP-999\ntitle: Unmerged Local Spec\nstatus: provisional\n---\n\nBody\n",
+        encoding="utf-8",
+    )
+    for argv in (
+        ["git", "add", "spec/capabilities/CAP-999.md"],
+        ["git", "-c", "user.name=Test", "-c", "user.email=t@example.com", "commit", "-m", "local-only CAP-999"],
+    ):
+        subprocess.run(argv, cwd=root, check=True, capture_output=True, text=True, env=env, timeout=15.0)
+
+
+class TestSpecFirstQueueEnforcement(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._td = tempfile.TemporaryDirectory()
+        cls.repo_root = Path(cls._td.name).resolve()
+        _setup_spec_first_repo(cls.repo_root)
+        cls.single_cfg = load_config(
+            REPO_ROOT,
+            config_path=REPO_ROOT / "examples" / "single-package" / "rule0.json",
+        )
+        cls.mono_cfg = load_config(
+            REPO_ROOT,
+            config_path=REPO_ROOT / "examples" / "monorepo" / "rule0.json",
+        )
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls._td.cleanup()
+
+    def test_iterative_mode_is_noop_even_without_spec_ref(self) -> None:
+        tr = LocalJsonlTrackerBackend(self.repo_root, ".agents/iter_queue.jsonl")
+        created = create_issue(
+            "local",
+            self.single_cfg,
+            "",
+            title="Add new core route",
+            body="Implement route without Spec-Ref",
+            mode="greenlit-cloud",
+            files=["src/router.py"],
+            repo_dir=self.repo_root,
+            tracker=tr,
+        )
+        q = list_queue("local", self.single_cfg, "", repo_dir=self.repo_root, tracker=tr)
+        self.assertEqual([x["id"] for x in q["claimable_now"]], [created["id"]])
+        claimed = claim_issue(
+            "local",
+            self.single_cfg,
+            "",
+            issue_number=created["id"],
+            branch="feat/route",
+            repo_dir=self.repo_root,
+            tracker=tr,
+        )
+        self.assertEqual(claimed["claimed_label"], "in-progress:cloud")
+
+    def test_spec_first_blocks_missing_malformed_or_unlanded_spec_ref_on_claim_list_and_create(self) -> None:
+        tr = LocalJsonlTrackerBackend(self.repo_root, ".agents/sf_block_queue.jsonl")
+        # Seed issues directly in tracker:
+        # LOCAL-1: missing Spec-Ref (Profile A target file)
+        tr.create_issue(
+            title="feat(core): new routing table",
+            body="## Target Files\n- `src/router.py`\n",
+            labels=["enhancement", "greenlit:cloud", "area:routing"],
+        )
+        # LOCAL-2: Spec-Ref CAP-999 exists ONLY on local branch feat/local-unmerged-spec, NOT on origin/main
+        tr.create_issue(
+            title="feat(core): local-only spec",
+            body="Spec-Ref: CAP-999\n\n## Target Files\n- `src/core/engine.py`\n",
+            labels=["greenlit:cloud", "area:core"],
+        )
+        # LOCAL-3: area:* mapping without ## Target Files (Profile B backend/app/** -> service tier)
+        tr.create_issue(
+            title="Add billing endpoint",
+            body="Spec-Ref: TBD\n",
+            labels=["greenlit:cloud", "area:api"],
+        )
+
+        # claim_issue fails closed on missing Spec-Ref with zero label/comment mutations
+        with self.assertRaises(WorkQueueError) as ctx_missing:
+            claim_issue(
+                "local",
+                self.single_cfg,
+                "",
+                issue_number="LOCAL-1",
+                branch="feat/1",
+                repo_dir=self.repo_root,
+                default_branch="main",
+                workflow_mode="spec_first",
+                spec_first_tiers=("core", "service"),
+                tracker=tr,
+            )
+        self.assertIn("[SpecFirstMissingRef]", str(ctx_missing.exception))
+        self.assertNotIn("in-progress:cloud", [l["name"] for l in tr.get_issue("LOCAL-1")["labels"]])
+        self.assertEqual(tr.get_issue("LOCAL-1")["comments"], [])
+
+        # claim_issue fails closed when Spec-Ref CAP-999 is not yet on origin/main
+        with self.assertRaises(WorkQueueError) as ctx_unlanded:
+            claim_issue(
+                "local",
+                self.single_cfg,
+                "",
+                issue_number="LOCAL-2",
+                branch="feat/2",
+                repo_dir=self.repo_root,
+                default_branch="main",
+                workflow_mode="spec_first",
+                spec_first_tiers=("core", "service"),
+                tracker=tr,
+            )
+        self.assertIn("[SpecFirstMissingRef]", str(ctx_unlanded.exception))
+        self.assertIn("CAP-999", str(ctx_unlanded.exception))
+        self.assertIn("origin/main", str(ctx_unlanded.exception))
+
+        # Profile B area:api issue with malformed Spec-Ref: TBD fails closed
+        with self.assertRaises(WorkQueueError) as ctx_malformed:
+            claim_issue(
+                "local",
+                self.mono_cfg,
+                "",
+                issue_number="LOCAL-3",
+                branch="feat/3",
+                repo_dir=self.repo_root,
+                default_branch="main",
+                workflow_mode="spec_first",
+                spec_first_tiers=("core", "service"),
+                tracker=tr,
+            )
+        self.assertIn("[SpecFirstMissingRef]", str(ctx_malformed.exception))
+        self.assertIn("TBD", str(ctx_malformed.exception))
+
+        # list_queue excludes blocked spec_first issues from claimable_now and records spec_first_missing_ref
+        q = list_queue(
+            "local",
+            self.single_cfg,
+            "",
+            repo_dir=self.repo_root,
+            default_branch="main",
+            workflow_mode="spec_first",
+            spec_first_tiers=("core",),
+            tracker=tr,
+        )
+        self.assertEqual(q["claimable_now"], [])
+        self.assertEqual(q["blocking_conflicts"]["LOCAL-1"][0]["reason"], "spec_first_missing_ref")
+        self.assertEqual(q["blocking_conflicts"]["LOCAL-2"][0]["reason"], "spec_first_missing_ref")
+
+        # create_issue in greenlit mode fails closed without valid Spec-Ref, while needs-design-and-approval succeeds
+        with self.assertRaises(WorkQueueError) as ctx_create:
+            create_issue(
+                "local",
+                self.single_cfg,
+                "",
+                title="Greenlight without spec",
+                body="No spec yet",
+                mode="greenlit-cloud",
+                files=["src/core/new_mod.py"],
+                repo_dir=self.repo_root,
+                default_branch="main",
+                workflow_mode="spec_first",
+                spec_first_tiers=("core",),
+                tracker=tr,
+            )
+        self.assertIn("[SpecFirstMissingRef]", str(ctx_create.exception))
+
+        design_issue = create_issue(
+            "local",
+            self.single_cfg,
+            "",
+            title="Design CAP-010 first",
+            body="Draft provisional capability spec",
+            mode="needs-design-and-approval",
+            files=["src/core/new_mod.py"],
+            repo_dir=self.repo_root,
+            default_branch="main",
+            workflow_mode="spec_first",
+            spec_first_tiers=("core",),
+            tracker=tr,
+        )
+        self.assertEqual(design_issue["id"], "LOCAL-4")
+
+    def test_spec_first_allows_provisional_specs_on_origin_and_exempt_tiers(self) -> None:
+        tr = LocalJsonlTrackerBackend(self.repo_root, ".agents/sf_allow_queue.jsonl")
+
+        # Pre-existing provisional CAP-001, DEC-001, CONTRACT-001 (prefix), and open HAZ-001 on origin/main pass!
+        i_cap = create_issue(
+            "local",
+            self.single_cfg,
+            "",
+            title="Implement provisional CAP-001",
+            body="- **Spec-Ref:** `CAP-001`, `DEC-001`\n",
+            mode="greenlit-cloud",
+            files=["src/router.py"],
+            repo_dir=self.repo_root,
+            default_branch="main",
+            workflow_mode="spec_first",
+            spec_first_tiers=("core", "service"),
+            tracker=tr,
+        )
+        i_contract_haz = create_issue(
+            "local",
+            self.mono_cfg,
+            "",
+            title="Enforce wire contract & hazard mitigation",
+            body="Spec-Ref: CONTRACT-001\nSpec-Ref: HAZ-001\n",
+            mode="greenlit-cloud",
+            files=["backend/app/wire.py"],
+            repo_dir=self.repo_root,
+            default_branch="main",
+            workflow_mode="spec_first",
+            spec_first_tiers=("core", "service"),
+            tracker=tr,
+        )
+        # Exempt tier ("eval" not in ("core", "service")) passes without Spec-Ref
+        i_exempt_tier = create_issue(
+            "local",
+            self.single_cfg,
+            "",
+            title="Add eval benchmark",
+            body="Exploratory eval metric",
+            mode="greenlit-cloud",
+            files=["src/eval/bench.py"],
+            repo_dir=self.repo_root,
+            default_branch="main",
+            workflow_mode="spec_first",
+            spec_first_tiers=("core", "service"),
+            tracker=tr,
+        )
+        # Exempt Profile B area:frontend ("interface" tier not in ("core", "service")) passes without Spec-Ref
+        i_exempt_area = create_issue(
+            "local",
+            self.mono_cfg,
+            "",
+            title="Polish frontend layout",
+            body="UI tweak",
+            mode="greenlit-cloud",
+            areas=["area:frontend"],
+            repo_dir=self.repo_root,
+            default_branch="main",
+            workflow_mode="spec_first",
+            spec_first_tiers=("core", "service"),
+            tracker=tr,
+        )
+        # Non-normative research path (unmapped in system_graph.json) passes even when spec_first_tiers=()
+        i_research = create_issue(
+            "local",
+            self.single_cfg,
+            "",
+            title="Run offline ablation script",
+            body="Research exploration",
+            mode="greenlit-cloud",
+            files=["scripts/research_ablation.py"],
+            repo_dir=self.repo_root,
+            default_branch="main",
+            workflow_mode="spec_first",
+            spec_first_tiers=(),
+            tracker=tr,
+        )
+
+        # When spec_first_tiers is empty (), "eval" node IS governed and requires Spec-Ref
+        err_all_tiers = validate_spec_first_issue_ref(
+            tr.get_issue(i_exempt_tier["id"]),
+            repo_root=self.repo_root,
+            cfg=self.single_cfg,
+            default_branch="main",
+            workflow_mode="spec_first",
+            spec_first_tiers=(),
+        )
+        self.assertIsNotNone(err_all_tiers)
+        self.assertIn("[SpecFirstMissingRef]", str(err_all_tiers))
+
+        # Verify getattr(cfg.spec, "workflow_mode" / "spec_first_tiers") seamless integration without explicit kwargs
+        spec_fields = dataclasses.asdict(self.single_cfg.spec)
+        spec_fields["workflow_mode"] = "spec_first"
+        spec_fields["spec_first_tiers"] = ("core", "service")
+        cfg_with_spec_first = dataclasses.replace(self.single_cfg, spec=types.SimpleNamespace(**spec_fields))
+
+        for issue_id, cfg_obj, br_name in (
+            (i_cap["id"], cfg_with_spec_first, "feat/cap1"),
+            (i_contract_haz["id"], self.mono_cfg, "feat/wire"),
+            (i_exempt_tier["id"], cfg_with_spec_first, "feat/eval"),
+            (i_exempt_area["id"], self.mono_cfg, "feat/ui"),
+            (i_research["id"], cfg_with_spec_first, "feat/research"),
+        ):
+            kw = (
+                {"workflow_mode": "spec_first", "spec_first_tiers": ("core", "service")}
+                if cfg_obj is self.mono_cfg
+                else {}
+            )
+            claimed = claim_issue(
+                "local",
+                cfg_obj,
+                "",
+                issue_number=issue_id,
+                branch=br_name,
+                repo_dir=self.repo_root,
+                default_branch="main",
+                tracker=tr,
+                **kw,
+            )
+            self.assertEqual(claimed["claimed_label"], "in-progress:cloud")
 
 
 if __name__ == "__main__":
