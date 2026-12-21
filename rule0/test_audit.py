@@ -1,11 +1,14 @@
-"""Pure-stdlib unit-test timing bloat & inefficiency checker (`rule0-test-audit`).
+"""Pure-stdlib unit-test timing bloat, anti-tautology & diff-weakening checker (`rule0-test-audit`).
 
 Supports:
   - Timed Python `unittest` execution (`--run-unittest`)
   - Polyglot JUnit XML timing ingestion (`--junit-xml`, e.g. pytest, Vitest, Jest, Go, Cargo)
   - Timing budget caps & atomic baseline regression ratchets (`--baseline`, `--write-baseline`)
-  - Static AST anti-pattern checks (`--check-static`): sleeps, wait-polling loops, sequential
-    Python subprocess loops, and excessive subprocess spawns per test
+  - Static AST anti-pattern & quality checks (`--check-static`): sleeps, wait-polling loops,
+    sequential Python subprocess loops, excessive subprocess spawns per test, zero-assertion
+    tests (`[TestNoAssertion]`), and mock-echo tautologies (`[TestMockTautology]`)
+  - Git diff assertion-weakening & test-skip/deletion guard (`--check-diff --base-ref <ref>`,
+    `[TestAssertionWeakened]`) and `DEC-012`-compatible JSON hotspot export (`--json`)
 """
 
 from __future__ import annotations
@@ -35,6 +38,11 @@ if __package__ in (None, ""):
     if _THIS_ROOT not in sys.path:
         sys.path.insert(0, _THIS_ROOT)
 
+from rule0._guard_test_quality import (
+    audit_test_diff,
+    audit_test_quality_static,
+    summarize_rule_counts,
+)
 from rule0.config import DEFAULT_SKIP_DIRS, ProjectConfig, infer_friction_source, load_config, record_friction_event
 
 _RULE0_OK_RE = re.compile(r"#\s*rule0-ok\s*:\s*\S+", re.IGNORECASE)
@@ -622,7 +630,7 @@ def audit_test_files_static(
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Pure-stdlib unit-test timing bloat & inefficiency checker (unittest + JUnit XML + static AST)."
+        description="Pure-stdlib unit-test timing bloat, anti-tautology & diff assertion-weakening checker."
     )
     parser.add_argument("--repo-root", type=str, default=None, help="Target repository root")
     parser.add_argument("--config", type=str, default=None, help="Explicit path to rule0.json")
@@ -630,7 +638,27 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--test-dir", action="append", default=[], help="Test directory relative to repo root (repeatable)")
     parser.add_argument("--pattern", type=str, default=None, help="unittest discovery filename pattern")
     parser.add_argument("--junit-xml", action="append", default=[], help="JUnit XML report path to analyze (repeatable)")
-    parser.add_argument("--check-static", action="store_true", help="Statically scan tests for timing anti-patterns")
+    parser.add_argument(
+        "--check-static",
+        action="store_true",
+        help="Statically scan tests for timing anti-patterns, zero assertions, and mock-echo tautologies",
+    )
+    parser.add_argument(
+        "--check-diff",
+        action="store_true",
+        help="Check test diffs against --base-ref for deleted tests, added skips, and weakened assertions",
+    )
+    parser.add_argument(
+        "--base-ref",
+        type=str,
+        default=None,
+        help="Base Git ref for --check-diff (compared via git merge-base <base-ref> HEAD)",
+    )
+    parser.add_argument(
+        "--allow-test-deletion",
+        action="store_true",
+        help="Allow intentional test_* deletions under --check-diff while still recording deletion hotspots",
+    )
     parser.add_argument("--max-total-s", type=float, default=None, help="Override test_audit.max_total_seconds")
     parser.add_argument("--max-test-s", type=float, default=None, help="Override test_audit.max_test_seconds")
     parser.add_argument("--top-n", type=int, default=None, help="Number of slowest tests to report")
@@ -640,6 +668,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--min-regression-delta-s", type=float, default=None, help="Override minimum regression delta (s)")
     parser.add_argument("--fail-on-budget", action="store_true", help="Exit 1 when timing budget or regression checks fail")
     parser.add_argument("--fail-on-static", action="store_true", help="Exit 1 when static test anti-patterns are found")
+    parser.add_argument("--fail-on-diff", action="store_true", help="Exit 1 when diff test-weakening violations are found")
     parser.add_argument("--json", action="store_true", help="Emit structured JSON output")
     return parser
 
@@ -664,6 +693,44 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 1
 
 
+def _merge_hotspots(
+    quality_report: Optional[Mapping[str, Any]],
+    diff_report: Optional[Mapping[str, Any]],
+) -> Dict[str, Any]:
+    q_hot = quality_report["hotspots"] if quality_report is not None else {}
+    d_hot = diff_report["hotspots"] if diff_report is not None else {}
+
+    attention: List[Dict[str, Any]] = []
+    seen_att: set[Tuple[Any, ...]] = set()
+    for src_list in (d_hot.get("attention_hotspots") or (), q_hot.get("attention_hotspots") or ()):
+        if diff_report is not None and src_list is q_hot.get("attention_hotspots"):
+            # When `--check-diff` is active, keep top-level attention_hotspots diff-scoped for DEC-012 receipts
+            continue
+        for item in src_list:
+            sig = (item.get("kind"), item.get("path"), item.get("line"), item.get("symbol"), item.get("detail"))
+            if sig not in seen_att:
+                seen_att.add(sig)
+                attention.append(dict(item))
+
+    return {
+        "rule0_ok_exemptions": list(q_hot.get("rule0_ok_exemptions") or ()),
+        "added_rule0_ok_exemptions": list(d_hot.get("added_rule0_ok_exemptions") or ()),
+        "skipped_tests": list(
+            d_hot.get("skipped_tests")
+            if diff_report is not None
+            else (q_hot.get("skipped_tests") or ())
+        ),
+        "deleted_tests": list(d_hot.get("deleted_tests") or ()),
+        "mock_targets": list(
+            d_hot.get("mock_targets")
+            if diff_report is not None
+            else (q_hot.get("mock_targets") or ())
+        ),
+        "assertion_deltas": list(d_hot.get("assertion_deltas") or ()),
+        "attention_hotspots": attention,
+    }
+
+
 def _execute_cli_audit(
     root: Path,
     args: argparse.Namespace,
@@ -673,10 +740,13 @@ def _execute_cli_audit(
     tcfg = cfg.test_audit
 
     junit_inputs = list(args.junit_xml) if args.junit_xml else list(tcfg.junit_xml_paths)
-    has_action = bool(args.run_unittest or junit_inputs or args.check_static)
+    has_action = bool(args.run_unittest or junit_inputs or args.check_static or args.check_diff)
     if not has_action:
         parser.print_help()
         return 0
+
+    if args.check_diff and not (args.base_ref and str(args.base_ref).strip()):
+        raise ValueError("--check-diff requires --base-ref <ref>")
 
     eff_test_dirs = tuple(args.test_dir) if args.test_dir else tcfg.test_dirs
     eff_pattern = args.pattern if args.pattern is not None else tcfg.unittest_pattern
@@ -757,8 +827,10 @@ def _execute_cli_audit(
         exit_code = 1
 
     static_violations: List[str] = []
+    quality_violations: List[str] = []
+    quality_report: Optional[Dict[str, Any]] = None
     if args.check_static:
-        static_violations = audit_test_files_static(
+        timing_static = audit_test_files_static(
             root,
             test_dirs=eff_test_dirs,
             skip_dirs=cfg.rule0.skip_dirs,
@@ -766,11 +838,50 @@ def _execute_cli_audit(
             max_sleep_seconds=tcfg.max_sleep_seconds,
             max_subprocesses_per_test=tcfg.max_subprocesses_per_test,
         )
+        quality_report = audit_test_quality_static(
+            root,
+            test_dirs=eff_test_dirs,
+            skip_dirs=cfg.rule0.skip_dirs,
+            strict_src_dirs=cfg.rule0.strict_src_dirs,
+            scan_dirs=cfg.rule0.scan_dirs,
+        )
+        quality_violations = list(quality_report["violations"])
+        seen_parse_errs = {v.split(":", 1)[0] for v in timing_static if v.startswith("[TestAuditParseError]")}
+        static_violations = list(timing_static) + [
+            v
+            for v in quality_violations
+            if not (v.startswith("[TestAuditParseError]") and v.split(":", 1)[0] in seen_parse_errs)
+        ]
         if args.fail_on_static and static_violations:
             exit_code = 1
 
+    diff_violations: List[str] = []
+    diff_report: Optional[Dict[str, Any]] = None
+    if args.check_diff:
+        diff_report = audit_test_diff(
+            root,
+            base_ref=str(args.base_ref).strip(),
+            test_dirs=eff_test_dirs,
+            skip_dirs=cfg.rule0.skip_dirs,
+            strict_src_dirs=cfg.rule0.strict_src_dirs,
+            scan_dirs=cfg.rule0.scan_dirs,
+            allow_test_deletion=bool(args.allow_test_deletion),
+        )
+        diff_violations = list(diff_report["violations"])
+        if args.fail_on_diff and diff_violations:
+            exit_code = 1
+
+    all_rule_messages: List[str] = [
+        *static_violations,
+        *diff_violations,
+        *(budget_report["violations"] if budget_report is not None else ()),
+    ]
+    counts_by_rule = summarize_rule_counts(all_rule_messages)
+    hotspots = _merge_hotspots(quality_report, diff_report)
+
     combined_failures = [msg for s in summaries for msg in s["failure_messages"]]
     payload: Dict[str, Any] = {
+        "ok": exit_code == 0,
         "repo_root": str(root),
         "tests_ok": combined_ok,
         "tests_run": sum(int(s["tests_run"]) for s in summaries),
@@ -781,6 +892,17 @@ def _execute_cli_audit(
         "failure_messages": combined_failures,
         "budget": budget_report,
         "static_violations": static_violations,
+        "quality_violations": quality_violations,
+        "diff_violations": diff_violations,
+        "no_assertion_violations": list(quality_report["no_assertion_violations"]) if quality_report else [],
+        "mock_tautology_violations": list(quality_report["mock_tautology_violations"]) if quality_report else [],
+        "assertion_weakened_violations": (
+            list(diff_report["assertion_weakened_violations"]) if diff_report else []
+        ),
+        "counts_by_rule": counts_by_rule,
+        "hotspots": hotspots,
+        "base_ref": diff_report["base_ref"] if diff_report is not None else args.base_ref,
+        "merge_base": diff_report["merge_base"] if diff_report is not None else None,
     }
 
     if args.json:
@@ -805,10 +927,16 @@ def _execute_cli_audit(
                 for v in static_violations:
                     print(f"STATIC VIOLATION: {v}")
             else:
-                print(f"OK: 0 static test inefficiency violations in {root}")
+                print(f"OK: 0 static test inefficiency or quality violations in {root}")
+        if args.check_diff:
+            if diff_violations:
+                for v in diff_violations:
+                    print(f"DIFF VIOLATION: {v}")
+            else:
+                print(f"OK: 0 diff test-weakening violations in {root} (base={args.base_ref})")
 
-    if summaries or args.check_static:
-        ta_msgs: List[str] = list(static_violations)
+    if summaries or args.check_static or args.check_diff:
+        ta_msgs: List[str] = [*static_violations, *diff_violations]
         if budget_report is not None and not budget_report["ok"]:
             ta_msgs.extend(budget_report["violations"])
         if not combined_ok:
