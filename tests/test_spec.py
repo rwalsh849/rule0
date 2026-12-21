@@ -2147,6 +2147,76 @@ class TestSpecGuard(unittest.TestCase):
                 any("bad_rel.py" in v and "forbidden_pkg" in v for v in viols), viols
             )
 
+    def test_spec_graph_imports_deduplicates_base_mod_and_alias_while_preserving_multi_target(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write_valid_spec_fixture(root, with_ledger=False)
+            (root / ".agents").mkdir(exist_ok=True)
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "rule0": {"scan_dirs": ["src", "backend"], "strict_src_dirs": ["src", "backend"]},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            nodes = [
+                ("caller", "core", ["serving_api", "worker_jobs", "secret_mod"], ["CAP-001"], ["src/caller/**"]),
+                ("serving_api", "runtime", [], [], ["backend/app/**"]),
+                ("worker_jobs", "domain", [], [], ["backend/workers/**", "src/offline/**"]),
+                ("secret_mod", "infra", [], [], ["src/secret_mod.py", "backend/__init__.py"]),
+            ]
+            (root / "spec" / "architecture" / "system_graph.json").write_text(
+                json.dumps(
+                    {
+                        "nodes": [
+                            {
+                                "id": nid,
+                                "name": nid,
+                                "tier": tier,
+                                "purpose": nid,
+                                "depends_on": [],
+                                "forbidden_deps": fdeps,
+                                "capabilities": caps,
+                                "module_globs": globs,
+                            }
+                            for nid, tier, fdeps, caps, globs in nodes
+                        ]
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            for rel_dir in ("src/caller", "src/offline", "backend/app", "backend/workers"):
+                (root / rel_dir).mkdir(parents=True)
+            for pkg in ("src", "src/caller", "src/offline", "backend", "backend/app", "backend/workers"):
+                (root / pkg / "__init__.py").write_text("", encoding="utf-8")
+            (root / "backend" / "app" / "server.py").write_text("APP = 1\n", encoding="utf-8")
+            (root / "backend" / "app" / "routes.py").write_text("ROUTES = 1\n", encoding="utf-8")
+            (root / "backend" / "workers" / "queue.py").write_text("Q = 1\n", encoding="utf-8")
+            (root / "src" / "offline" / "trainer.py").write_text("T = 1\n", encoding="utf-8")
+            (root / "src" / "secret_mod.py").write_text("KEY = 'k'\n", encoding="utf-8")
+            (root / "src" / "caller" / "bad.py").write_text(
+                "from backend.app import server\n"
+                "from backend.app import server, routes\n"
+                "from ..offline import trainer\n"
+                "from backend import app, workers\n"
+                "from src.secret_mod import KEY\n"
+                "from backend.app import *\n",
+                encoding="utf-8",
+            )
+            viols = audit_spec_graph_imports(root)
+            self.assertEqual(len(viols), 8, viols)
+            self.assertIn("bad.py:1 (node 'caller') imports `backend.app.server` (node 'serving_api')", viols[0])
+            self.assertIn("bad.py:2 (node 'caller') imports `backend.app.server` (node 'serving_api')", viols[1])
+            self.assertIn("bad.py:3 (node 'caller') imports `src.offline.trainer` (node 'worker_jobs')", viols[2])
+            self.assertIn("bad.py:4 (node 'caller') imports `backend` (node 'secret_mod')", viols[3])
+            self.assertIn("bad.py:4 (node 'caller') imports `backend.app` (node 'serving_api')", viols[4])
+            self.assertIn("bad.py:4 (node 'caller') imports `backend.workers` (node 'worker_jobs')", viols[5])
+            self.assertIn("bad.py:5 (node 'caller') imports `src.secret_mod` (node 'secret_mod')", viols[6])
+            self.assertIn("bad.py:6 (node 'caller') imports `backend.app` (node 'serving_api')", viols[7])
+
 
 if __name__ == "__main__":
     unittest.main()
