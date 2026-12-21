@@ -1,0 +1,237 @@
+{
+  "schema_version": "1.0",
+  "suite": "config_validation",
+  "description": "Declarative conformance cases for .agents/rule0.json manifest validation (spec/schemas/rule0_config.schema.json).",
+  "cases": [
+    {
+      "id": "cfg-valid-minimal",
+      "description": "Minimal valid manifest specifying only schema_version '1.0'.",
+      "input": {
+        "schema_version": "1.0"
+      },
+      "expected": {
+        "ok": true,
+        "agents_md_max_bytes": 24000,
+        "tracker_backend": "github",
+        "workflow_mode": "iterative"
+      }
+    },
+    {
+      "id": "cfg-valid-full-sections",
+      "description": "Valid manifest configuring rule0 ratchet caps, queue backend, spec_first workflow, and test_audit.",
+      "input": {
+        "schema_version": "1.0",
+        "repo_name": "sample-service",
+        "rule0": {
+          "scan_dirs": ["src", "scripts"],
+          "strict_src_dirs": ["src"],
+          "check_dockerignore_airgap": true,
+          "check_subprocess_timeout": true,
+          "max_module_lines": 1200,
+          "ratchet_caps": {
+            "broad_except": 2,
+            "silent_swallower": 0
+          }
+        },
+        "queue": {
+          "tracker_backend": "local",
+          "integration_branch": "integrate/train",
+          "drift_cap_prs": 10
+        },
+        "spec": {
+          "workflow_mode": "spec_first",
+          "spec_first_tiers": ["core", "domain"],
+          "source_extensions": [".py", ".ts"]
+        },
+        "test_audit": {
+          "max_total_seconds": 30.0,
+          "top_n": 5
+        }
+      },
+      "expected": {
+        "ok": true,
+        "tracker_backend": "local",
+        "workflow_mode": "spec_first",
+        "max_module_lines": 1200
+      }
+    },
+    {
+      "id": "cfg-valid-omitted-schema-version-defaults",
+      "description": "Omitting schema_version defaults to '1.0' in load_config (backwards-compatible default).",
+      "input": {
+        "repo_name": "no-version"
+      },
+      "expected": {
+        "ok": true,
+        "agents_md_max_bytes": 24000
+      }
+    },
+    {
+      "id": "cfg-invalid-blank-schema-version",
+      "description": "Blank schema_version fails closed with ConfigError.",
+      "input": {
+        "schema_version": ""
+      },
+      "expected": {
+        "ok": false,
+        "error_contains": "schema_version"
+      }
+    },
+    {
+      "id": "cfg-invalid-unknown-schema-version",
+      "description": "Unsupported schema_version fails closed.",
+      "input": {
+        "schema_version": "9.9"
+      },
+      "expected": {
+        "ok": false,
+        "error_contains": "schema_version"
+      }
+    },
+    {
+      "id": "cfg-invalid-unknown-top-level-key",
+      "description": "Unknown top-level key fails closed (additionalProperties: false).",
+      "input": {
+        "schema_version": "1.0",
+        "unknown_section": {}
+      },
+      "expected": {
+        "ok": false,
+        "error_contains": "unknown_section"
+      }
+    },
+    {
+      "id": "cfg-invalid-unknown-rule0-key",
+      "description": "Unknown key inside rule0 section fails closed.",
+      "input": {
+        "schema_version": "1.0",
+        "rule0": {
+          "bogus_flag": true
+        }
+      },
+      "expected": {
+        "ok": false,
+        "error_contains": "bogus_flag"
+      }
+    },
+    {
+      "id": "cfg-invalid-agents-md-budget-too-small",
+      "description": "agents_md_max_bytes below minimum 1024 fails closed.",
+      "input": {
+        "schema_version": "1.0",
+        "rule0": {
+          "agents_md_max_bytes": 512
+        }
+      },
+      "expected": {
+        "ok": false,
+        "error_contains": "agents_md_max_bytes"
+      }
+    },
+    {
+      "id": "cfg-invalid-unknown-ratchet-category",
+      "description": "Unknown category name in rule0.ratchet_caps fails closed.",
+      "input": {
+        "schema_version": "1.0",
+        "rule0": {
+          "ratchet_caps": {
+            "not_a_real_category": 1
+          }
+        }
+      },
+      "expected": {
+        "ok": false,
+        "error_contains": "not_a_real_category"
+      }
+    },
+    {
+      "id": "cfg-invalid-negative-ratchet-cap",
+      "description": "Negative ratchet cap integer fails closed.",
+      "input": {
+        "schema_version": "1.0",
+        "rule0": {
+          "ratchet_caps": {
+            "broad_except": -1
+          }
+        }
+      },
+      "expected": {
+        "ok": false,
+        "error_contains": "broad_except"
+      }
+    },
+    {
+      "id": "cfg-invalid-bool-ratchet-cap",
+      "description": "Boolean value in ratchet_caps fails closed rather than coercing to 0/1.",
+      "input": {
+        "schema_version": "1.0",
+        "rule0": {
+          "ratchet_caps": {
+            "broad_except": true
+          }
+        }
+      },
+      "expected": {
+        "ok": false,
+        "error_contains": "broad_except"
+      }
+    },
+    {
+      "id": "cfg-invalid-tracker-backend",
+      "description": "Unknown queue.tracker_backend enum value fails closed.",
+      "input": {
+        "schema_version": "1.0",
+        "queue": {
+          "tracker_backend": "jira"
+        }
+      },
+      "expected": {
+        "ok": false,
+        "error_contains": "tracker_backend"
+      }
+    },
+    {
+      "id": "cfg-invalid-workflow-mode",
+      "description": "Unknown spec.workflow_mode enum value fails closed.",
+      "input": {
+        "schema_version": "1.0",
+        "spec": {
+          "workflow_mode": "yolo"
+        }
+      },
+      "expected": {
+        "ok": false,
+        "error_contains": "workflow_mode"
+      }
+    },
+    {
+      "id": "cfg-invalid-overlapping-split-audit-phases",
+      "description": "Overlapping split_audit_required_phases and split_audit_exempt_phases fail closed.",
+      "input": {
+        "schema_version": "1.0",
+        "ledger": {
+          "split_audit_required_phases": ["train", "eval"],
+          "split_audit_exempt_phases": ["eval", "infra"]
+        }
+      },
+      "expected": {
+        "ok": false,
+        "error_contains": "split_audit"
+      }
+    },
+    {
+      "id": "cfg-invalid-max-module-lines-too-small",
+      "description": "rule0.max_module_lines below minimum 50 fails closed.",
+      "input": {
+        "schema_version": "1.0",
+        "rule0": {
+          "max_module_lines": 10
+        }
+      },
+      "expected": {
+        "ok": false,
+        "error_contains": "max_module_lines"
+      }
+    }
+  ]
+}

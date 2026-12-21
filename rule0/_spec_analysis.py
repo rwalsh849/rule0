@@ -23,6 +23,7 @@ from rule0._spec_pending import (
     resolve_merge_base,
     resolve_pending_dir,
 )
+from rule0._spec_parity import validate_verification_test_refs
 from rule0._spec_yaml import (
     SpecGuardError,
     ensure_path_inside_root,
@@ -837,6 +838,8 @@ def render_context_markdown(ctx: Mapping[str, Any]) -> str:
                 lines.append(f"  - mitigated_by_decisions: {', '.join(haz['mitigated_by_decisions'])}")
             if haz.get("verification_tests"):
                 lines.append(f"  - verification_tests: {', '.join(haz['verification_tests'])}")
+            if haz.get("negative_verification_tests"):
+                lines.append(f"  - negative_verification_tests: {', '.join(haz['negative_verification_tests'])}")
             if haz.get("reopen_triggers"):
                 lines.append(f"  - reopen_triggers: {'; '.join(haz['reopen_triggers'])}")
             if haz.get("tracking_issues"):
@@ -2036,23 +2039,43 @@ def audit_accepted_spec_amendments_impl(
             kind == "hazard" and old_status == "open" and new_status == "mitigated"
         ):
             vtests = list(entry.get("verification_tests") or ())
+            neg_vtests = list(entry.get("negative_verification_tests") or ())
             if not vtests:
                 errors.append(f"[SpecVerificationTests] {rel} ({doc_id}): transitioning {old_status!r} -> {new_status!r} requires non-empty existing 'verification_tests'")
             else:
-                for t_ref in vtests:
-                    try:
-                        resolved_t = resolve_inside_root(t_ref, root, field="verification_tests", source=rel)
-                    except SpecGuardError as exc:
-                        errors.append(f"[SpecVerificationTests] {exc}")
-                        continue
-                    if not resolved_t.is_file():
-                        errors.append(f"[SpecVerificationTests] {rel} ({doc_id}): verification_test does not exist: {t_ref!r}")
+                validate_verification_test_refs(
+                    vtests, repo_root=root, rel=rel, prefix="[SpecVerificationTests]", field="verification_tests", errors=errors
+                )
+            if (kind == "hazard" and new_status == "mitigated") or (
+                kind == "decision" and old_status == "provisional" and new_status == "accepted" and entry.get("anti_specs")
+            ):
+                if not neg_vtests:
+                    errors.append(
+                        f"[SpecVerificationTests] [SpecNegativeVerificationTest] {rel} ({doc_id}): "
+                        f"transitioning {old_status!r} -> {new_status!r} requires non-empty 'negative_verification_tests' "
+                        "(node IDs with negative assertions)"
+                    )
+            if neg_vtests:
+                validate_verification_test_refs(
+                    neg_vtests,
+                    repo_root=root,
+                    rel=rel,
+                    prefix="[SpecVerificationTests]",
+                    field="negative_verification_tests",
+                    errors=errors,
+                    require_node_id=True,
+                    require_negative_assertion=True,
+                )
             ev_refs = list(entry.get("evidence_refs") or ())
             if kind == "decision" and not ev_refs:
                 errors.append(f"[SpecVerificationTests] {rel} ({doc_id}): transitioning 'provisional' -> 'accepted' requires non-empty 'evidence_refs'")
-            conformance_promotions.append(
-                {"id": doc_id, "kind": kind, "path": rel, "from_status": old_status, "to_status": new_status, "verification_tests": vtests, "evidence_refs": ev_refs}
-            )
+            promo_entry: Dict[str, Any] = {
+                "id": doc_id, "kind": kind, "path": rel, "from_status": old_status, "to_status": new_status,
+                "verification_tests": vtests, "evidence_refs": ev_refs,
+            }
+            if neg_vtests:
+                promo_entry["negative_verification_tests"] = neg_vtests
+            conformance_promotions.append(promo_entry)
             continue
 
         if kind in ("capability", "decision") and old_status == "accepted":

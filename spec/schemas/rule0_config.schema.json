@@ -61,7 +61,10 @@
         "mutating_release_patterns": { "type": "array", "items": { "type": "string" }, "default": [] },
         "full_sweep_patterns": { "type": "array", "items": { "type": "string" }, "default": [] },
         "check_subprocess_timeout": { "type": "boolean", "default": false },
-        "max_module_lines": { "type": ["integer", "null"], "minimum": 50, "default": null }
+        "max_module_lines": { "type": ["integer", "null"], "minimum": 50, "default": null },
+        "friction_telemetry": { "type": "boolean", "default": false },
+        "friction_thrash_threshold": { "type": "integer", "minimum": 1, "default": 5 },
+        "friction_thrash_window_minutes": { "type": "integer", "minimum": 1, "default": 15 }
       }
     },
     "queue": {

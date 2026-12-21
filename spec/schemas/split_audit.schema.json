@@ -1,0 +1,113 @@
+{
+  "title": "Split-Leakage Audit Provenance Block (split_audit)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "zero_leakage_verified",
+    "hash_algorithm",
+    "train_count",
+    "eval_count",
+    "train_groups",
+    "eval_groups",
+    "train_split_manifest_sha256",
+    "eval_split_manifest_sha256",
+    "content_hash_overlaps",
+    "group_overlaps",
+    "perceptual_overlaps",
+    "overlap_samples",
+    "issues",
+    "audit_sha256"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "enum": ["1.0"]
+    },
+    "zero_leakage_verified": {
+      "type": "boolean",
+      "description": "True if and only if zero leakage overlaps and zero structural audit issues were detected."
+    },
+    "hash_algorithm": {
+      "type": "string",
+      "enum": ["sha256", "md5"]
+    },
+    "train_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "eval_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "train_groups": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "description": "Sorted unique group keys present in the training split."
+    },
+    "eval_groups": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "description": "Sorted unique group keys present in the evaluation split."
+    },
+    "train_split_manifest_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Canonical sorted-key JSON SHA-256 over sorted (group, content_hash) pairs in the train split."
+    },
+    "eval_split_manifest_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Canonical sorted-key JSON SHA-256 over sorted (group, content_hash) pairs in the eval split."
+    },
+    "content_hash_overlaps": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "group_overlaps": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "perceptual_overlaps": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "overlap_samples": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["content", "groups", "perceptual"],
+      "properties": {
+        "content": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "groups": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "perceptual": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["train", "eval", "distance"],
+            "properties": {
+              "train": { "type": "string" },
+              "eval": { "type": "string" },
+              "distance": { "type": "integer", "minimum": 0 }
+            }
+          }
+        }
+      }
+    },
+    "issues": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "audit_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Unkeyed canonical JSON SHA-256 over all fields in this object except audit_sha256."
+    }
+  }
+}

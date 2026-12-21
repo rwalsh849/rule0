@@ -1,0 +1,99 @@
+{
+  "title": "Locked Checkpoint Vault Manifest (locked_checkpoints.json)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "suite", "locks"],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "enum": ["1.0"]
+    },
+    "suite": {
+      "type": "string",
+      "description": "Logical benchmark/experiment suite name owning this manifest."
+    },
+    "locks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schema_version",
+          "lock_id",
+          "locked_at_utc",
+          "suite",
+          "component",
+          "run_id",
+          "git_commit_sha",
+          "git_branch",
+          "git_tree_dirty",
+          "notes",
+          "metrics_snapshot",
+          "artifacts",
+          "code_files",
+          "content_sha256"
+        ],
+        "properties": {
+          "schema_version": { "type": "string", "enum": ["1.0"] },
+          "lock_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{1,127}$"
+          },
+          "locked_at_utc": { "type": "string" },
+          "suite": { "type": "string" },
+          "component": { "type": "string" },
+          "run_id": { "type": "string", "minLength": 1 },
+          "git_commit_sha": { "type": "string" },
+          "git_branch": { "type": "string" },
+          "git_tree_dirty": { "type": "boolean" },
+          "notes": { "type": "string" },
+          "metrics_snapshot": { "type": "object" },
+          "artifacts": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["repo_relpath", "vault_relpath", "sha256", "size_bytes"],
+              "properties": {
+                "repo_relpath": { "type": "string", "minLength": 1 },
+                "vault_relpath": { "type": "string", "minLength": 1 },
+                "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+                "size_bytes": { "type": "integer", "minimum": 0 }
+              }
+            }
+          },
+          "code_files": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["repo_relpath", "vault_relpath", "sha256", "size_bytes"],
+              "properties": {
+                "repo_relpath": { "type": "string", "minLength": 1 },
+                "vault_relpath": { "type": "string", "minLength": 1 },
+                "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+                "size_bytes": { "type": "integer", "minimum": 0 }
+              }
+            }
+          },
+          "train_groups": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 },
+            "description": "Optional sorted unique training group keys sealed inside content_sha256 for offline disjointness checks."
+          },
+          "train_split_manifest_sha256": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Optional digest of training split manifest sealed inside content_sha256."
+          },
+          "content_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "Unkeyed canonical JSON SHA-256 over all fields in this lock entry except content_sha256."
+          }
+        }
+      }
+    }
+  }
+}

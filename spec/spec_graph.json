@@ -103,67 +103,67 @@
     {
       "anti_spec": "Never certify compliance snapshots from a dirty working tree by default",
       "decision_id": "DEC-007",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never include wall-clock timestamps inside spec_tree_sha256 (break reproducibility across re-exports of the same commit)",
       "decision_id": "DEC-007",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never overload a single version field for spec content identity, human baseline label, and rule0/schema tooling version",
       "decision_id": "DEC-007",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never rely on a hand-maintained spec_version without fail-closed verification of spec_tree_sha256 against the corresponding spec-v* Git tag",
       "decision_id": "DEC-007",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never hardcode fragile regex parsers in rule0/ to approximate non-Python ASTs",
       "decision_id": "DEC-008",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never require reading rule0/*.py source code to implement or pass spec/conformance/ fixtures",
       "decision_id": "DEC-008",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never allow status: mitigated hazards or provisional -> accepted ADRs with non-empty anti_specs to pass parity without negative/failure-mode test coverage",
       "decision_id": "DEC-009",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never duplicate executable spec/conformance/ fixtures outside DEC-008",
       "decision_id": "DEC-009",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never treat file-level test existence alone as proof that a specific invariant or HAZ-* regression test still exists",
       "decision_id": "DEC-009",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never introduce a spec_engine -> guard_engine import to emit friction events",
       "decision_id": "DEC-010",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never log raw shell commands, file contents, source diffs, or credentials inside friction telemetry records",
       "decision_id": "DEC-010",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never present friction counts as an agent optimization score that encourages silencing checks or weakening tests (Goodhart's Law)",
       "decision_id": "DEC-010",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never send remote telemetry, crash reports, or usage analytics outside the local repository",
       "decision_id": "DEC-010",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never accept non-64-hex digests, non-boolean git_dirty values, or mismatched provenance_sha256 self-integrity checksums",
@@ -220,7 +220,9 @@
     {
       "contracts": [
         "spec/contracts/CONTRACT-001-plugin-security.md",
-        "spec/contracts/CONTRACT-002-release-and-upgrade.md"
+        "spec/contracts/CONTRACT-002-release-and-upgrade.md",
+        "spec/contracts/CONTRACT-003-ast-invariants.md",
+        "spec/contracts/CONTRACT-004-hook-protocols.md"
       ],
       "decisions": [
         "DEC-001",
@@ -256,7 +258,9 @@
       "title": "Rule 0 AST/Diff Guard, Air-Gap & Non-Intrusive Advisor"
     },
     {
-      "contracts": [],
+      "contracts": [
+        "spec/contracts/CONTRACT-005-sdid-frontmatter-and-defrag.md"
+      ],
       "decisions": [
         "DEC-001",
         "DEC-002",
@@ -270,7 +274,9 @@
       "owner_node": "spec_engine",
       "path": "spec/capabilities/CAP-003.md",
       "schemas": [
-        "spec/schemas/rule0_config.schema.json"
+        "spec/schemas/rule0_config.schema.json",
+        "spec/schemas/sdid_ack.schema.json",
+        "spec/schemas/spec_graph.schema.json"
       ],
       "source_issues": [
         "111",
@@ -309,7 +315,11 @@
       "id": "CAP-004",
       "owner_node": "ledger_engine",
       "path": "spec/capabilities/CAP-004.md",
-      "schemas": [],
+      "schemas": [
+        "spec/schemas/ledger_row.schema.json",
+        "spec/schemas/locked_checkpoints.schema.json",
+        "spec/schemas/split_audit.schema.json"
+      ],
       "source_issues": [
         "124",
         "13",
@@ -423,7 +433,10 @@
   ],
   "contracts": [
     "spec/contracts/CONTRACT-001-plugin-security.md",
-    "spec/contracts/CONTRACT-002-release-and-upgrade.md"
+    "spec/contracts/CONTRACT-002-release-and-upgrade.md",
+    "spec/contracts/CONTRACT-003-ast-invariants.md",
+    "spec/contracts/CONTRACT-004-hook-protocols.md",
+    "spec/contracts/CONTRACT-005-sdid-frontmatter-and-defrag.md"
   ],
   "coverage": {
     "issue_count": 23,
@@ -930,7 +943,8 @@
         "doc:standards/SDID.md",
         "issue:127",
         "test:tests/test_ledger.py",
-        "test:tests/test_spec.py"
+        "test:tests/test_spec.py",
+        "test:tests/test_spec_snapshot.py"
       ],
       "id": "DEC-007",
       "path": "spec/decisions/DEC-007.md",
@@ -942,8 +956,11 @@
         "127"
       ],
       "source_prs": [],
-      "status": "provisional",
-      "title": "Tamper-Evident SDID Compliance Snapshots & Tag-Verified Spec Versioning"
+      "status": "accepted",
+      "title": "Tamper-Evident SDID Compliance Snapshots & Tag-Verified Spec Versioning",
+      "verification_tests": [
+        "tests/test_spec_snapshot.py"
+      ]
     },
     {
       "anti_specs": [
@@ -955,9 +972,13 @@
       ],
       "evidence_refs": [
         "doc:spec/capabilities/CAP-003.md",
+        "doc:spec/contracts/CONTRACT-003-ast-invariants.md",
+        "doc:spec/contracts/CONTRACT-004-hook-protocols.md",
+        "doc:spec/contracts/CONTRACT-005-sdid-frontmatter-and-defrag.md",
         "doc:spec/decisions/DEC-005.md",
         "doc:standards/SDID.md",
-        "issue:131"
+        "issue:131",
+        "test:tests/test_conformance.py"
       ],
       "id": "DEC-008",
       "path": "spec/decisions/DEC-008.md",
@@ -969,8 +990,11 @@
         "131"
       ],
       "source_prs": [],
-      "status": "provisional",
-      "title": "Clean-Room Multi-Language Specification Contracts & Conformance Suite"
+      "status": "accepted",
+      "title": "Clean-Room Multi-Language Specification Contracts & Conformance Suite",
+      "verification_tests": [
+        "tests/test_conformance.py"
+      ]
     },
     {
       "anti_specs": [
@@ -987,9 +1011,16 @@
         "doc:spec/decisions/DEC-008.md",
         "doc:standards/SDID.md",
         "issue:131",
-        "issue:133"
+        "issue:133",
+        "test:tests/test_spec_parity.py"
       ],
       "id": "DEC-009",
+      "negative_verification_tests": [
+        "tests/test_spec_parity.py::SpecParityUnitTests::test_negative_assertion_heuristics_accept_real_and_reject_happy_path",
+        "tests/test_spec_parity.py::SpecParityUnitTests::test_negative_verification_tests_field_and_hazard_mitigation_dual_profiles",
+        "tests/test_spec_parity.py::SpecParityUnitTests::test_node_resolution_missing_and_path_escape_dual_profiles",
+        "tests/test_spec_parity.py::SpecParityUnitTests::test_provisional_to_accepted_with_anti_specs_requires_negative_tests"
+      ],
       "path": "spec/decisions/DEC-009.md",
       "reopen_triggers": [
         "Non-Python test runners (TypeScript/Vitest, Go testing, Rust cargo test) require structured test-node resolvers beyond Python AST",
@@ -999,8 +1030,15 @@
         "133"
       ],
       "source_prs": [],
-      "status": "provisional",
-      "title": "Three-Way Design-Test-Code Parity — Test-Node AST Traceability, Negative Invariant Checks & Mutation Audit"
+      "status": "accepted",
+      "title": "Three-Way Design-Test-Code Parity — Test-Node AST Traceability, Negative Invariant Checks & Mutation Audit",
+      "verification_tests": [
+        "tests/test_spec_parity.py::SpecParityUnitTests::test_negative_assertion_heuristics_accept_real_and_reject_happy_path",
+        "tests/test_spec_parity.py::SpecParityUnitTests::test_negative_verification_tests_field_and_hazard_mitigation_dual_profiles",
+        "tests/test_spec_parity.py::SpecParityUnitTests::test_node_resolution_missing_and_path_escape_dual_profiles",
+        "tests/test_spec_parity.py::SpecParityUnitTests::test_parse_test_ref_valid_and_invalid",
+        "tests/test_spec_parity.py::SpecParityUnitTests::test_provisional_to_accepted_with_anti_specs_requires_negative_tests"
+      ]
     },
     {
       "anti_specs": [
@@ -1030,8 +1068,11 @@
         "135"
       ],
       "source_prs": [],
-      "status": "provisional",
-      "title": "Opt-In Local Friction Telemetry, Developer Stats & Thrash Circuit-Breaker Advisory"
+      "status": "accepted",
+      "title": "Opt-In Local Friction Telemetry, Developer Stats & Thrash Circuit-Breaker Advisory",
+      "verification_tests": [
+        "tests/test_friction.py"
+      ]
     },
     {
       "anti_specs": [
@@ -1052,6 +1093,14 @@
         "test:tests/test_ledger.py"
       ],
       "id": "DEC-011",
+      "negative_verification_tests": [
+        "tests/test_ledger_env_provenance.py::TestEnvProvenanceProfileA::test_cli_compare_and_verify_flags",
+        "tests/test_ledger_env_provenance.py::TestEnvProvenanceProfileA::test_compare_detects_env_drift_and_layer_diffs",
+        "tests/test_ledger_env_provenance.py::TestEnvProvenanceProfileA::test_opt_in_promoted_gates_and_legacy_backwards_compatibility",
+        "tests/test_ledger_env_provenance.py::TestEnvProvenanceProfileA::test_rejects_malformed_hashes_non_bool_dirty_and_bad_artifacts",
+        "tests/test_ledger_env_provenance.py::TestEnvProvenanceProfileA::test_rejects_tampered_provenance_and_capabilities_sha256",
+        "tests/test_ledger_env_provenance.py::TestEnvProvenanceProfileB::test_monorepo_guard_enforces_opt_in_env_provenance_and_dirty_tree"
+      ],
       "path": "spec/decisions/DEC-011.md",
       "reopen_triggers": [
         "Benchmark suites require hashing remote/external artifact registries beyond local files or precomputed 64-hex digests",
@@ -1064,7 +1113,17 @@
       "status": "accepted",
       "title": "Optional 4-Layer Environment Provenance, Promoted Dirty-Tree Guard & ENV_DRIFT Comparator",
       "verification_tests": [
-        "tests/test_ledger_env_provenance.py"
+        "tests/test_ledger_env_provenance.py::TestEnvProvenanceConfigAndIsolation::test_ledger_config_defaults_and_strict_validation",
+        "tests/test_ledger_env_provenance.py::TestEnvProvenanceConfigAndIsolation::test_ledger_engine_has_zero_internal_imports",
+        "tests/test_ledger_env_provenance.py::TestEnvProvenanceProfileA::test_build_verify_and_roundtrip_upsert_preserves_precision",
+        "tests/test_ledger_env_provenance.py::TestEnvProvenanceProfileA::test_cli_compare_and_verify_flags",
+        "tests/test_ledger_env_provenance.py::TestEnvProvenanceProfileA::test_compare_detects_env_drift_and_layer_diffs",
+        "tests/test_ledger_env_provenance.py::TestEnvProvenanceProfileA::test_opt_in_promoted_gates_and_legacy_backwards_compatibility",
+        "tests/test_ledger_env_provenance.py::TestEnvProvenanceProfileA::test_rejects_malformed_hashes_non_bool_dirty_and_bad_artifacts",
+        "tests/test_ledger_env_provenance.py::TestEnvProvenanceProfileA::test_rejects_tampered_provenance_and_capabilities_sha256",
+        "tests/test_ledger_env_provenance.py::TestEnvProvenanceProfileB::test_monorepo_env_world_watch_paths_directory_and_spec_graph_hash",
+        "tests/test_ledger_env_provenance.py::TestEnvProvenanceProfileB::test_monorepo_guard_enforces_opt_in_env_provenance_and_dirty_tree",
+        "tests/test_ledger_env_provenance.py::TestEnvProvenanceProfileB::test_monorepo_legacy_rows_pass_guard_when_flags_false"
       ]
     }
   ],
@@ -1269,6 +1328,43 @@
       "type": "object"
     },
     {
+      "path": "spec/schemas/ledger_row.schema.json",
+      "properties": [
+        "code_diff_sha256",
+        "finding",
+        "git_branch",
+        "git_commit_sha",
+        "git_tree_dirty",
+        "hypothesis",
+        "metrics",
+        "model_artifact_sha256s",
+        "notes",
+        "outcome",
+        "params",
+        "phase",
+        "run_id",
+        "run_kind",
+        "schema_version",
+        "split_audit",
+        "status",
+        "suite",
+        "timestamp_utc",
+        "title"
+      ],
+      "title": "Experiment Ledger Row Record (ledger.jsonl)",
+      "type": "object"
+    },
+    {
+      "path": "spec/schemas/locked_checkpoints.schema.json",
+      "properties": [
+        "locks",
+        "schema_version",
+        "suite"
+      ],
+      "title": "Locked Checkpoint Vault Manifest (locked_checkpoints.json)",
+      "type": "object"
+    },
+    {
       "path": "spec/schemas/rule0_config.schema.json",
       "properties": [
         "github_repo",
@@ -1287,10 +1383,63 @@
       "type": "object"
     },
     {
+      "path": "spec/schemas/sdid_ack.schema.json",
+      "properties": [
+        "diff_sha256",
+        "no_spec_change",
+        "nodes",
+        "rationale",
+        "source_fragments"
+      ],
+      "title": "SDID No-Spec-Change Acknowledgement Manifest (spec/.sdid_ack.json)",
+      "type": "object"
+    },
+    {
+      "path": "spec/schemas/spec_graph.schema.json",
+      "properties": [
+        "anti_specs",
+        "capabilities",
+        "contracts",
+        "coverage",
+        "decisions",
+        "hazards",
+        "nodes",
+        "pending_decisions",
+        "schema_version",
+        "schemas",
+        "spec_dir"
+      ],
+      "title": "Compiled SDID Spec Graph Index (spec/spec_graph.json)",
+      "type": "object"
+    },
+    {
+      "path": "spec/schemas/split_audit.schema.json",
+      "properties": [
+        "audit_sha256",
+        "content_hash_overlaps",
+        "eval_count",
+        "eval_groups",
+        "eval_split_manifest_sha256",
+        "group_overlaps",
+        "hash_algorithm",
+        "issues",
+        "overlap_samples",
+        "perceptual_overlaps",
+        "schema_version",
+        "train_count",
+        "train_groups",
+        "train_split_manifest_sha256",
+        "zero_leakage_verified"
+      ],
+      "title": "Split-Leakage Audit Provenance Block (split_audit)",
+      "type": "object"
+    },
+    {
       "path": "spec/schemas/system_graph.schema.json",
       "properties": [
         "nodes",
-        "schema_version"
+        "schema_version",
+        "spec_version"
       ],
       "title": "SDID System Architecture Graph (spec/architecture/system_graph.json)",
       "type": "object"
