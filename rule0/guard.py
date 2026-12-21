@@ -447,6 +447,52 @@ def _collect_ast_category_findings(
 
 
 _AUX_SCAN_DIRS: frozenset[str] = frozenset({"tests", "test", "docs", "doc", "examples", "benchmarks"})
+_NOQA_RE = re.compile(r"#\s*noqa\s*:", re.IGNORECASE)
+
+
+def _count_py_files_in_dir(base_dir: Path) -> int:
+    count = 0
+    for dirpath, dirnames, filenames in os.walk(base_dir, followlinks=False):
+        cur_dir = Path(dirpath)
+        dirnames[:] = sorted(d for d in dirnames if not _is_link_or_junction(cur_dir / d))
+        for fn in filenames:
+            if fn.endswith(".py") and not _is_link_or_junction(cur_dir / fn):
+                count += 1
+    return count
+
+
+def _collect_skipped_python_dirs(root: Path, scan_dirs: Sequence[str], skip_dirs: Set[str]) -> Dict[str, int]:
+    """Return sorted ``{rel_dir: py_count}`` for skipped dirs under ``scan_dirs`` containing ``.py`` files."""
+    if not skip_dirs:
+        return {}
+    counts: Dict[str, int] = {}
+    seen_dirs: Set[Path] = set()
+    for raw_dir in scan_dirs:
+        base = (root / raw_dir).resolve()
+        if not base.is_dir():
+            continue
+        for dirpath, dirs, _files in os.walk(base, followlinks=False):
+            cur_dir = Path(dirpath)
+            kept: List[str] = []
+            for d in sorted(dirs):
+                sub = cur_dir / d
+                if _is_link_or_junction(sub):
+                    continue
+                if d in skip_dirs:
+                    resolved = sub.resolve()
+                    if resolved not in seen_dirs:
+                        seen_dirs.add(resolved)
+                        py_count = _count_py_files_in_dir(sub)
+                        if py_count > 0:
+                            try:
+                                rel = resolved.relative_to(root).as_posix()
+                            except ValueError:
+                                rel = str(resolved)
+                            counts[rel] = py_count
+                else:
+                    kept.append(d)
+            dirs[:] = kept
+    return dict(sorted(counts.items()))
 
 
 def _dir_contains_python_file(base_dir: Path, skip_dirs: Set[str]) -> bool:
@@ -497,12 +543,31 @@ def build_brownfield_baseline_report(
     counts_by_category = {cat: len(items) for cat, items in by_category.items()}
 
     dirty_files: Dict[str, Dict[str, int]] = {}
+    flagged_lines_by_file: Dict[str, Set[int]] = {}
     for cat, items in by_category.items():
-        for rel, _msg in items:
+        for rel, msg in items:
             dirty_files.setdefault(rel, {})
             dirty_files[rel][cat] = dirty_files[rel].get(cat, 0) + 1
+            prefix = f"] {rel}:"
+            idx = msg.find(prefix)
+            if idx != -1:
+                line_token = msg[idx + len(prefix) :].split(" ", 1)[0]
+                if line_token.isdigit():
+                    flagged_lines_by_file.setdefault(rel, set()).add(int(line_token))
+
+    noqa_flagged_lines: List[str] = []
+    for rel, line_nos in sorted(flagged_lines_by_file.items()):
+        fp = (root / rel).resolve()
+        try:
+            src_lines = fp.read_text(encoding="utf-8-sig", errors="replace").splitlines()
+        except OSError:
+            continue
+        for ln in sorted(line_nos):
+            if 1 <= ln <= len(src_lines) and _NOQA_RE.search(src_lines[ln - 1]):
+                noqa_flagged_lines.append(f"{rel}:{ln}")
 
     clean_files = [rel for rel in scanned_rels if rel not in dirty_files]
+    skipped_dirs = _collect_skipped_python_dirs(root, r0.scan_dirs, set(r0.skip_dirs))
 
     # Identify clean parent directories (at depth <= 2) whose scanned files all have 0 violations
     dir_files: Dict[str, List[str]] = {}
@@ -537,12 +602,25 @@ def build_brownfield_baseline_report(
                 "Configure `rule0.scan_dirs` and `rule0.strict_src_dirs` in `.agents/rule0.json`."
             )
 
+    migration_hints: List[str] = []
+    if noqa_flagged_lines:
+        sample = ", ".join(noqa_flagged_lines[:5])
+        if len(noqa_flagged_lines) > 5:
+            sample += f" (+{len(noqa_flagged_lines) - 5} more)"
+        migration_hints.append(
+            f"{len(noqa_flagged_lines)} flagged line(s) already carry `# noqa:` ({sample}); "
+            "Rule 0 does NOT waive `# noqa:` — fix the issue or annotate intentional exceptions with `# rule0-ok: <reason>`."
+        )
+
     probes_path = (root / r0.domain_probes_doc).resolve()
     return {
         "repo_root": str(root),
         "configured_scan_dirs": list(r0.scan_dirs),
         "suggested_scan_dirs": suggested_scan_dirs,
+        "skipped_dirs": skipped_dirs,
         "warnings": warnings,
+        "migration_hints": migration_hints,
+        "noqa_flagged_lines": noqa_flagged_lines,
         "total_files_scanned": len(scanned_rels),
         "clean_file_count": len(clean_files),
         "dirty_file_count": len(dirty_files),
@@ -1749,9 +1827,11 @@ def handle_hook_payload(
         if baseline_sha is not None and baseline_sha == diff_sha:
             return {"decision": "stop"}
 
-        continuation_active = bool(payload.get("continuationActive", False))
+        if bool(payload.get("continuationActive", False)):
+            return {"decision": "stop"}
+
         violations = audit_repo_rule0_invariants(root, config=cfg, use_cache=True)
-        if violations and not continuation_active:
+        if violations:
             return {
                 "decision": "continue",
                 "reason": "[Rule 0 AST Gate] Fix structural Rule 0 violations before ending turn:\n- "
@@ -1759,10 +1839,13 @@ def handle_hook_payload(
             }
 
         last_user = str(payload.get("lastUserInput") or "")
-        if _WORKAROUND_AUTH_RE.search(last_user) or continuation_active:
+        if _WORKAROUND_AUTH_RE.search(last_user):
             return {"decision": "stop"}
 
-        diff_violations = audit_diff_rule0_invariants(root, config=cfg)
+        try:
+            diff_violations = audit_diff_rule0_invariants(root, config=cfg)
+        except RuntimeError as exc:
+            return {"decision": "continue", "reason": f"[Rule 0 Diff Fail-Closed] {exc}"}
         if diff_violations:
             return {
                 "decision": "continue",
@@ -1771,8 +1854,14 @@ def handle_hook_payload(
             }
 
         stamp_paths = _resolve_stamp_paths(root, artifact_dir)
-        if any(p.is_file() and p.read_text(encoding="utf-8").strip() == diff_sha for p in stamp_paths):
-            return {"decision": "stop"}
+        for p in stamp_paths:
+            if not p.is_file():
+                continue
+            try:
+                if p.read_text(encoding="utf-8").strip() == diff_sha:
+                    return {"decision": "stop"}
+            except (OSError, UnicodeDecodeError):
+                continue
         for p in stamp_paths:
             try:
                 p.write_text(diff_sha, encoding="utf-8")
@@ -1947,8 +2036,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 f"({report['clean_file_count']} clean, {report['dirty_file_count']} with debt)"
             )
             print("Counts by category:", json.dumps(report["counts_by_category"]))
+            if report.get("skipped_dirs"):
+                print("Skipped directories (with .py files):", json.dumps(report["skipped_dirs"]))
             for warn in report.get("warnings") or ():
                 print(f"WARNING: {warn}")
+            for hint in report.get("migration_hints") or ():
+                print(f"HINT: {hint}")
             if report.get("suggested_scan_dirs"):
                 print("Suggested scan_dirs:", json.dumps(report["suggested_scan_dirs"]))
             print(

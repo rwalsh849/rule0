@@ -2008,6 +2008,128 @@ class TestRule0GuardDualProfile(unittest.TestCase):
             self.assertIn("[LedgerSchemaDrift]", viols_b[0])
             self.assertIn("legacy-outcome-drift", viols_b[0])
 
+    def test_stop_hook_continuation_short_circuit_and_fail_closed_errors(self) -> None:
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            art_dir = root / "_artifacts"
+            art_dir.mkdir()
+            _init_git_repo(root)
+            (root / ".agents").mkdir()
+            (root / "src").mkdir()
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps({"schema_version": "1.0", "rule0": {"scan_dirs": ["src"], "watch_paths": ["src"]}}),
+                encoding="utf-8",
+            )
+            (root / "src" / "app.py").write_text("VALUE = 1\n", encoding="utf-8")
+            _git_commit_all(root, "initial")
+            (root / "src" / "app.py").write_text("VALUE = 2\n", encoding="utf-8")
+
+            base_payload = {
+                "hookEventName": "Stop",
+                "fullyIdle": True,
+                "terminationReason": "NO_TOOL_CALL",
+                "conversationId": "conv-63",
+                "workspacePaths": [str(root)],
+                "artifactDirectoryPath": str(art_dir),
+            }
+
+            # 1. continuationActive=True must short-circuit BEFORE audit_repo_rule0_invariants
+            with patch("rule0.guard.audit_repo_rule0_invariants", side_effect=AssertionError("must not run")) as m_audit:
+                res = handle_hook_payload({**base_payload, "continuationActive": True})
+            self.assertEqual(res, {"decision": "stop"})
+            m_audit.assert_not_called()
+
+            # 2. RuntimeError from audit_diff_rule0_invariants fails closed with valid JSON
+            with patch("rule0.guard.audit_diff_rule0_invariants", side_effect=RuntimeError("git diff exploded")):
+                res_err = handle_hook_payload(base_payload)
+            self.assertEqual(res_err["decision"], "continue")
+            self.assertIn("[Rule 0 Diff Fail-Closed]", res_err["reason"])
+            self.assertIn("git diff exploded", res_err["reason"])
+
+            # 3. Corrupt (non-UTF-8) stamp file must not crash and must fail closed (trigger continue nudge)
+            stamp_file = art_dir / "rule0_audited_diff.sha256"
+            stamp_file.write_bytes(b"\xff\xfe\x80\x81")
+            res_corrupt = handle_hook_payload(base_payload)
+            self.assertEqual(res_corrupt["decision"], "continue")
+            self.assertIn("Rule 0 Cold Diff Audit", res_corrupt["reason"])
+
+            # 4. OSError reading stamp file must not crash and must fail closed
+            orig_read_text = Path.read_text
+
+            def _boom_read(self_path: Path, *args: object, **kwargs: object) -> str:
+                if self_path.name == "rule0_audited_diff.sha256":
+                    raise OSError("permission denied")
+                return orig_read_text(self_path, *args, **kwargs)  # type: ignore[arg-type]
+
+            with patch.object(Path, "read_text", _boom_read):
+                res_oserr = handle_hook_payload(base_payload)
+            self.assertEqual(res_oserr["decision"], "continue")
+            self.assertIn("Rule 0 Cold Diff Audit", res_oserr["reason"])
+
+    def test_baseline_report_skipped_dirs_and_non_waiving_noqa_hint(self) -> None:
+        from contextlib import redirect_stdout
+        import io
+
+        from rule0.guard import main as guard_main
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            (root / ".agents").mkdir()
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps({"schema_version": "1.0", "rule0": {"scan_dirs": ["."], "strict_src_dirs": ["."]}}),
+                encoding="utf-8",
+            )
+            (root / "app.py").write_text(
+                "def run():\n"
+                "    try:\n"
+                "        return 1\n"
+                "    except Exception:  # noqa: PIE-786\n"
+                "        pass\n",
+                encoding="utf-8",
+            )
+            # Skipped dirs WITH .py files (nested and direct)
+            (root / "data" / "ds1").mkdir(parents=True)
+            (root / "data" / "ds2").mkdir(parents=True)
+            (root / "data" / "ds1" / "prepare.py").write_text("X = 1\n", encoding="utf-8")
+            (root / "data" / "ds2" / "prepare.py").write_text("Y = 2\n", encoding="utf-8")
+            (root / "data" / "ds2" / "notes.txt").write_text("ignore\n", encoding="utf-8")
+            # Skipped dirs WITHOUT .py files (empty and non-Python) must NOT be listed
+            (root / "build").mkdir()
+            (root / "dist").mkdir()
+            (root / "dist" / "bundle.js").write_text("console.log(1);\n", encoding="utf-8")
+
+            report = build_brownfield_baseline_report(root)
+            self.assertEqual(report["skipped_dirs"], {"data": 2})
+            # # noqa: must NOT waive violations
+            self.assertEqual(report["counts_by_category"]["broad_except"], 1)
+            self.assertEqual(report["dirty_file_count"], 1)
+            self.assertEqual(report["noqa_flagged_lines"], ["app.py:4"])
+            self.assertEqual(len(report["migration_hints"]), 1)
+            self.assertIn("does NOT waive `# noqa:`", report["migration_hints"][0])
+            self.assertIn("# rule0-ok:", report["migration_hints"][0])
+
+            # Text output surfaces skipped dirs and migration hint
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = guard_main(["--repo-root", str(root), "--baseline-report"])
+            self.assertEqual(rc, 0)
+            out = buf.getvalue()
+            self.assertIn('Skipped directories (with .py files): {"data": 2}', out)
+            self.assertIn("HINT:", out)
+            self.assertIn("# noqa:", out)
+
+            # JSON output exposes structured fields
+            jbuf = io.StringIO()
+            with redirect_stdout(jbuf):
+                rc_json = guard_main(["--repo-root", str(root), "--baseline-report", "--json"])
+            self.assertEqual(rc_json, 0)
+            jdoc = json.loads(jbuf.getvalue())
+            self.assertEqual(jdoc["skipped_dirs"], {"data": 2})
+            self.assertEqual(jdoc["noqa_flagged_lines"], ["app.py:4"])
+            self.assertEqual(jdoc["counts_by_category"]["broad_except"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()
