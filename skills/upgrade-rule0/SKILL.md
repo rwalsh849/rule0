@@ -7,6 +7,14 @@ description: Guided upgrade workflow when bumping a consumer repository's pinned
 
 Run this 4-step workflow whenever bumping a consumer repository's `.rule0` submodule from an older pinned tag `<OLD_TAG>` to `<NEW_TAG>`.
 
+> **Option A (`pip` / `uv` — No Submodule):** Upgrade the package and refresh materialized `.agents/rule0/` assets, managed Git hooks, and recorded harness adapters in place:
+> ```bash
+> pip install -U rule0 && rule0 sync --repo-root .
+> # or with uv:
+> uv tool upgrade rule0 && rule0 sync --repo-root .
+> ```
+> Then follow Steps 1–4 below (reviewing `CHANGELOG.md` `### Upgrade Notes`, running `rule0 guard --repo-root . --advise --json`, and verifying with `rule0 guard --repo-root . --check --no-cache`).
+
 ---
 
 ## Step 1 — Read Every Intermediate `### Upgrade Notes` Section
