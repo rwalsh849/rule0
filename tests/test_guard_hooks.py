@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from rule0._guard_hooks import check_cross_repo_gh_leak_guard
+from rule0._guard_hooks import check_cross_repo_gh_leak_guard, check_pr_integration_command_guard
 from rule0.config import ProjectConfig, Rule0Config
 from rule0.guard import handle_hook_payload
 
@@ -448,6 +449,336 @@ class TestCrossRepoGhLeakGuard(unittest.TestCase):
                     repo_root=root,
                 )
                 self.assertEqual(allow_clean.get("decision"), "allow")
+
+    def test_gh_repo_env_inline_export_and_os_environ_target_resolution(self) -> None:
+        cfg = _make_profile_a_config()
+        vis = _vis_map({"acme/my-private-repo": "PRIVATE", "upstream/rule0": "PUBLIC"})
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            with patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("GH_REPO", None)
+                for cmd in (
+                    'GH_REPO=upstream/rule0 gh issue create -t "DEC-001" -b "src/secret.py"',
+                    'FOO=1 GH_REPO="upstream/rule0" gh pr comment 5 -b "my-private-repo"',
+                    'env GH_REPO=upstream/rule0 gh issue create -t "Bug" -b "DEC-001"',
+                    'env -u OTHER GH_REPO=upstream/rule0 gh issue edit 4 -b "src/secret.py"',
+                    'export GH_REPO=upstream/rule0 && gh issue create -t "DEC-001" -b "ok"',
+                    'GH_REPO=upstream/rule0; export GH_REPO; gh pr create -t "ok" -b "src/secret.py"',
+                ):
+                    deny = check_cross_repo_gh_leak_guard(cmd, root, config=cfg, visibility_resolver=vis)
+                    self.assertIsNotNone(deny, msg=f"Expected deny for: {cmd}")
+                    assert deny is not None
+                    self.assertIn("[CrossRepoLeakGuard]", deny)
+
+                # Clean payload with GH_REPO passes
+                self.assertIsNone(
+                    check_cross_repo_gh_leak_guard(
+                        'GH_REPO=upstream/rule0 gh issue create -t "Support DEC-*" -b "Clean body"',
+                        root,
+                        config=cfg,
+                        visibility_resolver=vis,
+                    )
+                )
+
+                # Same-repo GH_REPO passes cleanly
+                self.assertIsNone(
+                    check_cross_repo_gh_leak_guard(
+                        'GH_REPO=acme/my-private-repo gh issue create -t "DEC-001" -b "src/secret.py"',
+                        root,
+                        config=cfg,
+                        visibility_resolver=vis,
+                    )
+                )
+
+            # Inherited os.environ["GH_REPO"] fallback
+            with patch.dict(os.environ, {"GH_REPO": "upstream/rule0"}, clear=False):
+                deny_env = check_cross_repo_gh_leak_guard(
+                    'gh issue create -t "DEC-001" -b "src/secret.py"',
+                    root,
+                    config=cfg,
+                    visibility_resolver=vis,
+                )
+                self.assertIsNotNone(deny_env)
+                assert deny_env is not None
+                self.assertIn("DEC-001", deny_env)
+
+                # Explicit unset / env -u clears inherited GH_REPO
+                self.assertIsNone(
+                    check_cross_repo_gh_leak_guard(
+                        'unset GH_REPO && gh issue create -t "DEC-001" -b "src/secret.py"',
+                        root,
+                        config=cfg,
+                        visibility_resolver=vis,
+                    )
+                )
+                self.assertIsNone(
+                    check_cross_repo_gh_leak_guard(
+                        'env -u GH_REPO gh issue create -t "DEC-001" -b "src/secret.py"',
+                        root,
+                        config=cfg,
+                        visibility_resolver=vis,
+                    )
+                )
+
+    def test_pflag_attached_and_bundled_short_options(self) -> None:
+        cfg = _make_profile_a_config(tokens=("SecretCodename",))
+        vis = _vis_map({"acme/my-private-repo": "PRIVATE", "upstream/rule0": "PUBLIC"})
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "leak.md").write_text("Triggered on DEC-099 in src/engine.py\n", encoding="utf-8")
+            (root / "clean.md").write_text("Generic DEC-* request.\n", encoding="utf-8")
+
+            blocked_cmds = [
+                'cat clean.md | gh issue create -R upstream/rule0 -t "ok" -F-',
+                'gh issue create -R upstream/rule0 -t "ok" -Fleak.md',
+                'gh issue create -R upstream/rule0 -t "ok" -b"DEC-001"',
+                'gh issue create -R upstream/rule0 -t"SecretCodename" -b "ok"',
+                'gh issue create -Rupstream/rule0 -t "DEC-001" -b "ok"',
+                'gh -Rupstream/rule0 issue create -t "DEC-001" -b "ok"',
+                'gh pr create -R upstream/rule0 -db "DEC-001"',
+                'gh pr create -R upstream/rule0 -db"src/engine.py"',
+                'gh pr create -R upstream/rule0 -dF-',
+                'gh pr create -R upstream/rule0 -dFleak.md',
+            ]
+            for cmd in blocked_cmds:
+                deny = check_cross_repo_gh_leak_guard(cmd, root, config=cfg, visibility_resolver=vis)
+                self.assertIsNotNone(deny, msg=f"Expected deny for: {cmd}")
+                assert deny is not None
+                self.assertIn("[CrossRepoLeakGuard]", deny)
+
+            # Attached clean body file and clean bundled flags pass
+            self.assertIsNone(
+                check_cross_repo_gh_leak_guard(
+                    'gh pr create -Rupstream/rule0 -t"Generic" -Fclean.md',
+                    root,
+                    config=cfg,
+                    visibility_resolver=vis,
+                )
+            )
+            self.assertIsNone(
+                check_cross_repo_gh_leak_guard(
+                    'gh pr create -R upstream/rule0 -db "Generic DEC-* body"',
+                    root,
+                    config=cfg,
+                    visibility_resolver=vis,
+                )
+            )
+
+    def test_command_substitution_fill_and_gh_api_mutations(self) -> None:
+        cfg = _make_profile_a_config()
+        vis = _vis_map(
+            {
+                "acme/my-private-repo": "PRIVATE",
+                "acme/other-private": "PRIVATE",
+                "upstream/rule0": "PUBLIC",
+            }
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "leak.md").write_text("Leaks DEC-777 in src/worker.py\n", encoding="utf-8")
+            (root / "clean.md").write_text("Generic DEC-* placeholder note.\n", encoding="utf-8")
+
+            # Command substitution fails closed on cross-repo writes
+            for cmd in (
+                'gh issue create -R upstream/rule0 -t "ok" -b "$(cat leak.md)"',
+                'gh issue create -R upstream/rule0 -t "ok" --body="$(cat leak.md)"',
+                'gh issue create -R upstream/rule0 -t "$(cat leak.md)" -b "ok"',
+                'gh issue create -R upstream/rule0 -t "ok" -b "`cat leak.md`"',
+                'gh issue create -R upstream/rule0 -t "ok" -b $(cat leak.md)',
+                'gh issue create -R upstream/rule0 -t "ok" -b"$(cat leak.md)"',
+            ):
+                deny = check_cross_repo_gh_leak_guard(cmd, root, config=cfg, visibility_resolver=vis)
+                self.assertIsNotNone(deny, msg=f"Expected cmd-subst deny for: {cmd}")
+                assert deny is not None
+                self.assertIn("command substitution", deny)
+
+            # Single-quoted or escaped backticks are literal markdown, NOT command substitution
+            for safe_cmd in (
+                "gh issue create -R upstream/rule0 -t 'Support DEC-*' -b 'Use `DEC-*` placeholders'",
+                'gh issue create -R upstream/rule0 -t "Support DEC-*" -b "Use \\`DEC-*\\` placeholders"',
+                'gh issue create -R acme/my-private-repo -t "ok" -b "$(cat leak.md)"',
+            ):
+                self.assertIsNone(
+                    check_cross_repo_gh_leak_guard(safe_cmd, root, config=cfg, visibility_resolver=vis),
+                    msg=f"Unexpected deny for: {safe_cmd}",
+                )
+
+            # --fill / -f / --fill-first / --fill-verbose fail closed on cross-repo gh pr create
+            for fill_cmd in (
+                "gh pr create -R upstream/rule0 --fill",
+                "gh pr create -R upstream/rule0 -f",
+                "gh pr create -R upstream/rule0 -df",
+                "gh pr create -R upstream/rule0 --fill-first",
+                "gh pr create -R upstream/rule0 --fill-verbose",
+            ):
+                deny_fill = check_cross_repo_gh_leak_guard(fill_cmd, root, config=cfg, visibility_resolver=vis)
+                self.assertIsNotNone(deny_fill, msg=f"Expected --fill deny for: {fill_cmd}")
+                assert deny_fill is not None
+                self.assertIn("--fill", deny_fill)
+
+            # --fill allowed on same-repo and PRIVATE -> PRIVATE
+            self.assertIsNone(
+                check_cross_repo_gh_leak_guard(
+                    "gh pr create -R acme/other-private --fill",
+                    root,
+                    config=cfg,
+                    visibility_resolver=vis,
+                )
+            )
+
+            # gh api REST & GraphQL mutations
+            for api_cmd in (
+                'gh api repos/upstream/rule0/issues -f title="DEC-001" -f body="src/secret.py"',
+                'gh api /repos/upstream/rule0/issues/12/comments -X POST -f body="my-private-repo"',
+                'gh api repos/upstream/rule0/pulls/5 -X PATCH -f body="DEC-001"',
+                'gh api repos/upstream/rule0/pulls/5 -X PUT -F body=@leak.md',
+                'gh api repos/upstream/rule0/issues --input -',
+                'gh api repos/upstream/rule0/issues -f body="$(cat leak.md)"',
+                'gh api graphql -f query=\'mutation { createIssue(input: {repositoryId: "R", title: "DEC-001"}) { issue { id } } }\'',
+                'gh api graphql -f query=\'mutation { updateIssue(input: {id: "I", body: "src/secret.py"}) { issue { id } } }\'',
+                'gh api graphql -f query=\'mutation { addComment(input: {subjectId: "I", body: "DEC-001"}) { clientMutationId } }\'',
+                'gh api graphql -f query=\'mutation { createPullRequest(input: {repositoryId: "R", title: "DEC-001"}) { pullRequest { id } } }\'',
+                'gh api graphql -f query=\'mutation { updatePullRequest(input: {pullRequestId: "P", body: "DEC-001"}) { pullRequest { id } } }\'',
+            ):
+                deny_api = check_cross_repo_gh_leak_guard(api_cmd, root, config=cfg, visibility_resolver=vis)
+                self.assertIsNotNone(deny_api, msg=f"Expected gh api deny for: {api_cmd}")
+                assert deny_api is not None
+                self.assertIn("[CrossRepoLeakGuard]", deny_api)
+
+            # Read-only gh api GET and GraphQL query pass cleanly without visibility calls
+            called: list[str] = []
+
+            def _no_vis(slug: str) -> str:
+                called.append(slug)
+                return "PUBLIC"
+
+            for read_api in (
+                "gh api repos/upstream/rule0/issues",
+                "gh api repos/upstream/rule0/issues -X GET -f state=open",
+                "gh api graphql -f query='query { viewer { login } }'",
+            ):
+                self.assertIsNone(
+                    check_cross_repo_gh_leak_guard(read_api, root, config=cfg, visibility_resolver=_no_vis),
+                    msg=f"Unexpected deny for read-only api: {read_api}",
+                )
+            self.assertEqual(called, [])
+
+    def test_subshell_and_escaped_backslash_quote_parsing(self) -> None:
+        cfg = _make_profile_a_config()
+        vis = _vis_map({"acme/my-private-repo": "PRIVATE", "upstream/rule0": "PUBLIC"})
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            for cmd in (
+                '(gh issue create -R upstream/rule0 -t "DEC-001" -b "src/secret.py")',
+                '((gh issue create -R upstream/rule0 -t "DEC-001" -b "ok"))',
+                '(echo hi && gh pr create -R upstream/rule0 -t "DEC-001" -b "ok") >/dev/null',
+                'echo "foo\\\\" && gh issue create -R upstream/rule0 -t "DEC-001" -b "ok"',
+                'gh issue create -t "foo\\\\" -R upstream/rule0 -b "DEC-001"',
+            ):
+                deny = check_cross_repo_gh_leak_guard(cmd, root, config=cfg, visibility_resolver=vis)
+                self.assertIsNotNone(deny, msg=f"Expected deny for: {cmd}")
+                assert deny is not None
+                self.assertIn("[CrossRepoLeakGuard]", deny)
+
+            # Subshell and escaped-backslash also cannot bypass PR integration guard
+            for train_cmd in (
+                "(git checkout -b integrate/train && git merge --squash feat-x)",
+                'echo "foo\\\\" && git checkout -b integrate/train && git merge --squash feat-x',
+            ):
+                deny_train = check_pr_integration_command_guard(train_cmd, root)
+                self.assertIsNotNone(deny_train, msg=f"Expected PR integration deny for: {train_cmd}")
+                assert deny_train is not None
+                self.assertIn("[PR Integration Gate]", deny_train)
+
+    def test_workspace_source_root_prevents_cd_and_cwd_public_clone_bypass(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            priv_root = base / "priv_ws"
+            pub_clone = base / "pub_clone"
+            priv_root.mkdir()
+            pub_clone.mkdir()
+
+            for repo_dir, remote_url in (
+                (priv_root, "git@github.com:acme/hidden-core.git"),
+                (pub_clone, "https://github.com/upstream/rule0.git"),
+            ):
+                subprocess.run(["git", "-C", str(repo_dir), "init", "-b", "main"], check=True, capture_output=True)
+                subprocess.run(
+                    ["git", "-C", str(repo_dir), "remote", "add", "origin", remote_url],
+                    check=True,
+                    capture_output=True,
+                )
+
+            (priv_root / ".agents").mkdir()
+            (priv_root / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "repo_name": "hidden-core",
+                        "rule0": {
+                            "scan_dirs": ["src"],
+                            "strict_src_dirs": ["src"],
+                            "enforce_cross_repo_leak_guard": True,
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            vis = _vis_map({"acme/hidden-core": "PRIVATE", "upstream/rule0": "PUBLIC"})
+
+            # 1. `cd /tmp/pub_clone && gh pr create ...` from private workspace still uses priv_root as source
+            deny_cd = check_cross_repo_gh_leak_guard(
+                f'cd "{pub_clone}" && gh pr create -t "Fix DEC-001" -b "Found in hidden-core src/app.py"',
+                priv_root,
+                visibility_resolver=vis,
+                source_root=priv_root,
+            )
+            self.assertIsNotNone(deny_cd)
+            assert deny_cd is not None
+            self.assertIn("[CrossRepoLeakGuard]", deny_cd)
+            self.assertIn("upstream/rule0", deny_cd)
+            self.assertIn("acme/hidden-core", deny_cd)
+
+            # 2. PreToolUse payload with Cwd=pub_clone from private workspace repo_root=priv_root
+            with patch("rule0._guard_hooks.resolve_gh_repo_visibility", side_effect=vis):
+                res_deny = handle_hook_payload(
+                    {
+                        "hookEventName": "PreToolUse",
+                        "cwd": str(priv_root),
+                        "toolCall": {
+                            "name": "run_command",
+                            "args": {
+                                "CommandLine": 'gh pr create -t "Bug DEC-002" -b "In hidden-core"',
+                                "Cwd": str(pub_clone),
+                            },
+                        },
+                    },
+                    repo_root=priv_root,
+                )
+                self.assertEqual(res_deny.get("decision"), "deny")
+                self.assertIn("[CrossRepoLeakGuard]", res_deny.get("reason", ""))
+                self.assertIn("acme/hidden-core", res_deny.get("reason", ""))
+
+                # Clean PR into pub_clone from priv_root passes
+                res_allow = handle_hook_payload(
+                    {
+                        "hookEventName": "PreToolUse",
+                        "cwd": str(priv_root),
+                        "toolCall": {
+                            "name": "run_command",
+                            "args": {
+                                "CommandLine": 'gh pr create -t "Generic fix" -b "Support DEC-* placeholders"',
+                                "Cwd": str(pub_clone),
+                            },
+                        },
+                    },
+                    repo_root=priv_root,
+                )
+                self.assertEqual(res_allow.get("decision"), "allow")
 
 
 if __name__ == "__main__":
