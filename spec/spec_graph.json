@@ -164,6 +164,26 @@
       "anti_spec": "Never send remote telemetry, crash reports, or usage analytics outside the local repository",
       "decision_id": "DEC-010",
       "status": "provisional"
+    },
+    {
+      "anti_spec": "Never accept non-64-hex digests, non-boolean git_dirty values, or mismatched provenance_sha256 self-integrity checksums",
+      "decision_id": "DEC-011",
+      "status": "provisional"
+    },
+    {
+      "anti_spec": "Never compare two runs across drifted env_world_sha256 silently under --strict-env-match",
+      "decision_id": "DEC-011",
+      "status": "provisional"
+    },
+    {
+      "anti_spec": "Never introduce dependencies from ledger_engine onto config_core or any other internal node",
+      "decision_id": "DEC-011",
+      "status": "provisional"
+    },
+    {
+      "anti_spec": "Never make env_provenance or dirty-tree blocking mandatory by default (preserve backwards compatibility on legacy ledger rows)",
+      "decision_id": "DEC-011",
+      "status": "provisional"
     }
   ],
   "capabilities": [
@@ -175,7 +195,8 @@
         "DEC-001",
         "DEC-002",
         "DEC-004",
-        "DEC-006"
+        "DEC-006",
+        "DEC-011"
       ],
       "id": "CAP-001",
       "owner_node": "config_core",
@@ -184,6 +205,7 @@
         "spec/schemas/rule0_config.schema.json"
       ],
       "source_issues": [
+        "124",
         "4"
       ],
       "source_prs": [
@@ -281,13 +303,15 @@
       "contracts": [],
       "decisions": [
         "DEC-001",
-        "DEC-004"
+        "DEC-004",
+        "DEC-011"
       ],
       "id": "CAP-004",
       "owner_node": "ledger_engine",
       "path": "spec/capabilities/CAP-004.md",
       "schemas": [],
       "source_issues": [
+        "124",
         "13",
         "30"
       ],
@@ -402,7 +426,7 @@
     "spec/contracts/CONTRACT-002-release-and-upgrade.md"
   ],
   "coverage": {
-    "issue_count": 22,
+    "issue_count": 23,
     "issues": {
       "111": {
         "capabilities": [
@@ -421,6 +445,15 @@
           "CAP-003"
         ],
         "decisions": []
+      },
+      "124": {
+        "capabilities": [
+          "CAP-001",
+          "CAP-004"
+        ],
+        "decisions": [
+          "DEC-011"
+        ]
       },
       "127": {
         "capabilities": [
@@ -647,6 +680,7 @@
       "111",
       "112",
       "121",
+      "124",
       "127",
       "13",
       "131",
@@ -998,6 +1032,37 @@
       "source_prs": [],
       "status": "provisional",
       "title": "Opt-In Local Friction Telemetry, Developer Stats & Thrash Circuit-Breaker Advisory"
+    },
+    {
+      "anti_specs": [
+        "Never make env_provenance or dirty-tree blocking mandatory by default (preserve backwards compatibility on legacy ledger rows)",
+        "Never accept non-64-hex digests, non-boolean git_dirty values, or mismatched provenance_sha256 self-integrity checksums",
+        "Never compare two runs across drifted env_world_sha256 silently under --strict-env-match",
+        "Never introduce dependencies from ledger_engine onto config_core or any other internal node"
+      ],
+      "capabilities": [
+        "CAP-001",
+        "CAP-004"
+      ],
+      "evidence_refs": [
+        "doc:spec/capabilities/CAP-001.md",
+        "doc:spec/capabilities/CAP-004.md",
+        "doc:standards/EXPERIMENT_LEDGER.md",
+        "issue:124",
+        "test:tests/test_ledger.py"
+      ],
+      "id": "DEC-011",
+      "path": "spec/decisions/DEC-011.md",
+      "reopen_triggers": [
+        "Benchmark suites require hashing remote/external artifact registries beyond local files or precomputed 64-hex digests",
+        "Additional provenance layers emerge beyond world, capabilities, artifacts, and runtime code"
+      ],
+      "source_issues": [
+        "124"
+      ],
+      "source_prs": [],
+      "status": "provisional",
+      "title": "Optional 4-Layer Environment Provenance, Promoted Dirty-Tree Guard & ENV_DRIFT Comparator"
     }
   ],
   "nodes": [
