@@ -18,8 +18,8 @@ Enforces non-negotiable release & documentation parity invariants:
   8. `spec/schemas/rule0_config.schema.json` matches every public dataclass field in
      `rule0.config`, and `.agents/rule0.json` + all `examples/*/rule0.json` conform to it.
   9. `.github/workflows/rule0-ci.yml` and `enforcement/github-actions/rule0-ci.yml` match
-     from `name:` onward, and no workflow `run:` block interpolates `${{ inputs.* }}`
-     or `${{ github.* }}`.
+     from `name:` onward, and no workflow or root `action.yml`/`action.yaml` `run:` block
+     interpolates `${{ inputs.* }}`, `${{ github.* }}`, or `${{ secrets.* }}`.
   10. `docs/agents/DOMAIN_PROBES.md` exists and is non-empty.
   11. Every public `rule0/*.py` module defining top-level `def main(` has a corresponding
       `rule0.<mod>:main` console script in `pyproject.toml` `[project.scripts]`.
@@ -101,7 +101,9 @@ _SECTION_DATACLASSES: Tuple[Tuple[str, type], ...] = (
     ("spec", SpecConfig),
     ("test_audit", TestAuditConfig),
 )
-_UNSAFE_RUN_EXPR_RE = re.compile(r"\$\{\{\s*(?:inputs|github)\.")
+_UNSAFE_RUN_EXPR_RE = re.compile(
+    r"\$\{\{(?:(?!\}\}).)*\b(?:inputs|github|secrets)\s*(?:\.|\[)"
+)
 
 
 def _parse_canonical_version(root: Path, violations: List[str]) -> Optional[Tuple[str, Tuple[int, int, int]]]:
@@ -551,6 +553,10 @@ def _extract_workflow_body(text: str) -> Optional[str]:
 
 def _check_run_block_input_interpolation(root: Path, violations: List[str]) -> None:
     wf_paths: List[Path] = []
+    for root_action_name in ("action.yml", "action.yaml"):
+        action_path = root / root_action_name
+        if action_path.is_file():
+            wf_paths.append(action_path)
     for rel_dir in (".github/workflows", "enforcement/github-actions"):
         wf_dir = root / rel_dir
         if wf_dir.is_dir():
@@ -575,19 +581,19 @@ def _check_run_block_input_interpolation(root: Path, violations: List[str]) -> N
                     in_run_block = False
                 elif _UNSAFE_RUN_EXPR_RE.search(line):
                     violations.append(
-                        f"[SelfCheckCIWorkflow] {rel}:{lineno} interpolates '${{{{ inputs.*/github.* }}}}' directly "
+                        f"[SelfCheckCIWorkflow] {rel}:{lineno} interpolates '${{{{ inputs.*/github.*/secrets.* }}}}' directly "
                         "inside a 'run:' block (pass via step 'env:' instead)"
                     )
                     continue
-            run_match = re.match(r"^(?:-\s+)?run:\s*(.*)$", stripped)
+            run_match = re.match(r"^(-\s+)?run:\s*(.*)$", stripped)
             if run_match:
-                rhs = run_match.group(1).strip()
-                if rhs in ("|", ">", "|-", ">-", "|+", ">+"):
-                    in_run_block = True
-                    run_indent = indent
-                elif _UNSAFE_RUN_EXPR_RE.search(rhs):
+                key_indent = indent + len(run_match.group(1) or "")
+                rhs = run_match.group(2).strip()
+                in_run_block = True
+                run_indent = key_indent
+                if not re.match(r"^[|>][+-]?\d*(?:\s+#.*)?$", rhs) and _UNSAFE_RUN_EXPR_RE.search(rhs):
                     violations.append(
-                        f"[SelfCheckCIWorkflow] {rel}:{lineno} interpolates '${{{{ inputs.*/github.* }}}}' directly "
+                        f"[SelfCheckCIWorkflow] {rel}:{lineno} interpolates '${{{{ inputs.*/github.*/secrets.* }}}}' directly "
                         "inside a 'run:' command (pass via step 'env:' instead)"
                     )
 

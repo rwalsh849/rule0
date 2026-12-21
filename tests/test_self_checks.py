@@ -329,6 +329,63 @@ class TestRule0SelfChecks(unittest.TestCase):
             viols_gh = self.self_checks.audit_repo(root, None)
             self.assertTrue(any("[SelfCheckCIWorkflow]" in v and "ci.yml" in v for v in viols_gh))
 
+            # Direct ${{ secrets.* }} interpolation inside workflow run: fails closed
+            (root / ".github" / "workflows" / "ci.yml").write_text(
+                "name: CI\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n"
+                "      - name: Deploy\n"
+                "        run: |\n"
+                '          curl -H "Authorization: Bearer ${{ secrets.API_TOKEN }}" https://example.com\n',
+                encoding="utf-8",
+            )
+            viols_sec_wf = self.self_checks.audit_repo(root, None)
+            self.assertTrue(
+                any("[SelfCheckCIWorkflow]" in v and "ci.yml" in v and "secrets.*" in v for v in viols_sec_wf),
+                viols_sec_wf,
+            )
+            (root / ".github" / "workflows" / "ci.yml").unlink()
+
+            # Root action.yml & action.yaml interpolating ${{ inputs.* }} or ${{ secrets.* }} in run: fail closed
+            (root / "action.yml").write_text(
+                "name: Composite\ndescription: Test\nruns:\n  using: composite\n  steps:\n"
+                "    - shell: bash\n"
+                "      run: |\n"
+                '        echo "${{ inputs.rule0-ref }}"\n',
+                encoding="utf-8",
+            )
+            viols_action_in = self.self_checks.audit_repo(root, None)
+            self.assertTrue(
+                any("[SelfCheckCIWorkflow]" in v and "action.yml" in v for v in viols_action_in),
+                viols_action_in,
+            )
+            (root / "action.yml").unlink()
+
+            (root / "action.yaml").write_text(
+                "name: Composite\ndescription: Test\nruns:\n  using: composite\n  steps:\n"
+                "    - shell: bash\n"
+                "      run:\n"
+                '        echo "${{ secrets.PUBLISH_TOKEN }}"\n',
+                encoding="utf-8",
+            )
+            viols_action_sec = self.self_checks.audit_repo(root, None)
+            self.assertTrue(
+                any("[SelfCheckCIWorkflow]" in v and "action.yaml" in v and "secrets.*" in v for v in viols_action_sec),
+                viols_action_sec,
+            )
+
+            # Passing ${{ inputs.* }} and ${{ secrets.* }} via step env: in action.yml passes cleanly
+            (root / "action.yaml").unlink()
+            (root / "action.yml").write_text(
+                "name: Composite\ndescription: Safe\nruns:\n  using: composite\n  steps:\n"
+                "    - run: |\n"
+                '        echo "$SAFE_INPUT $SAFE_SECRET"\n'
+                "      shell: bash\n"
+                "      env:\n"
+                "        SAFE_INPUT: ${{ inputs.rule0-ref }}\n"
+                "        SAFE_SECRET: ${{ secrets.PUBLISH_TOKEN }}\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(self.self_checks.audit_repo(root, None), [])
+
     def test_missing_domain_probes_fails_closed(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

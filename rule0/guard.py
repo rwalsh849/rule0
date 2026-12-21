@@ -37,7 +37,7 @@ if __package__ in (None, ""):
     if _THIS_ROOT not in sys.path:
         sys.path.insert(0, _THIS_ROOT)
 
-from rule0._guard_assets import check_materialized_asset_version_drift
+from rule0._guard_assets import advise_leaf_spec_doc_bloat, check_materialized_asset_version_drift, filter_unmapped_new_strict_modules
 from rule0._guard_ast import RULE0_OK_RE, scan_python_file
 from rule0._guard_hooks import (
     check_cross_repo_gh_leak_guard,
@@ -869,7 +869,7 @@ def build_adoption_advice(
                 }
             )
 
-    # 6. SDID ledger verification wiring
+    # 6. SDID ledger verification wiring & leaf-doc bloat nudge
     ledger_path = (root / cfg.ledger.default_ledger_relpath).resolve()
     if spec_dir.is_dir() and ledger_path.is_file() and not cfg.spec.ledger_paths:
         recommendations.append(
@@ -880,6 +880,9 @@ def build_adoption_advice(
                 "suggestion": "Configure `spec.ledger_paths` so `rule0/spec.py --verify-ledger` validates ADR evidence references automatically.",
             }
         )
+    leaf_bloat_rec = advise_leaf_spec_doc_bloat(root, cfg)
+    if leaf_bloat_rec is not None:
+        recommendations.append(leaf_bloat_rec)
 
     # 7. Suspicious metric jump advisory (possible split leakage)
     discovered_ledgers = _discover_ledger_files(root, cfg)
@@ -1401,6 +1404,10 @@ def _audit_diff_new_module_spec_touch(
             continue
         new_strict_modules.add(canon_rel)
 
+    new_strict_modules = filter_unmapped_new_strict_modules(
+        root, new_strict_modules, f"{spec_rel}/architecture/system_graph.json",
+        eff_base=eff_base, staged=staged, unique_ownership=cfg.spec.enforce_unique_module_ownership,
+    )
     if not new_strict_modules:
         return []
 

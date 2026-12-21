@@ -2575,6 +2575,218 @@ class TestRule0GuardDualProfile(unittest.TestCase):
             (root / "pending_fragments" / "pay-pr.md").write_text("---\nid: pay-pr\n---\n", encoding="utf-8")
             self.assertEqual(audit_diff_rule0_invariants(root, base_ref="HEAD"), [])
 
+    def test_new_module_spec_touch_allows_existing_wildcard_private_helper_profiles_a_and_b(self) -> None:
+        # Profile A: single-package (src/ + scripts/) with existing src/_*.py wildcard in system_graph.json
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _init_git_repo(root)
+            (root / ".agents").mkdir()
+            (root / "src").mkdir()
+            (root / "scripts").mkdir()
+            (root / "spec" / "architecture").mkdir(parents=True)
+            (root / "spec" / "capabilities").mkdir(parents=True)
+            (root / "src" / "existing.py").write_text("X = 1\n", encoding="utf-8")
+            graph_file = root / "spec" / "architecture" / "system_graph.json"
+            graph_file.write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "nodes": [
+                            {
+                                "id": "core",
+                                "module_globs": ["src/existing.py", "src/_helper_*.py"],
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "rule0": {"scan_dirs": ["src", "scripts"], "strict_src_dirs": ["src"]},
+                        "spec": {
+                            "spec_dir": "spec",
+                            "enforce_unique_module_ownership": True,
+                            "require_spec_touch_on_new_module": True,
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            _git_commit_all(root, "init profile a wildcard")
+
+            # 1. Matched private helper passes both untracked and --staged without dummy system_graph.json edit
+            priv_helper = root / "src" / "_helper_parse.py"
+            priv_helper.write_text("HP = 1\n", encoding="utf-8")
+            self.assertEqual(audit_diff_rule0_invariants(root, base_ref="HEAD"), [])
+            subprocess.run(["git", "-C", str(root), "add", "src/_helper_parse.py"], check=True, capture_output=True)
+            self.assertEqual(audit_diff_rule0_invariants(root, staged=True), [])
+
+            # 2. Unmapped private helper src/_orphan.py still fails closed
+            orphan = root / "src" / "_orphan.py"
+            orphan.write_text("ORPH = 1\n", encoding="utf-8")
+            v_orphan = audit_diff_rule0_invariants(root, base_ref="HEAD")
+            self.assertTrue(
+                any("[Diff SpecDrift]" in v and "src/_orphan.py" in v for v in v_orphan),
+                v_orphan,
+            )
+            self.assertFalse(any("_helper_parse.py" in v for v in v_orphan), v_orphan)
+
+            # 3. Adding src/_*.py in the SAME diff as src/_orphan.py without a spec-layer touch still fails closed
+            graph_file.write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "nodes": [{"id": "core", "module_globs": ["src/**"]}],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            v_sneaky = audit_diff_rule0_invariants(root, base_ref="HEAD")
+            self.assertTrue(
+                any("[Diff SpecDrift]" in v and "src/_orphan.py" in v and "capabilities/" in v for v in v_sneaky),
+                v_sneaky,
+            )
+            orphan.unlink()
+            _git_commit_all(root, "commit broad src/** wildcard")
+
+            # 4. Even under an existing broad `src/**` wildcard, new public module & dunder __main__.py fail closed,
+            #    while a new private src/_helper.py passes without dummy system_graph.json edit!
+            (root / "src" / "_helper.py").write_text("H = 1\n", encoding="utf-8")
+            self.assertEqual(audit_diff_rule0_invariants(root, base_ref="HEAD"), [])
+
+            pub_feat = root / "src" / "feature.py"
+            pub_feat.write_text("F = 1\n", encoding="utf-8")
+            v_pub = audit_diff_rule0_invariants(root, base_ref="HEAD")
+            self.assertTrue(
+                any("[Diff SpecDrift]" in v and "src/feature.py" in v and "system_graph.json" in v for v in v_pub),
+                v_pub,
+            )
+            self.assertFalse(any("src/_helper.py" in v for v in v_pub), v_pub)
+            pub_feat.unlink()
+
+            dunder_main = root / "src" / "__main__.py"
+            dunder_main.write_text("M = 1\n", encoding="utf-8")
+            v_dunder = audit_diff_rule0_invariants(root, base_ref="HEAD")
+            self.assertTrue(any("[Diff SpecDrift]" in v and "src/__main__.py" in v for v in v_dunder), v_dunder)
+
+        # Profile B: monorepo (backend/ + frontend/) with TypeScript source_extensions & custom spec_dir
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _init_git_repo(root)
+            (root / ".agents").mkdir()
+            (root / "backend" / "app").mkdir(parents=True)
+            (root / "frontend" / "src").mkdir(parents=True)
+            (root / "docs" / "spec" / "architecture").mkdir(parents=True)
+            (root / "frontend" / "src" / "index.ts").write_text("export const ok = 1;\n", encoding="utf-8")
+            (root / "docs" / "spec" / "architecture" / "system_graph.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "nodes": [{"id": "ui", "module_globs": ["frontend/src/index.ts", "frontend/src/_*.ts"]}],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "rule0": {"scan_dirs": ["backend/app", "frontend/src"], "strict_src_dirs": ["frontend/src"]},
+                        "spec": {
+                            "spec_dir": "docs/spec",
+                            "source_extensions": [".py", ".ts"],
+                            "require_spec_touch_on_new_module": True,
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            _git_commit_all(root, "init profile b wildcard")
+            base_sha = subprocess.run(
+                ["git", "-C", str(root), "rev-parse", "HEAD"],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+
+            (root / "frontend" / "src" / "_dom_helper.ts").write_text("export const h = 1;\n", encoding="utf-8")
+            _git_commit_all(root, "split private ts helper")
+            self.assertEqual(audit_diff_rule0_invariants(root, base_ref=base_sha), [])
+
+            (root / "frontend" / "src" / "widget.ts").write_text("export const w = 1;\n", encoding="utf-8")
+            v_ts_pub = audit_diff_rule0_invariants(root, base_ref=base_sha)
+            self.assertTrue(any("[Diff SpecDrift]" in v and "frontend/src/widget.ts" in v for v in v_ts_pub), v_ts_pub)
+
+    def test_advise_leaf_spec_doc_bloat_opt_in_advisory_without_check_failure(self) -> None:
+        from rule0._guard_assets import advise_leaf_spec_doc_bloat
+
+        # Profile A (`spec/`) & Profile B (`docs/spec/`): advisory only on `--advise`, zero `--check` failure
+        for spec_rel, strict_dir in (("spec", "src"), ("docs/spec", "backend/app")):
+            with self.subTest(spec_dir=spec_rel), tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                _init_git_repo(root)
+                (root / ".agents").mkdir()
+                (root / strict_dir).mkdir(parents=True)
+                (root / strict_dir / "app.py").write_text("OK = 1\n", encoding="utf-8")
+                for sub in ("capabilities", "decisions", "contracts"):
+                    (root / spec_rel / sub).mkdir(parents=True)
+                (root / ".agents" / "rule0.json").write_text(
+                    json.dumps(
+                        {
+                            "schema_version": "1.0",
+                            "rule0": {"scan_dirs": [strict_dir], "strict_src_dirs": [strict_dir]},
+                            "spec": {"spec_dir": spec_rel},
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+
+                # Normal leaf docs (including exact 16,384-byte boundary) stay completely silent
+                cap_file = root / spec_rel / "capabilities" / "CAP-001.md"
+                dec_file = root / spec_rel / "decisions" / "DEC-001.md"
+                con_file = root / spec_rel / "contracts" / "CONTRACT-001.md"
+                cap_file.write_text("a" * 16384, encoding="utf-8")
+                dec_file.write_text("# DEC-001\nCrisp ADR.\n", encoding="utf-8")
+                con_file.write_text("# CONTRACT-001\nCrisp contract.\n", encoding="utf-8")
+                _git_commit_all(root, "normal spec docs")
+
+                self.assertIsNone(advise_leaf_spec_doc_bloat(root))
+                self.assertEqual(build_adoption_advice(root)["recommendations"], [])
+
+                # Exceeding 16,384 bytes emits gentle `sdid_leaf_doc_bloat` advisory on `--advise`
+                cap_file.write_text("a" * 16385, encoding="utf-8")
+                dec_file.write_text("b" * 17000, encoding="utf-8")
+                con_file.write_text("c" * 18000, encoding="utf-8")
+
+                direct_rec = advise_leaf_spec_doc_bloat(root)
+                self.assertIsNotNone(direct_rec)
+                assert direct_rec is not None
+                self.assertEqual(direct_rec["id"], "sdid_leaf_doc_bloat")
+                self.assertEqual(
+                    [f["file"] for f in direct_rec["files"]],
+                    [
+                        f"{spec_rel}/capabilities/CAP-001.md",
+                        f"{spec_rel}/contracts/CONTRACT-001.md",
+                        f"{spec_rel}/decisions/DEC-001.md",
+                    ],
+                )
+                self.assertIn("CONTRACT-*", direct_rec["suggestion"])
+                self.assertIn("*.schema.json", direct_rec["suggestion"])
+
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = guard_main(["--repo-root", str(root), "--advise"])
+                self.assertEqual(rc, 0)
+                self.assertIn("sdid_leaf_doc_bloat", buf.getvalue())
+                self.assertIn("CONTRACT-*", buf.getvalue())
+
+                # MUST NEVER fail `--check` or `--check-diff` (strictly read-only opt-in advisory)
+                self.assertEqual(audit_repo_rule0_invariants(root, use_cache=False), [])
+                self.assertEqual(audit_diff_rule0_invariants(root, base_ref="HEAD"), [])
+
 
 if __name__ == "__main__":
     unittest.main()
