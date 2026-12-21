@@ -49,7 +49,7 @@ Any single CLI (`guard.py`, `spec.py`, `ledger.py`, `queue.py`) also runs standa
 Paste this prompt into your AI coding agent inside any new or existing ("brownfield") repository (pick Level 1, 2, or 3 — defaults to Level 1 unless you ask for more):
 
 ```markdown
-Attach https://github.com/rwalsh849/rule0.git as a Git submodule at `.rule0` pinned to `v0.18.0`,
+Attach https://github.com/rwalsh849/rule0.git as a Git submodule at `.rule0` pinned to `v0.19.0`,
 then follow `.rule0/skills/adopt-rule0/SKILL.md` at **Level 1** (or specify Level 2 / Level 3):
 1. Discover this repo's layout and generate a minimal `.agents/rule0.json` (only sections needed for
    the chosen level; plus `.agents/skills.json` and, if using Antigravity, `.agents/plugins.json`).
@@ -67,7 +67,7 @@ Stop and present the baseline report and verification output for review before c
 
 ```bash
 git submodule add https://github.com/rwalsh849/rule0.git .rule0
-git -C .rule0 checkout v0.18.0
+git -C .rule0 checkout v0.19.0
 python3 .rule0/rule0/guard.py --repo-root . --baseline-report --json
 sh .rule0/enforcement/git-hooks/install_hooks.sh
 ```
@@ -77,15 +77,15 @@ sh .rule0/enforcement/git-hooks/install_hooks.sh
 If your team prefers avoiding Git submodules, install the unified `rule0` CLI (plus all standalone `rule0-*` console scripts) directly from the pinned tag — wheels bundle `standards/`, `skills/`, `enforcement/git-hooks/`, and `examples/` for Option A materialized onboarding (`rule0 init` / `rule0 sync`):
 
 ```bash
-pip install "git+https://github.com/rwalsh849/rule0.git@v0.18.0"
+pip install "git+https://github.com/rwalsh849/rule0.git@v0.19.0"
 rule0 init --repo-root . --level 1   # writes .agents/rule0.json, .agents/rule0/ assets, and Git hooks
 rule0 check --repo-root .            # runs guard --check and warns if .agents/rule0/VERSION lags
 rule0 sync --repo-root .             # refreshes materialized .agents/rule0/ assets after upgrading rule0
 # or run ephemerally with uvx:
-uvx --from "git+https://github.com/rwalsh849/rule0.git@v0.18.0" rule0 check --repo-root .
+uvx --from "git+https://github.com/rwalsh849/rule0.git@v0.19.0" rule0 check --repo-root .
 ```
 
-*(Note: `rule0 init --level 1|2|3` materializes only the chosen Level's `standards/` and `skills/` into a version-stamped `.agents/rule0/` directory and installs non-clobbering Git hooks; existing `.rule0/` Git submodule installs remain fully supported. To call the hosted CI workflow without a submodule, pass `rule0_path: ""` and optionally `rule0_ref: v0.18.0`.)*
+*(Note: `rule0 init --level 1|2|3` materializes only the chosen Level's `standards/` and `skills/` into a version-stamped `.agents/rule0/` directory and installs non-clobbering Git hooks; existing `.rule0/` Git submodule installs remain fully supported. To call the hosted CI workflow without a submodule, pass `rule0_path: ""` and optionally `rule0_ref: v0.19.0`.)*
 
 *(Language scope: built-in AST rules in `rule0/guard.py` target Python source trees; polyglot repositories enforce language-native rules via `extra_check_commands` such as `tsc`/`eslint`/`clippy`, `spec.source_extensions`, and `rule0-test-audit --junit-xml`. In Antigravity, the optional `Stop` hook is a single-bounce nudge to avoid infinite loops — portable Git hooks and CI remain the airtight gates.)*
 
