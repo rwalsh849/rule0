@@ -1,0 +1,101 @@
+name: "Rule 0 Guard & SDID Gate"
+description: "Zero-dependency, fail-closed Rule 0 AST/diff enforcement and Spec-Driven Iterative Development (SDID) gate."
+author: "Richard Walsh"
+
+branding:
+  icon: "shield"
+  color: "blue"
+
+inputs:
+  python-version:
+    description: "Python version (>= 3.12) used to run pure-stdlib Rule 0 checks."
+    required: false
+    default: "3.12"
+  base-ref:
+    description: "Optional Git base ref for --check-diff (auto-detected from PR base or default branch when empty)."
+    required: false
+    default: ""
+  rule0-ref:
+    description: "Optional rule0 Git tag or commit SHA to install via pip instead of running the pinned action checkout."
+    required: false
+    default: ""
+  check-diff:
+    description: "Run zero-new-debt diff audit (--check-diff) in addition to cold structural checks ('true' or 'false')."
+    required: false
+    default: "true"
+  spec-check:
+    description: "Run SDID spec validation (rule0-spec --check ...) ('true', 'false', or 'auto')."
+    required: false
+    default: "false"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - name: Run cold Rule 0 structural, diff, and optional SDID checks
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        RULE0_REF: ${{ inputs.rule0-ref }}
+        BASE_REF: ${{ inputs.base-ref }}
+        PR_BASE_REF: ${{ github.base_ref }}
+        CHECK_DIFF: ${{ inputs.check-diff }}
+        SPEC_CHECK: ${{ inputs.spec-check }}
+      run: |
+        set -euo pipefail
+
+        if [ "$CHECK_DIFF" != "true" ] && [ "$CHECK_DIFF" != "false" ]; then
+          echo "ERROR: Invalid check-diff input '$CHECK_DIFF' (expected 'true' or 'false')." >&2
+          exit 1
+        fi
+        if [ "$SPEC_CHECK" != "true" ] && [ "$SPEC_CHECK" != "false" ] && [ "$SPEC_CHECK" != "auto" ]; then
+          echo "ERROR: Invalid spec-check input '$SPEC_CHECK' (expected 'true', 'false', or 'auto')." >&2
+          exit 1
+        fi
+
+        if [ -n "$RULE0_REF" ]; then
+          if [[ "$RULE0_REF" == -* ]] || [[ "$RULE0_REF" == *".."* ]] || ! [[ "$RULE0_REF" =~ ^[A-Za-z0-9._/-]+$ ]]; then
+            echo "ERROR: Invalid rule0-ref '$RULE0_REF'." >&2
+            exit 1
+          fi
+          python3 -m pip install --no-cache-dir --quiet "git+https://github.com/rwalsh849/rule0.git@${RULE0_REF}"
+          GUARD_CMD=(rule0-guard)
+          SPEC_CMD=(rule0-spec)
+        elif [ -n "${ACTION_PATH:-}" ] && [ -f "$ACTION_PATH/rule0/guard.py" ]; then
+          GUARD_CMD=(python3 "$ACTION_PATH/rule0/guard.py")
+          SPEC_CMD=(python3 "$ACTION_PATH/rule0/spec.py")
+        else
+          echo "ERROR: rule0/guard.py not found in ACTION_PATH and no rule0-ref provided." >&2
+          exit 1
+        fi
+
+        "${GUARD_CMD[@]}" --repo-root . --check --no-cache
+
+        if [ "$CHECK_DIFF" = "true" ]; then
+          if [[ "$BASE_REF" == -* ]]; then
+            echo "ERROR: Invalid base-ref '$BASE_REF'." >&2
+            exit 1
+          fi
+          if [ -n "$BASE_REF" ]; then
+            "${GUARD_CMD[@]}" --repo-root . --check-diff --base-ref "$BASE_REF"
+          elif [ -n "${PR_BASE_REF:-}" ] && [[ "$PR_BASE_REF" != -* ]] && git rev-parse --verify "origin/$PR_BASE_REF" >/dev/null 2>&1; then
+            "${GUARD_CMD[@]}" --repo-root . --check-diff --base-ref "origin/$PR_BASE_REF"
+          elif git rev-parse --verify origin/main >/dev/null 2>&1; then
+            "${GUARD_CMD[@]}" --repo-root . --check-diff --base-ref origin/main
+          elif git rev-parse --verify origin/master >/dev/null 2>&1; then
+            "${GUARD_CMD[@]}" --repo-root . --check-diff --base-ref origin/master
+          elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+            "${GUARD_CMD[@]}" --repo-root . --check-diff --base-ref HEAD~1
+          else
+            echo "ERROR: Unable to resolve a git base ref for --check-diff (pass base-ref explicitly or checkout with fetch-depth: 0)." >&2
+            exit 1
+          fi
+        fi
+
+        if [ "$SPEC_CHECK" = "true" ] || { [ "$SPEC_CHECK" = "auto" ] && [ -f "spec/architecture/system_graph.json" ]; }; then
+          "${SPEC_CMD[@]}" --repo-root . --check --check-index-fresh --check-graph-imports --check-module-coverage --disallow-ambiguous-ownership
+        fi
