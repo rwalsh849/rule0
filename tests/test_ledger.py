@@ -8,6 +8,7 @@ import tempfile
 import unittest
 
 from rule0.ledger import (
+    VALID_RUN_STATUSES,
     audit_ledger_prf1,
     audit_ledger_split_provenance,
     check_metrics_prf1_consistency,
@@ -19,6 +20,7 @@ from rule0.ledger import (
     restore_locked_checkpoint,
     sanitize_mlflow_key,
     upsert_experiment_run,
+    validate_ledger_row_status,
     verify_eval_against_locked_checkpoint,
     verify_ledger_file,
     verify_locked_checkpoints,
@@ -856,6 +858,256 @@ class TestLedgerCore(unittest.TestCase):
                 vault_root=vault,
             )
             self.assertTrue(lk_dirty["git_tree_dirty"])
+
+    def test_validate_ledger_row_status_public_helper_and_upsert_write_parity(self) -> None:
+        # 1. Public helper contract: canonical lowercase status + outcome drift/type checks
+        for st in sorted(VALID_RUN_STATUSES):
+            canon, errs = validate_ledger_row_status({"run_id": f"r-{st}", "status": st})
+            self.assertEqual(canon, st)
+            self.assertEqual(errs, [])
+
+        # Benign non-status outcome metadata and matching redundant outcome succeed
+        self.assertEqual(
+            validate_ledger_row_status({"run_id": "r-pass", "status": "ablation", "outcome": "pass"}),
+            ("ablation", []),
+        )
+        self.assertEqual(
+            validate_ledger_row_status({"run_id": "r-match", "status": "promoted", "outcome": "promoted"}),
+            ("promoted", []),
+        )
+        self.assertEqual(
+            validate_ledger_row_status({"run_id": "r-null-out", "status": "baseline", "outcome": None}),
+            ("baseline", []),
+        )
+
+        # Invalid status cases return (None, [issue])
+        invalid_status_rows = [
+            {"run_id": "no-status"},
+            {"run_id": "null-status", "status": None},
+            {"run_id": "blank-status", "status": "   "},
+            {"run_id": "bool-status", "status": False},
+            {"run_id": "int-status", "status": 42},
+            {"run_id": "upper-status", "status": "PROMOTED"},
+            {"run_id": "unknown-status", "status": "bogus"},
+            {"run_id": "outcome-without-status", "outcome": "promoted"},
+            {"run_id": "outcome-ablation-without-status", "outcome": "ablation"},
+        ]
+        for rec in invalid_status_rows:
+            canon, errs = validate_ledger_row_status(rec, row_label=f"Row ({rec['run_id']})")
+            self.assertIsNone(canon, rec)
+            self.assertEqual(len(errs), 1, rec)
+            self.assertIn("[LedgerSchemaDrift]", errs[0])
+            self.assertIn(rec["run_id"], errs[0])
+
+        # Valid status + bad/conflicting outcome returns (canonical_status, [issue]) for spec.py ADR gate drop-in
+        canon_conf, errs_conf = validate_ledger_row_status(
+            {"run_id": "r-deadend-spoof", "status": "rejected_dead_end", "outcome": "promoted"},
+            row_label="ledger.jsonl Row 1 (r-deadend-spoof)",
+        )
+        self.assertEqual(canon_conf, "rejected_dead_end")
+        self.assertEqual(len(errs_conf), 1)
+        self.assertIn("[LedgerSchemaDrift]", errs_conf[0])
+
+        canon_type, errs_type = validate_ledger_row_status(
+            {"run_id": "r-out-type", "status": "promoted", "outcome": ["promoted"]}
+        )
+        self.assertEqual(canon_type, "promoted")
+        self.assertEqual(len(errs_type), 1)
+        self.assertIn("field 'outcome' must be a string", errs_type[0])
+
+        # Non-mapping input fails closed cleanly
+        canon_non_map, errs_non_map = validate_ledger_row_status(["not", "a", "dict"])  # type: ignore[arg-type]
+        self.assertIsNone(canon_non_map)
+        self.assertEqual(len(errs_non_map), 1)
+        self.assertIn("[LedgerSchemaDrift]", errs_non_map[0])
+
+        # 2. Write-path parity across Profile A (src/ + experiments/) and Profile B (backend/ + frontend/)
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            prof_a_ledger = base / "profile_a" / "experiments" / "ledger.jsonl"
+            prof_b_ledger = base / "profile_b" / "backend" / "evals" / "suite_1" / "ledger.jsonl"
+            (base / "profile_a" / "src").mkdir(parents=True)
+            (base / "profile_a" / "scripts").mkdir(parents=True)
+            (base / "profile_b" / "backend" / "evals" / "suite_1").mkdir(parents=True)
+            (base / "profile_b" / "frontend").mkdir(parents=True)
+
+            for ledger in (prof_a_ledger, prof_b_ledger):
+                # Absent ledger returns [] from load_ledger_entries before first upsert
+                self.assertEqual(load_ledger_entries(ledger), [])
+
+                # Every write that would fail verify_ledger_file() / spec.py is rejected BEFORE creating the file
+                rejected_writes = [
+                    {"run_id": "w-outcome-only-promo", "outcome": "promoted"},
+                    {"run_id": "w-outcome-only-ablation", "outcome": "ablation"},
+                    {"run_id": "w-outcome-only-pass", "outcome": "pass"},
+                    {"run_id": "w-null-status", "status": None},
+                    {"run_id": "w-empty-status", "status": ""},
+                    {"run_id": "w-blank-status", "status": "   "},
+                    {"run_id": "w-bool-status", "status": False},
+                    {"run_id": "w-int-status", "status": 99},
+                    {"run_id": "w-case-status", "status": "PROMOTED"},
+                    {"run_id": "w-conflict-fwd", "status": "ablation", "outcome": "promoted"},
+                    {"run_id": "w-conflict-rev", "status": "promoted", "outcome": "rejected_dead_end"},
+                    {"run_id": "w-outcome-case", "status": "promoted", "outcome": "PROMOTED"},
+                    {"run_id": "w-outcome-int", "status": "promoted", "outcome": 123},
+                    {"run_id": "w-outcome-list", "status": "promoted", "outcome": ["promoted"]},
+                    {"run_id": "w-outcome-obj", "status": "promoted", "outcome": object()},
+                ]
+                for bad_rec in rejected_writes:
+                    with self.assertRaises(ValueError) as ctx:
+                        upsert_experiment_run(bad_rec, ledger_path=ledger)
+                    self.assertIn("[LedgerSchemaDrift]", str(ctx.exception), bad_rec)
+                self.assertFalse(ledger.exists())
+
+                # Default omitted "status" (with no conflicting outcome) still defaults cleanly to "ablation"
+                written_default = upsert_experiment_run(
+                    {"run_id": "w-default-ablation", "metrics": {"loss": 0.25}},
+                    ledger_path=ledger,
+                )
+                self.assertEqual(written_default["status"], "ablation")
+
+                # Benign non-status "outcome" metadata and matching redundant "outcome" are preserved
+                written_benign = upsert_experiment_run(
+                    {"run_id": "w-benign-outcome", "status": "ablation", "outcome": "pass", "metrics": {"acc": 0.9}},
+                    ledger_path=ledger,
+                )
+                self.assertEqual(written_benign["status"], "ablation")
+                self.assertEqual(written_benign["outcome"], "pass")
+
+                written_match = upsert_experiment_run(
+                    {"run_id": "w-matching-outcome", "status": "promoted", "outcome": "promoted"},
+                    ledger_path=ledger,
+                )
+                self.assertEqual(written_match["status"], "promoted")
+                self.assertEqual(written_match["outcome"], "promoted")
+
+                vres = verify_ledger_file(ledger)
+                self.assertTrue(vres["ok"], vres["issues"])
+                self.assertEqual(vres["row_count"], 3)
+
+    def test_cli_error_boundary_and_missing_ledger_fail_closed(self) -> None:
+        from contextlib import redirect_stderr, redirect_stdout
+        import io
+        import json as _json
+
+        from rule0.ledger import main as ledger_main
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            missing_ledger = root / "nonexistent_typo.jsonl"
+
+            # 1. Direct library calls fail closed on missing file for verify / split-audit / prf1
+            with self.assertRaises(FileNotFoundError):
+                verify_ledger_file(missing_ledger)
+            with self.assertRaises(FileNotFoundError):
+                audit_ledger_split_provenance(missing_ledger)
+            with self.assertRaises(FileNotFoundError):
+                audit_ledger_prf1(missing_ledger)
+            # While load_ledger_entries keeps empty-initialization [] behavior
+            self.assertEqual(load_ledger_entries(missing_ledger), [])
+
+            # 2. --verify and --check-split-audit on missing --ledger fail closed (text + --json)
+            for flag in ("--verify", "--check-split-audit"):
+                out_txt = io.StringIO()
+                err_txt = io.StringIO()
+                with redirect_stdout(out_txt), redirect_stderr(err_txt):
+                    rc_txt = ledger_main(["--ledger", str(missing_ledger), flag])
+                self.assertEqual(rc_txt, 1, flag)
+                self.assertEqual(out_txt.getvalue(), "")
+                self.assertIn("ERROR: Ledger file does not exist", err_txt.getvalue())
+                self.assertNotIn("Traceback", err_txt.getvalue())
+
+                out_js = io.StringIO()
+                err_js = io.StringIO()
+                with redirect_stdout(out_js), redirect_stderr(err_js):
+                    rc_js = ledger_main(["--ledger", str(missing_ledger), flag, "--json"])
+                self.assertEqual(rc_js, 1, flag)
+                self.assertEqual(err_js.getvalue(), "")
+                doc_js = _json.loads(out_js.getvalue())
+                self.assertFalse(doc_js["ok"])
+                self.assertIn("Ledger file does not exist", doc_js["error"])
+
+            # 3. CLI ValueError boundaries: missing --vault-root and overlapping phase/run_kind flags
+            valid_ledger = root / "ledger.jsonl"
+            upsert_experiment_run({"run_id": "r1", "status": "baseline"}, ledger_path=valid_ledger)
+
+            cli_error_cases = [
+                (["--ledger", str(valid_ledger), "--verify-locks"], "--verify-locks requires --vault-root"),
+                (
+                    [
+                        "--ledger",
+                        str(valid_ledger),
+                        "--check-split-audit",
+                        "--required-phase",
+                        "ml_eval",
+                        "--exempt-phase",
+                        "ml_eval",
+                    ],
+                    "required_phases and exempt_phases must be disjoint",
+                ),
+                (
+                    [
+                        "--ledger",
+                        str(valid_ledger),
+                        "--check-split-audit",
+                        "--required-run-kind",
+                        "ml_train",
+                        "--exempt-run-kind",
+                        "ml_train",
+                    ],
+                    "required_run_kinds and exempt_run_kinds must be disjoint",
+                ),
+            ]
+            for argv, expected_msg in cli_error_cases:
+                out_err = io.StringIO()
+                err_err = io.StringIO()
+                with redirect_stdout(out_err), redirect_stderr(err_err):
+                    rc_err = ledger_main(argv)
+                self.assertEqual(rc_err, 1, argv)
+                self.assertIn(f"ERROR: {expected_msg}", err_err.getvalue())
+                self.assertNotIn("Traceback", err_err.getvalue())
+
+                out_j = io.StringIO()
+                err_j = io.StringIO()
+                with redirect_stdout(out_j), redirect_stderr(err_j):
+                    rc_j = ledger_main([*argv, "--json"])
+                self.assertEqual(rc_j, 1, argv)
+                self.assertEqual(err_j.getvalue(), "")
+                doc_j = _json.loads(out_j.getvalue())
+                self.assertFalse(doc_j["ok"])
+                self.assertIn(expected_msg, doc_j["error"])
+
+            # 4. Corrupt JSONL syntax, non-UTF-8 binary file, and directory path caught cleanly by CLI error boundary
+            corrupt_ledger = root / "corrupt.jsonl"
+            corrupt_ledger.write_text("{not valid json\n", encoding="utf-8")
+            binary_ledger = root / "weights.bin"
+            binary_ledger.write_bytes(b"\xff\xfe\xfd\x80")
+            for bad_path in (corrupt_ledger, binary_ledger, root):
+                out_bad = io.StringIO()
+                err_bad = io.StringIO()
+                with redirect_stdout(out_bad), redirect_stderr(err_bad):
+                    rc_bad = ledger_main(["--ledger", str(bad_path), "--verify", "--json"])
+                self.assertEqual(rc_bad, 1, bad_path)
+                self.assertEqual(err_bad.getvalue(), "")
+                self.assertFalse(_json.loads(out_bad.getvalue())["ok"])
+
+            # 5. --list and --render-markdown honor --json cleanly on valid ledger
+            out_list = io.StringIO()
+            with redirect_stdout(out_list):
+                rc_list = ledger_main(["--ledger", str(valid_ledger), "--list", "--json"])
+            self.assertEqual(rc_list, 0)
+            list_doc = _json.loads(out_list.getvalue())
+            self.assertTrue(list_doc["ok"])
+            self.assertEqual(list_doc["row_count"], 1)
+
+            md_target = root / "OUT.md"
+            out_md = io.StringIO()
+            with redirect_stdout(out_md):
+                rc_md = ledger_main(["--ledger", str(valid_ledger), "--render-markdown", str(md_target), "--json"])
+            self.assertEqual(rc_md, 0)
+            md_doc = _json.loads(out_md.getvalue())
+            self.assertTrue(md_doc["ok"])
+            self.assertTrue(md_target.is_file())
 
 
 if __name__ == "__main__":

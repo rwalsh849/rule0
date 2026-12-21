@@ -20,7 +20,7 @@ import stat
 import subprocess
 import sys
 import tempfile
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 if __package__ in (None, ""):
     _THIS_DIR = str(Path(__file__).resolve().parent)
@@ -316,7 +316,10 @@ def audit_ledger_prf1(
     percent_tol: float = 1.5,
 ) -> List[str]:
     """Audit all rows in ``ledger_path`` for P/R/F1 harmonic-mean mismatches."""
-    rows = load_ledger_entries(ledger_path)
+    path = Path(ledger_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"Ledger file does not exist: {path}")
+    rows = load_ledger_entries(path)
     issues: List[str] = []
     for idx, rec in enumerate(rows, start=1):
         rid = str(rec["run_id"]).strip()
@@ -343,67 +346,92 @@ def _normalize_scope_values(values: Sequence[str], *, label: str) -> set[str]:
     return out
 
 
-def _check_outcome_status_schema_drift(rec: Mapping[str, Any], *, ctx: str) -> Optional[str]:
-    """Validate canonical lowercase ``status`` and reject conflicting ``outcome`` metadata."""
+def validate_ledger_row_status(
+    rec: Mapping[str, Any],
+    *,
+    row_label: str = "",
+    valid_statuses: frozenset[str] = VALID_RUN_STATUSES,
+) -> Tuple[Optional[str], List[str]]:
+    """Validate canonical lowercase ``status`` and reject non-string or conflicting ``outcome`` metadata.
+
+    Returns ``(canonical_status_or_none, schema_drift_issues)``. When ``status`` itself is valid
+    but ``outcome`` is non-string or conflicts with ``status``, ``canonical_status_or_none`` still
+    returns the validated lowercase ``status`` string alongside the ``[LedgerSchemaDrift]`` issue so
+    callers (such as ADR dead-end gates) retain the canonical status while failing closed.
+    """
+    if not isinstance(rec, Mapping):
+        ctx = row_label or "ledger row"
+        return None, [f"[LedgerSchemaDrift] {ctx}: ledger row must be a JSON object/mapping, got {type(rec).__name__}"]
+
+    if row_label:
+        ctx = row_label
+    else:
+        raw_rid = rec.get("run_id")
+        rid_str = raw_rid.strip() if isinstance(raw_rid, str) else str(raw_rid or "").strip()
+        ctx = f"run {rid_str!r}" if rid_str else "ledger row"
+
     raw_status = rec.get("status")
     has_outcome = "outcome" in rec and rec["outcome"] is not None
     raw_outcome = rec.get("outcome")
 
     if raw_status is None:
         if has_outcome:
-            return (
+            return None, [
                 f"[LedgerSchemaDrift] {ctx}: uses 'outcome': {raw_outcome!r} without canonical 'status' field; "
                 "migrate to canonical 'status'"
-            )
-        return (
+            ]
+        return None, [
             f"[LedgerSchemaDrift] {ctx}: missing required canonical 'status' field "
-            f"(expected one of {sorted(VALID_RUN_STATUSES)})"
-        )
+            f"(expected one of {sorted(valid_statuses)})"
+        ]
     if not isinstance(raw_status, str):
-        return (
+        return None, [
             f"[LedgerSchemaDrift] {ctx}: field 'status' must be a string, got {type(raw_status).__name__}"
-        )
+        ]
 
     status = raw_status.strip()
     if not status:
         if has_outcome:
-            return (
+            return None, [
                 f"[LedgerSchemaDrift] {ctx}: uses 'outcome': {raw_outcome!r} with blank 'status' field; "
                 "migrate to canonical 'status'"
-            )
-        return (
+            ]
+        return None, [
             f"[LedgerSchemaDrift] {ctx}: blank canonical 'status' field "
-            f"(expected one of {sorted(VALID_RUN_STATUSES)})"
-        )
-    if status not in VALID_RUN_STATUSES:
-        if status.lower() in VALID_RUN_STATUSES:
-            return (
+            f"(expected one of {sorted(valid_statuses)})"
+        ]
+    if status not in valid_statuses:
+        if status.lower() in valid_statuses:
+            return None, [
                 f"[LedgerSchemaDrift] {ctx}: non-canonical status casing {raw_status!r}; "
                 f"use lowercase 'status': {status.lower()!r}"
-            )
-        return (
+            ]
+        return None, [
             f"[LedgerSchemaDrift] {ctx}: invalid canonical 'status' {raw_status!r} "
-            f"(expected one of {sorted(VALID_RUN_STATUSES)})"
-        )
+            f"(expected one of {sorted(valid_statuses)})"
+        ]
 
     if has_outcome:
         if not isinstance(raw_outcome, str):
-            return (
+            return status, [
                 f"[LedgerSchemaDrift] {ctx}: field 'outcome' must be a string when present, "
                 f"got {type(raw_outcome).__name__}"
-            )
+            ]
         outcome = raw_outcome.strip()
-        if outcome and outcome.lower() in VALID_RUN_STATUSES and outcome != status:
-            return (
+        if outcome and outcome.lower() in valid_statuses and outcome != status:
+            return status, [
                 f"[LedgerSchemaDrift] {ctx}: carries 'outcome': {raw_outcome!r} conflicting with canonical "
                 f"'status': {status!r}; align to canonical 'status' field"
-            )
-    return None
+            ]
+    return status, []
 
 
 def verify_ledger_file(ledger_path: Path, *, check_prf1: bool = True) -> Dict[str, Any]:
     """Verify a JSONL ledger file has valid finite JSON, unique `run_id`s, valid statuses, and P/R/F1 consistency."""
-    rows = load_ledger_entries(ledger_path)
+    path = Path(ledger_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"Ledger file does not exist: {path}")
+    rows = load_ledger_entries(path)
     seen: set[str] = set()
     issues: List[str] = []
     for idx, rec in enumerate(rows, start=1):
@@ -411,9 +439,8 @@ def verify_ledger_file(ledger_path: Path, *, check_prf1: bool = True) -> Dict[st
         if rid in seen:
             issues.append(f"Row {idx}: duplicate run_id {rid!r}")
         seen.add(rid)
-        drift_err = _check_outcome_status_schema_drift(rec, ctx=f"Row {idx} ({rid})")
-        if drift_err is not None:
-            issues.append(drift_err)
+        _, status_issues = validate_ledger_row_status(rec, row_label=f"Row {idx} ({rid})")
+        issues.extend(status_issues)
         if check_prf1:
             issues.extend(
                 check_metrics_prf1_consistency(
@@ -445,12 +472,18 @@ def upsert_experiment_run(
     check_prf1: bool = True,
 ) -> Dict[str, Any]:
     """Validate and upsert a structured run record keyed by `run_id` into ``ledger_path``."""
+    if not isinstance(record, Mapping):
+        raise ValueError(f"Experiment record must be a mapping, got {type(record).__name__}.")
     run_id = str(record.get("run_id") or "").strip()
     if not run_id:
         raise ValueError("Experiment record requires non-empty `run_id`.")
-    status = str(record.get("status") or "ablation").strip()
-    if status not in VALID_RUN_STATUSES:
-        raise ValueError(f"Invalid status {status!r}; expected one of {sorted(VALID_RUN_STATUSES)}.")
+
+    status_probe: Dict[str, Any] = dict(record)
+    if "status" not in status_probe and status_probe.get("outcome") is None:
+        status_probe["status"] = "ablation"
+    status, status_issues = validate_ledger_row_status(status_probe, row_label=f"run {run_id!r}")
+    if status_issues or status is None:
+        raise ValueError("; ".join(status_issues) if status_issues else f"Invalid status for run {run_id!r}.")
 
     normalized: Dict[str, Any] = {
         "schema_version": "1.0",
@@ -819,17 +852,19 @@ def audit_ledger_split_provenance(
     phase_scoping_active = bool(req_phases or ex_phases)
     kind_scoping_active = bool(req_kinds or ex_kinds)
 
-    rows = load_ledger_entries(ledger_path)
+    path = Path(ledger_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"Ledger file does not exist: {path}")
+    rows = load_ledger_entries(path)
     legacy = {str(x).strip() for x in legacy_run_ids if str(x).strip()}
     issues: List[str] = []
     for idx, rec in enumerate(rows, start=1):
         rid = str(rec["run_id"]).strip()
-        ctx = f"{ledger_path.name} Row {idx} ({rid})"
-        drift_err = _check_outcome_status_schema_drift(rec, ctx=ctx)
-        if drift_err is not None:
-            issues.append(drift_err)
+        ctx = f"{path.name} Row {idx} ({rid})"
+        status, status_issues = validate_ledger_row_status(rec, row_label=ctx)
+        if status_issues:
+            issues.extend(status_issues)
             continue
-        status = str(rec.get("status") or "").strip()
         if status != "promoted" or rid in legacy:
             continue
 
@@ -1230,13 +1265,11 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="PATH",
         help="Atomically render deterministic Markdown summary of --ledger to PATH",
     )
+    parser.add_argument("--json", action="store_true", help="Emit structured JSON output")
     return parser
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
-    args = build_parser().parse_args(argv)
-
-    ledger_path = Path(args.ledger).resolve()
+def _execute_ledger_cli(ledger_path: Path, args: argparse.Namespace) -> int:
     exit_code = 0
     if args.verify:
         res = verify_ledger_file(ledger_path, check_prf1=not args.no_check_prf1)
@@ -1244,8 +1277,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if not res["ok"]:
             exit_code = 1
     if args.list:
-        for row in load_ledger_entries(ledger_path):
-            print(f"{row['run_id']}\t{row.get('status', '-')}\t{row.get('timestamp_utc', '-')}\t{row.get('title', '')}")
+        rows = load_ledger_entries(ledger_path)
+        if args.json:
+            print(json.dumps({"ok": True, "row_count": len(rows), "rows": rows}, indent=2))
+        else:
+            for row in rows:
+                print(
+                    f"{row['run_id']}\t{row.get('status', '-')}\t{row.get('timestamp_utc', '-')}\t{row.get('title', '')}"
+                )
     if args.verify_locks:
         if not args.vault_root:
             raise ValueError("--verify-locks requires --vault-root")
@@ -1275,8 +1314,24 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(json.dumps({"advisory_count": len(advisories), "advisories": advisories}, indent=2))
     if args.render_markdown:
         written = write_ledger_markdown(ledger_path, Path(args.render_markdown))
-        print(f"Rendered ledger Markdown summary: {written}")
+        if args.json:
+            print(json.dumps({"ok": True, "ledger": str(ledger_path), "markdown_path": str(written)}, indent=2))
+        else:
+            print(f"Rendered ledger Markdown summary: {written}")
     return exit_code
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    args = build_parser().parse_args(argv)
+    ledger_path = Path(args.ledger).resolve()
+    try:
+        return _execute_ledger_cli(ledger_path, args)
+    except (FileNotFoundError, ValueError, OSError, json.JSONDecodeError) as exc:
+        if args.json:
+            print(json.dumps({"ok": False, "ledger": str(ledger_path), "error": str(exc)}, indent=2))
+        else:
+            print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":
