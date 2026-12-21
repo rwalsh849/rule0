@@ -47,6 +47,10 @@ from rule0._spec_analysis import (
     render_context_markdown,
     render_hazards_markdown,
 )
+from rule0._spec_parity import (
+    validate_optional_test_field,
+    validate_verification_test_refs,
+)
 from rule0._spec_pending import (
     check_no_pending_fragments_impl,
     compute_pending_diff_sha256,
@@ -378,32 +382,29 @@ def _validate_optional_verification_tests(
     prefix: str,
     errors: List[str],
 ) -> Optional[List[str]]:
-    if "verification_tests" not in fm or fm["verification_tests"] is None:
-        return None
-    ok_vt, raw_tests = _collect_field(
-        _require_str_list,
-        fm["verification_tests"],
-        field="verification_tests",
-        source=rel,
-        errors=errors,
-        prefix=prefix,
-        default=[],
+    return validate_optional_test_field(
+        fm, field="verification_tests", repo_root=repo_root, rel=rel, prefix=prefix, errors=errors
     )
-    if not ok_vt:
-        return []
-    root_res = repo_root.resolve()
-    norm_tests: List[str] = []
-    for t_ref in raw_tests:
-        try:
-            resolved_t = resolve_inside_root(t_ref, repo_root, field="verification_tests", source=rel)
-        except SpecGuardError as exc:
-            errors.append(f"{prefix} {exc}")
-            continue
-        t_rel = resolved_t.relative_to(root_res).as_posix()
-        if not resolved_t.is_file():
-            errors.append(f"{prefix} {rel}: verification_test does not exist: {t_ref!r}")
-        norm_tests.append(t_rel)
-    return sorted(set(norm_tests))
+
+
+def _validate_optional_negative_tests(
+    fm: Mapping[str, Any],
+    *,
+    repo_root: Path,
+    rel: str,
+    prefix: str,
+    errors: List[str],
+) -> Optional[List[str]]:
+    return validate_optional_test_field(
+        fm,
+        field="negative_verification_tests",
+        repo_root=repo_root,
+        rel=rel,
+        prefix=prefix,
+        errors=errors,
+        require_node_id=True,
+        require_negative_assertion=True,
+    )
 
 
 def _validate_capabilities(
@@ -506,6 +507,9 @@ def _validate_capabilities(
         vtests = _validate_optional_verification_tests(
             fm, repo_root=repo_root, rel=rel, prefix="[Capabilities]", errors=errors
         )
+        neg_vtests = _validate_optional_negative_tests(
+            fm, repo_root=repo_root, rel=rel, prefix="[Capabilities]", errors=errors
+        )
 
         cap_entry: Dict[str, Any] = {
             "id": cid,
@@ -522,6 +526,8 @@ def _validate_capabilities(
         }
         if vtests is not None:
             cap_entry["verification_tests"] = vtests
+        if neg_vtests is not None:
+            cap_entry["negative_verification_tests"] = neg_vtests
         caps[cid] = cap_entry
 
     return caps, contracts
@@ -842,6 +848,9 @@ def _validate_decisions(
         vtests = _validate_optional_verification_tests(
             fm, repo_root=repo_root, rel=rel, prefix="[Decisions]", errors=errors
         )
+        neg_vtests = _validate_optional_negative_tests(
+            fm, repo_root=repo_root, rel=rel, prefix="[Decisions]", errors=errors
+        )
 
         dec_entry: Dict[str, Any] = {
             "id": did,
@@ -857,6 +866,8 @@ def _validate_decisions(
         }
         if vtests is not None:
             dec_entry["verification_tests"] = vtests
+        if neg_vtests is not None:
+            dec_entry["negative_verification_tests"] = neg_vtests
         dec_entry.update(extra_fields)
         if open_questions:
             dec_entry["open_questions"] = open_questions
@@ -1231,29 +1242,29 @@ def _validate_hazards(
                 referenced_contracts.add(c_rel)
             norm_contracts.append(c_rel)
 
-        norm_tests: List[str] = []
-        for t_ref in test_refs:
-            try:
-                resolved_t = resolve_inside_root(t_ref, repo_root, field="verification_tests", source=rel)
-            except SpecGuardError as exc:
-                errors.append(f"[Hazards] {exc}")
-                continue
-            t_rel = resolved_t.relative_to(root_res).as_posix()
-            if not resolved_t.is_file():
-                errors.append(f"[Hazards] {rel}: verification_test does not exist: {t_ref!r}")
-            norm_tests.append(t_rel)
+        norm_tests = validate_verification_test_refs(
+            test_refs, repo_root=repo_root, rel=rel, prefix="[Hazards]", field="verification_tests", errors=errors
+        )
+        neg_vtests = _validate_optional_negative_tests(
+            fm, repo_root=repo_root, rel=rel, prefix="[Hazards]", errors=errors
+        )
 
         if status == "mitigated":
             if not dec_refs:
                 errors.append(f"[Hazards] {rel}: status 'mitigated' requires non-empty 'mitigated_by_decisions'")
             if not test_refs:
                 errors.append(f"[Hazards] {rel}: status 'mitigated' requires non-empty 'verification_tests'")
+            if not neg_vtests:
+                errors.append(
+                    f"[Hazards] [SpecNegativeVerificationTest] {rel}: status 'mitigated' requires non-empty "
+                    "'negative_verification_tests' (node IDs with negative assertions)"
+                )
         if status == "open" and severity in ("critical", "high") and not tracking_issues:
             errors.append(
                 f"[Hazards] {rel}: status 'open' with severity {severity!r} requires non-empty 'tracking_issues'"
             )
 
-        hazards[hid] = {
+        haz_entry: Dict[str, Any] = {
             "id": hid,
             "path": rel,
             "title": title,
@@ -1263,10 +1274,13 @@ def _validate_hazards(
             "capabilities": sorted(set(cap_refs)),
             "mitigated_by_decisions": sorted(set(dec_refs)),
             "mitigating_contracts": sorted(set(norm_contracts)),
-            "verification_tests": sorted(set(norm_tests)),
+            "verification_tests": norm_tests,
             "reopen_triggers": list(reopen_triggers),
             "tracking_issues": sorted(set(tracking_issues)),
         }
+        if neg_vtests is not None:
+            haz_entry["negative_verification_tests"] = neg_vtests
+        hazards[hid] = haz_entry
 
     return hazards, referenced_contracts
 

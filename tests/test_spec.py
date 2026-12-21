@@ -1681,7 +1681,10 @@ class TestSpecGuard(unittest.TestCase):
                 (root / contract_rel).write_text("# Contract\n", encoding="utf-8")
             test_rel = "tests/test_haz.py"
             (root / test_rel).parent.mkdir(parents=True, exist_ok=True)
-            (root / test_rel).write_text("def test_ok():\n    pass\n", encoding="utf-8")
+            (root / test_rel).write_text(
+                "def test_ok():\n    assert True\n\ndef test_rejects_replay():\n    ok = False\n    assert not ok\n",
+                encoding="utf-8",
+            )
 
             # Valid mitigated hazard + valid open medium hazard (tracking_issues optional for medium)
             _write_haz(
@@ -1697,6 +1700,7 @@ class TestSpecGuard(unittest.TestCase):
                 f"mitigated_by_decisions: [{dec_id}]\n"
                 f"mitigating_contracts: [{contract_rel}]\n"
                 f"verification_tests: [{test_rel}]\n"
+                f"negative_verification_tests: [{test_rel}::test_rejects_replay]\n"
                 "reopen_triggers:\n"
                 "  - Retry logic added without idempotency keys\n"
                 "---\n\n"
@@ -3859,7 +3863,10 @@ class TestSpecPendingRemovalsAndElicitDecision(unittest.TestCase):
 
                 # Add Layer 6 hazard with two reopen_triggers (inline list style)
                 (root / "tests").mkdir(exist_ok=True)
-                (root / "tests" / "test_ok.py").write_text("X = 1\n", encoding="utf-8")
+                (root / "tests" / "test_ok.py").write_text(
+                    "X = 1\n\ndef test_rejects_replay():\n    ok = False\n    assert not ok\n",
+                    encoding="utf-8",
+                )
                 hdir = root / "spec" / "hazards"
                 hdir.mkdir(parents=True, exist_ok=True)
                 haz1 = hdir / "HAZ-CORE-01.md"
@@ -3874,6 +3881,7 @@ class TestSpecPendingRemovalsAndElicitDecision(unittest.TestCase):
                     "mitigated_by_decisions: [DEC-001]\n"
                     "mitigating_contracts: [spec/contracts/CONTRACT-001.md]\n"
                     "verification_tests: [tests/test_ok.py]\n"
+                    "negative_verification_tests: [tests/test_ok.py::test_rejects_replay]\n"
                     'reopen_triggers: ["Retired hazard trigger", "Replay nonce removed"]\n'
                     "---\n\n"
                     "Replay mitigation details.\n",
@@ -3942,7 +3950,10 @@ class TestSpecPendingRemovalsAndElicitDecision(unittest.TestCase):
             root = Path(td)
             ledger = _write_valid_spec_fixture(root, with_ledger=True)
             (root / "tests").mkdir(exist_ok=True)
-            (root / "tests" / "test_ok.py").write_text("X = 1\n", encoding="utf-8")
+            (root / "tests" / "test_ok.py").write_text(
+                "X = 1\n\ndef test_rejects_invalid():\n    ok = False\n    assert not ok\n",
+                encoding="utf-8",
+            )
             hdir = root / "spec" / "hazards"
             hdir.mkdir(parents=True, exist_ok=True)
             (hdir / "HAZ-CORE-01.md").write_text(
@@ -4436,7 +4447,10 @@ class TestSpecFirstDriftAmendmentsAndIdempotentDefrag(unittest.TestCase):
             root = Path(td)
             _init_git_spec_repo(root)
             (root / "tests").mkdir(exist_ok=True)
-            (root / "tests" / "test_ok.py").write_text("X = 1\n", encoding="utf-8")
+            (root / "tests" / "test_ok.py").write_text(
+                "X = 1\n\ndef test_rejects_invalid():\n    ok = False\n    assert not ok\n",
+                encoding="utf-8",
+            )
 
             # Set CAP-001 provisional, DEC-002 provisional, and add open Layer-6 HAZ-CORE-01 on main
             cap1 = root / "spec" / "capabilities" / "CAP-001.md"
@@ -4492,16 +4506,25 @@ class TestSpecFirstDriftAmendmentsAndIdempotentDefrag(unittest.TestCase):
             self.assertIn("verification_tests", out_fail)
 
             # Fix HAZ-CORE-01 so validate_spec passes, then check DEC-002 & CAP-001 transition gate via --check --base-ref
-            haz1.write_text(haz1.read_text(encoding="utf-8").replace("verification_tests: []", "verification_tests: [tests/test_ok.py]"), encoding="utf-8")
+            haz1.write_text(
+                haz1.read_text(encoding="utf-8").replace(
+                    "verification_tests: []",
+                    "verification_tests: [tests/test_ok.py]\nnegative_verification_tests: [tests/test_ok.py::test_rejects_invalid]",
+                ),
+                encoding="utf-8",
+            )
             rc_trans, out_trans = _run_cli(["--repo-root", str(root), "--check", "--base-ref", "main", "--json"])
             self.assertEqual(rc_trans, 1, out_trans)
             chk_errs = json.loads(out_trans)["check"]["errors"]
             self.assertTrue(any("[SpecVerificationTests]" in e and "DEC-002" in e for e in chk_errs), chk_errs)
             self.assertTrue(any("[SpecVerificationTests]" in e and "CAP-001" in e for e in chk_errs), chk_errs)
 
-            # Add valid existing verification_tests to both DEC-002 and CAP-001 -> passes cleanly!
+            # Add valid existing verification_tests (and negative_verification_tests for DEC-002 with anti_specs) -> passes cleanly!
             dec2.write_text(
-                dec2_orig.replace("status: provisional", "status: accepted").replace("source_prs: [25]", "source_prs: [25]\nverification_tests: [tests/test_ok.py]"),
+                dec2_orig.replace("status: provisional", "status: accepted").replace(
+                    "source_prs: [25]",
+                    "source_prs: [25]\nverification_tests: [tests/test_ok.py]\nnegative_verification_tests: [tests/test_ok.py::test_rejects_invalid]",
+                ),
                 encoding="utf-8",
             )
             cap1.write_text(

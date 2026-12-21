@@ -52,14 +52,32 @@ python3 <rule0>/rule0/spec.py --repo-root . --context-for <path_or_id> [--includ
 
 ---
 
-## Step 4 — Cold Clean-Room Rebuild Audit
+## Step 4 — Three-Way Parity & Mutation Sanity Audit (plus Cold Clean-Room Check)
 
-Because the authoring session already knows how `src/` and UI components work, it overlooks missing details in `spec/`. Run a **Cold Clean-Room Rebuild Audit**:
+Because the authoring session already knows how `src/` and UI components work, it overlooks missing invariants, unverified guarantees, and happy-path-only tests. Execute both the **Cold Clean-Room Rebuild Audit** and the **3-Way Parity & Mutation Sanity Audit** (`DEC-009`, `standards/SDID.md` §5):
+
+### Part A — Cold Clean-Room Rebuild Audit
 
 1. Spawn a fresh, read-only subagent with **strictly isolated context**:
-   - **Allow reading ONLY `spec/`** (`spec/SPEC_INDEX.md`, `spec/architecture/`, `spec/schemas/`, `spec/capabilities/`, `spec/decisions/`, `spec/contracts/`).
+   - **Allow reading ONLY `spec/`** (`spec/SPEC_INDEX.md`, `spec/architecture/`, `spec/schemas/`, `spec/capabilities/`, `spec/decisions/`, `spec/contracts/`, and optional `spec/hazards/`).
    - **Forbid reading `src/`, `backend/`, `frontend/`, `scripts/`, `sim/`, or PR/git history.**
 2. Prompt the cold subagent to produce:
    - A clean-room module design and edge-case test plan derived exclusively from `spec/`.
    - A numbered list of **every ambiguity, missing threshold, unstated fail-closed error condition, missing schema field, or leaked UI/framework assumption** that would block an engineer from rebuilding the subsystem cleanly.
-3. Patch every discovered gap directly in `spec/` (never as a verbal caveat), re-run `--compile-index`, and verify `--check --check-index-fresh` exits `0`.
+3. Patch every discovered gap directly in `spec/` (never as a verbal caveat).
+
+### Part B — 3-Way Parity & Mutation Sanity Audit (`Design ↔ Code ↔ Tests`)
+
+For every touched `CAP-*`, `DEC-*` (especially `anti_specs` and `reopen_triggers`), and `HAZ-*`, audit all three edges explicitly:
+
+1. **(a) Design ↔ Code:**
+   - Verify `system_graph.json` `module_globs`, `depends_on`, and `forbidden_deps` match actual imports (`--check-graph-imports --strict-undeclared-deps --check-module-coverage`).
+   - Verify public APIs, defaults, enums, and allowlists match the spec (`--check-api-drift --base-ref <ref>`), and that no `anti_specs` pattern has crept back into code.
+2. **(b) Design ↔ Tests:**
+   - Attach concrete AST-verified node IDs (`path/to/test_file.py::TestClass::test_method` or `path/to/test_file.py::test_fn`) in `verification_tests` so deleting or renaming a test fails closed with `[SpecMissingVerificationTest]`.
+   - Attach node-level `negative_verification_tests` for every **Fail-Closed Invariant**, **`anti_specs` entry**, and **`HAZ-*` (`status: mitigated`)** — verified via Python AST to contain real rejection assertions (`assertRaises`, `assertRaisesRegex`, `pytest.raises`, `assertFalse`, `assertNotEqual`, `assertNotIn`, non-zero exit/return code checks, or error/violation/deny/block assertions). Happy-path-only tests do NOT satisfy negative parity.
+   - *(Note: declarative language-neutral `spec/conformance/` input→expected-output fixtures remain owned by `DEC-008` and are not duplicated here.)*
+3. **(c) Mutation Sanity Check:**
+   - For every critical invariant, fail-closed default, and `HAZ-*` mitigation, ask explicitly: ***"If this invariant were inverted or deleted in code, would a referenced test fail?"***
+   - Reject tautological assertions (`assertIsNotNone`, `assertEqual(x, x)`, mocks that bypass the real validator) and add or tighten a failing-case test wherever an inverted invariant would still pass green.
+   - Re-run `--compile-index`, and verify `--check --check-index-fresh` (plus `--base-ref <ref>` on promotions) exits `0`.

@@ -133,17 +133,17 @@
     {
       "anti_spec": "Never allow status: mitigated hazards or provisional -> accepted ADRs with non-empty anti_specs to pass parity without negative/failure-mode test coverage",
       "decision_id": "DEC-009",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never duplicate executable spec/conformance/ fixtures outside DEC-008",
       "decision_id": "DEC-009",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never treat file-level test existence alone as proof that a specific invariant or HAZ-* regression test still exists",
       "decision_id": "DEC-009",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never introduce a spec_engine -> guard_engine import to emit friction events",
@@ -953,9 +953,16 @@
         "doc:spec/decisions/DEC-008.md",
         "doc:standards/SDID.md",
         "issue:131",
-        "issue:133"
+        "issue:133",
+        "test:tests/test_spec_parity.py"
       ],
       "id": "DEC-009",
+      "negative_verification_tests": [
+        "tests/test_spec_parity.py::SpecParityUnitTests::test_negative_assertion_heuristics_accept_real_and_reject_happy_path",
+        "tests/test_spec_parity.py::SpecParityUnitTests::test_negative_verification_tests_field_and_hazard_mitigation_dual_profiles",
+        "tests/test_spec_parity.py::SpecParityUnitTests::test_node_resolution_missing_and_path_escape_dual_profiles",
+        "tests/test_spec_parity.py::SpecParityUnitTests::test_provisional_to_accepted_with_anti_specs_requires_negative_tests"
+      ],
       "path": "spec/decisions/DEC-009.md",
       "reopen_triggers": [
         "Non-Python test runners (TypeScript/Vitest, Go testing, Rust cargo test) require structured test-node resolvers beyond Python AST",
@@ -965,8 +972,15 @@
         "133"
       ],
       "source_prs": [],
-      "status": "provisional",
-      "title": "Three-Way Design-Test-Code Parity — Test-Node AST Traceability, Negative Invariant Checks & Mutation Audit"
+      "status": "accepted",
+      "title": "Three-Way Design-Test-Code Parity — Test-Node AST Traceability, Negative Invariant Checks & Mutation Audit",
+      "verification_tests": [
+        "tests/test_spec_parity.py::SpecParityUnitTests::test_negative_assertion_heuristics_accept_real_and_reject_happy_path",
+        "tests/test_spec_parity.py::SpecParityUnitTests::test_negative_verification_tests_field_and_hazard_mitigation_dual_profiles",
+        "tests/test_spec_parity.py::SpecParityUnitTests::test_node_resolution_missing_and_path_escape_dual_profiles",
+        "tests/test_spec_parity.py::SpecParityUnitTests::test_parse_test_ref_valid_and_invalid",
+        "tests/test_spec_parity.py::SpecParityUnitTests::test_provisional_to_accepted_with_anti_specs_requires_negative_tests"
+      ]
     },
     {
       "anti_specs": [
