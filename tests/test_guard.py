@@ -1112,6 +1112,58 @@ class TestRule0GuardDualProfile(unittest.TestCase):
             (root / ".dockerignore").write_text(".rule0\n.agents\n", encoding="utf-8")
             self.assertEqual(_check_dockerignore_airgap(root, (".rule0", ".agents")), [])
 
+    def test_check_dockerignore_airgap_context_local_and_globs(self) -> None:
+        from rule0.guard import _check_dockerignore_airgap
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "Dockerfile.prod").write_text("FROM python:3.12\n", encoding="utf-8")
+            # Context-local <Dockerfile>.dockerignore covers Dockerfile.prod without root .dockerignore
+            (root / "Dockerfile.prod.dockerignore").write_text(".rule0/*\n**/.agents\n", encoding="utf-8")
+            self.assertEqual(_check_dockerignore_airgap(root, (".rule0", ".agents")), [])
+
+            # Mixed Dockerfiles: uncovered backend/Dockerfile is flagged, covered Dockerfile.prod is not
+            (root / "backend").mkdir()
+            (root / "backend" / "Dockerfile").write_text("FROM python:3.12\n", encoding="utf-8")
+            viols_mixed = _check_dockerignore_airgap(root, (".rule0", ".agents"))
+            self.assertEqual(len(viols_mixed), 1, viols_mixed)
+            self.assertIn("backend/Dockerfile", viols_mixed[0])
+            self.assertNotIn("Dockerfile.prod", viols_mixed[0])
+
+            # Context-local backend/Dockerfile.dockerignore overrides a valid root .dockerignore
+            (root / ".dockerignore").write_text("**/.rule0\n./.agents/\n**/docs/agents/*\n", encoding="utf-8")
+            (root / "backend" / "Dockerfile.dockerignore").write_text(".rule0\n!.agents\n", encoding="utf-8")
+            viols_override = _check_dockerignore_airgap(root, (".rule0", ".agents", "docs/agents"))
+            self.assertTrue(
+                any("backend/Dockerfile.dockerignore" in v and "'.agents'" in v for v in viols_override),
+                viols_override,
+            )
+            self.assertTrue(
+                any("backend/Dockerfile.dockerignore" in v and "'docs/agents'" in v for v in viols_override),
+                viols_override,
+            )
+            self.assertFalse(
+                any("'.rule0'" in v for v in viols_override),
+                viols_override,
+            )
+
+            # Valid glob variants clear all exclusions
+            (root / "Dockerfile.prod.dockerignore").write_text(
+                ".rule0/*\n**/.agents\n**/docs/agents/*\n",
+                encoding="utf-8",
+            )
+            (root / "backend" / "Dockerfile.dockerignore").write_text(
+                ".rule0/*\n/.agents/**\n**/docs/agents\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(_check_dockerignore_airgap(root, (".rule0", ".agents", "docs/agents")), [])
+
+            # Negation-only entry must fail closed
+            (root / ".dockerignore").write_text("!.rule0\n.agents\n", encoding="utf-8")
+            (root / "Dockerfile.prod.dockerignore").unlink()
+            viols_neg = _check_dockerignore_airgap(root, (".rule0", ".agents"))
+            self.assertTrue(any(".dockerignore" in v and "'.rule0'" in v for v in viols_neg), viols_neg)
+
     def test_audit_diff_staged_ignores_unstaged_wip(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
