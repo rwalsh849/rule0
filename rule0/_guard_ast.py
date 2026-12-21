@@ -20,37 +20,117 @@ VOCAB_WORD_RE = re.compile(r"^[A-Za-z][A-Za-z0-9 '&-]{1,40}$")
 # `Popen.__init__` does not accept `timeout=`; check the blocking execution helpers only.
 SUBPROCESS_TIMEOUT_FUNCS: frozenset[str] = frozenset({"run", "call", "check_call", "check_output"})
 
-ERROR_TRACKING_KEYWORDS: Tuple[str, ...] = (
-    "err",
-    "warn",
-    "fail",
-    "bad",
-    "drop",
-    "skip",
-    "miss",
-    "invalid",
-    "corrupt",
-    "reject",
-    "issue",
-    "violat",
-    "status",
-    "ok",
+_CAMEL_ACRONYM_RE = re.compile(r"([A-Z]+)([A-Z][a-z])")
+_CAMEL_LOWER_RE = re.compile(r"([a-z0-9])([A-Z])")
+_ALPHA_TOKEN_RE = re.compile(r"[A-Za-z]+")
+
+ERROR_TRACKING_KEYWORDS: frozenset[str] = frozenset(  # rule0-ok: canonical AST error-tracking word vocabulary
+    {
+        "err",
+        "errs",
+        "erred",
+        "erring",
+        "error",
+        "errors",
+        "errno",
+        "stderr",
+        "warn",
+        "warns",
+        "warned",
+        "warning",
+        "warnings",
+        "fail",
+        "fails",
+        "failed",
+        "failing",
+        "failure",
+        "failures",
+        "bad",
+        "badly",
+        "drop",
+        "drops",
+        "dropped",
+        "dropping",
+        "skip",
+        "skips",
+        "skipped",
+        "skipping",
+        "miss",
+        "misses",
+        "missed",
+        "missing",
+        "invalid",
+        "invalids",
+        "invalidate",
+        "invalidated",
+        "invalidating",
+        "corrupt",
+        "corrupts",
+        "corrupted",
+        "corrupting",
+        "corruption",
+        "corruptions",
+        "reject",
+        "rejects",
+        "rejected",
+        "rejecting",
+        "rejection",
+        "rejections",
+        "issue",
+        "issues",
+        "violate",
+        "violates",
+        "violated",
+        "violating",
+        "violation",
+        "violations",
+        "status",
+        "statuses",
+        "ok",
+        "okay",
+    }
 )
 
-_LOG_OR_HTTP_ATTRS: frozenset[str] = frozenset(
+_LOG_OR_HTTP_ATTRS: frozenset[str] = frozenset(  # rule0-ok: canonical AST logging/HTTP method vocabulary
     {
         "warning",
         "warn",
         "error",
         "exception",
         "critical",
-        "debug",
-        "info",
-        "write",
         "send_error",
         "send_response",
         "send_json",
         "_send_json",
+    }
+)
+_LOGGER_ONLY_ATTRS: frozenset[str] = frozenset({"debug", "info", "log"})
+_LOGGER_RECEIVER_WORDS: frozenset[str] = frozenset({"log", "logger", "logging"})
+_STDERR_ATTR_NAMES: frozenset[str] = frozenset({"stderr", "__stderr__"})
+
+_BROAD_EXCEPTION_NAMES: frozenset[str] = frozenset(  # rule0-ok: canonical broad exception type names
+    {
+        "Exception",
+        "BaseException",
+        "builtins.Exception",
+        "builtins.BaseException",
+        "__builtins__.Exception",
+        "__builtins__.BaseException",
+    }
+)
+
+_TERMINATING_BARE_CALLS: frozenset[str] = frozenset({"exit", "quit"})
+_TERMINATING_QUALIFIED_CALLS: frozenset[str] = frozenset(  # rule0-ok: canonical terminating call names
+    {
+        "sys.exit",
+        "os._exit",
+        "os.abort",
+        "flask.abort",
+        "werkzeug.exceptions.abort",
+        "builtins.exit",
+        "builtins.quit",
+        "pytest.exit",
+        "pytest.fail",
     }
 )
 
@@ -90,11 +170,26 @@ def except_type_names(handler: ast.ExceptHandler) -> Set[str]:
     return names
 
 
+def _dotted_expr_name(expr: ast.AST) -> Optional[str]:
+    if isinstance(expr, ast.Name):
+        return expr.id
+    if isinstance(expr, ast.Attribute):
+        parts: List[str] = [expr.attr]
+        cur = expr.value
+        while isinstance(cur, ast.Attribute):
+            parts.append(cur.attr)
+            cur = cur.value
+        if isinstance(cur, ast.Name):
+            parts.append(cur.id)
+            return ".".join(reversed(parts))
+    return None
+
+
 def is_broad_exception_handler(handler: ast.ExceptHandler) -> bool:
     if handler.type is None:
         return True
     names = except_type_names(handler)
-    return bool(names & {"Exception", "BaseException"})
+    return bool(names & _BROAD_EXCEPTION_NAMES)
 
 
 def _walk_no_nested_defs(stmts: Sequence[ast.stmt]) -> Iterator[ast.AST]:
@@ -113,25 +208,69 @@ def _call_terminates(node: ast.AST) -> bool:
     if not isinstance(node, ast.Call):
         return False
     fn = node.func
-    if isinstance(fn, ast.Attribute) and fn.attr in {"exit", "_exit", "abort"}:
-        return True
-    if isinstance(fn, ast.Name) and fn.id == "exit":
-        return True
+    if isinstance(fn, ast.Name):
+        return fn.id in _TERMINATING_BARE_CALLS
+    if isinstance(fn, ast.Attribute):
+        dotted = _dotted_expr_name(fn)
+        return dotted is not None and dotted in _TERMINATING_QUALIFIED_CALLS
     return False
 
 
 def _may_exit_loop_or_return(stmts: Sequence[ast.stmt]) -> bool:
     for node in _walk_no_nested_defs(stmts):
-        if isinstance(node, (ast.Return, ast.Break, ast.Continue)):
+        if isinstance(node, (ast.Return, ast.Break, ast.Continue, ast.Yield, ast.YieldFrom)):
             return True
     return False
 
 
+def _expr_contains_yield(expr: Optional[ast.AST]) -> bool:
+    if expr is None:
+        return False
+    stack: List[ast.AST] = [expr]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, (ast.Yield, ast.YieldFrom)):
+            return True
+        if isinstance(cur, ast.Lambda):
+            stack.extend(d for d in cur.args.defaults if d is not None)
+            stack.extend(d for d in cur.args.kw_defaults if d is not None)
+            continue
+        if isinstance(cur, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            if cur.generators:
+                stack.append(cur.generators[0].iter)
+            continue
+        stack.extend(ast.iter_child_nodes(cur))
+    return False
+
+
+def _stmt_header_contains_yield(stmt: ast.stmt) -> bool:
+    if isinstance(stmt, ast.If):
+        return _expr_contains_yield(stmt.test)
+    if isinstance(stmt, ast.While):
+        return _expr_contains_yield(stmt.test)
+    if isinstance(stmt, (ast.For, ast.AsyncFor)):
+        return _expr_contains_yield(stmt.target) or _expr_contains_yield(stmt.iter)
+    if isinstance(stmt, (ast.With, ast.AsyncWith)):
+        return any(
+            _expr_contains_yield(item.context_expr) or _expr_contains_yield(item.optional_vars)
+            for item in stmt.items
+        )
+    if isinstance(stmt, ast.Match):
+        return _expr_contains_yield(stmt.subject) or any(
+            _expr_contains_yield(case.guard) for case in stmt.cases
+        )
+    if isinstance(stmt, ast.Try) or (hasattr(ast, "TryStar") and isinstance(stmt, ast.TryStar)):
+        return any(_expr_contains_yield(h.type) for h in stmt.handlers)
+    return False
+
+
 def _stmt_always_exits(stmt: ast.stmt) -> bool:
+    if _stmt_header_contains_yield(stmt):
+        return False
     if isinstance(stmt, ast.Raise):
-        return True
+        return not (_expr_contains_yield(stmt.exc) or _expr_contains_yield(stmt.cause))
     if isinstance(stmt, ast.Expr) and _call_terminates(stmt.value):
-        return True
+        return not _expr_contains_yield(stmt.value)
     if isinstance(stmt, ast.If):
         return (
             bool(stmt.body)
@@ -142,7 +281,10 @@ def _stmt_always_exits(stmt: ast.stmt) -> bool:
     if isinstance(stmt, (ast.With, ast.AsyncWith)):
         return _stmts_always_exit(stmt.body)
     if isinstance(stmt, ast.Try) or (hasattr(ast, "TryStar") and isinstance(stmt, ast.TryStar)):
-        if stmt.finalbody and _stmts_always_exit(stmt.finalbody):
+        body_has_yield = any(
+            isinstance(n, (ast.Yield, ast.YieldFrom)) for n in _walk_no_nested_defs(stmt.body)
+        )
+        if stmt.finalbody and not body_has_yield and _stmts_always_exit(stmt.finalbody):
             return True
         body_or_else_exits = _stmts_always_exit(stmt.body) or (
             bool(stmt.orelse) and not _may_exit_loop_or_return(stmt.body) and _stmts_always_exit(stmt.orelse)
@@ -159,29 +301,31 @@ def _stmt_always_exits(stmt: ast.stmt) -> bool:
     return False
 
 
-def _expr_contains_yield(expr: Optional[ast.AST]) -> bool:
-    if expr is None:
-        return False
-    stack: List[ast.AST] = [expr]
-    while stack:
-        cur = stack.pop()
-        if isinstance(cur, (ast.Yield, ast.YieldFrom)):
-            return True
-        if isinstance(cur, (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
-            continue
-        stack.extend(ast.iter_child_nodes(cur))
-    return False
-
-
 def _stmt_may_escape_without_exit(stmt: ast.stmt, *, inside_loop: bool = False) -> bool:
     if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
         return False
+    if _stmt_header_contains_yield(stmt):
+        return True
     if isinstance(stmt, ast.Return):
         return True
+    if isinstance(stmt, ast.Raise):
+        return _expr_contains_yield(stmt.exc) or _expr_contains_yield(stmt.cause)
     if isinstance(stmt, ast.Expr) and _expr_contains_yield(stmt.value):
         return True
-    if isinstance(stmt, (ast.Assign, ast.AnnAssign, ast.AugAssign)) and _expr_contains_yield(stmt.value):
-        return True
+    if isinstance(stmt, ast.Assign):
+        return _expr_contains_yield(stmt.value) or any(_expr_contains_yield(t) for t in stmt.targets)
+    if isinstance(stmt, ast.AnnAssign):
+        return (
+            _expr_contains_yield(stmt.value)
+            or _expr_contains_yield(stmt.target)
+            or _expr_contains_yield(stmt.annotation)
+        )
+    if isinstance(stmt, ast.AugAssign):
+        return _expr_contains_yield(stmt.value) or _expr_contains_yield(stmt.target)
+    if isinstance(stmt, ast.Assert):
+        return _expr_contains_yield(stmt.test) or _expr_contains_yield(stmt.msg)
+    if isinstance(stmt, ast.Delete):
+        return any(_expr_contains_yield(t) for t in stmt.targets)
     if isinstance(stmt, (ast.Break, ast.Continue)):
         return not inside_loop
     if isinstance(stmt, ast.If):
@@ -228,9 +372,64 @@ def handler_raises_or_exits(handler: ast.ExceptHandler) -> bool:
     return _stmts_always_exit(handler.body)
 
 
+def _tokenize_identifier_words(text: str) -> List[str]:
+    split_acronyms = _CAMEL_ACRONYM_RE.sub(r"\1 \2", text)
+    split_camel = _CAMEL_LOWER_RE.sub(r"\1 \2", split_acronyms)
+    return [m.group(0).lower() for m in _ALPHA_TOKEN_RE.finditer(split_camel)]
+
+
 def _text_has_error_keyword(text: str) -> bool:
-    low = text.lower()
-    return any(k in low for k in ERROR_TRACKING_KEYWORDS)
+    return any(word in ERROR_TRACKING_KEYWORDS for word in _tokenize_identifier_words(text))
+
+
+def _is_logger_receiver(expr: ast.AST) -> bool:
+    cur: ast.AST = expr
+    while True:
+        if isinstance(cur, ast.Name):
+            return any(w in _LOGGER_RECEIVER_WORDS for w in _tokenize_identifier_words(cur.id))
+        if isinstance(cur, ast.Attribute):
+            return any(w in _LOGGER_RECEIVER_WORDS for w in _tokenize_identifier_words(cur.attr))
+        if isinstance(cur, ast.Call):
+            fn = cur.func
+            if isinstance(fn, ast.Name):
+                return any(w in _LOGGER_RECEIVER_WORDS for w in _tokenize_identifier_words(fn.id))
+            if isinstance(fn, ast.Attribute):
+                if any(w in _LOGGER_RECEIVER_WORDS for w in _tokenize_identifier_words(fn.attr)):
+                    return True
+                cur = fn.value
+                continue
+        return False
+
+
+def _is_stderr_receiver(expr: ast.AST) -> bool:
+    if isinstance(expr, ast.Name):
+        return expr.id in _STDERR_ATTR_NAMES
+    if isinstance(expr, ast.Attribute):
+        return expr.attr in _STDERR_ATTR_NAMES
+    return False
+
+
+def _call_has_nonempty_payload(call: ast.Call) -> bool:
+    if not call.args and not call.keywords:
+        return False
+    if len(call.args) == 1 and not call.keywords and isinstance(call.args[0], ast.Constant):
+        val = call.args[0].value
+        if isinstance(val, (str, bytes)):
+            return bool(val.strip())
+    return True
+
+
+def _is_logging_or_http_call(call: ast.Call) -> bool:
+    fn = call.func
+    if not isinstance(fn, ast.Attribute):
+        return False
+    if fn.attr in _LOG_OR_HTTP_ATTRS:
+        return True
+    if fn.attr in _LOGGER_ONLY_ATTRS:
+        return _is_logger_receiver(fn.value) and _call_has_nonempty_payload(call)
+    if fn.attr == "write":
+        return _is_stderr_receiver(fn.value) and _call_has_nonempty_payload(call)
+    return False
 
 
 def handler_records_or_logs(handler: ast.ExceptHandler) -> bool:
@@ -240,7 +439,7 @@ def handler_records_or_logs(handler: ast.ExceptHandler) -> bool:
         if isinstance(node, ast.Call):
             fn = node.func
             if isinstance(fn, ast.Attribute):
-                if fn.attr in _LOG_OR_HTTP_ATTRS:
+                if _is_logging_or_http_call(node):
                     return True
                 if fn.attr in {"append", "add"}:
                     recv_txt = ast.unparse(fn.value) if hasattr(ast, "unparse") else ""
@@ -281,6 +480,9 @@ def handler_label(handler: ast.ExceptHandler) -> str:
     if handler.type is None:
         return "except:"
     names = sorted(except_type_names(handler))
+    if not names:
+        raw = ast.unparse(handler.type) if hasattr(ast, "unparse") else "<expr>"
+        return f"except {raw}:"
     return f"except ({', '.join(names)}):" if len(names) > 1 else f"except {names[0]}:"
 
 
