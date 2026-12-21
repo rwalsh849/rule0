@@ -72,7 +72,7 @@ from rule0._spec_yaml import (
     validate_blocking_for as _validate_blocking_for,
     validate_tracking_issue as _validate_tracking_issue,
 )
-from rule0.config import ProjectConfig, load_config
+from rule0.config import ProjectConfig, infer_friction_source, load_config, record_friction_event
 
 VALID_TIERS: frozenset[str] = frozenset(
     {
@@ -1807,6 +1807,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     eff_spec_dir = args.spec_dir if args.spec_dir is not None else cfg.spec.spec_dir
     exit_code = 0
     json_payload: Dict[str, Any] = {"ok": True}
+    spec_friction_msgs: List[str] = []
 
     if args.check or args.hazards or args.coverage_report or args.pending_decisions or args.fail_on_blocking_decisions is not None:
         res = validate_spec(
@@ -1830,6 +1831,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 res = dict(res, ok=False, errors=[*res["errors"], *trans["errors"]])
         if not res["ok"]:
             exit_code = 1
+            spec_friction_msgs.extend(res["errors"])
         if args.check:
             if args.json:
                 json_payload["check"] = {
@@ -1977,6 +1979,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         )
         if not fresh["ok"]:
             exit_code = 1
+            spec_friction_msgs.extend(fresh["errors"])
         if args.json:
             json_payload["check_index_fresh"] = fresh
         else:
@@ -1990,6 +1993,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         nonlocal exit_code
         if violations:
             exit_code = 1
+            spec_friction_msgs.extend(violations)
         if args.json:
             json_payload[key] = {"ok": not violations, "violations": violations}
         elif not violations:
@@ -2027,6 +2031,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         )
         if not am_res["ok"]:
             exit_code = 1
+            spec_friction_msgs.extend(am_res["errors"])
         if args.json:
             json_payload["check_accepted_amendments"] = am_res
         else:
@@ -2056,6 +2061,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         p_res = validate_pending_fragments(root, spec_dir=eff_spec_dir, pending_dir=args.pending_dir, base_ref=args.base_ref, config=cfg)
         if not p_res["ok"]:
             exit_code = 1
+            spec_friction_msgs.extend(p_res["errors"])
         if args.json:
             json_payload["check_pending_fragments"] = p_res
         elif p_res["ok"]:
@@ -2129,6 +2135,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.json:
         json_payload["ok"] = exit_code == 0
         print(json.dumps(json_payload, indent=2, ensure_ascii=False, allow_nan=False))
+
+    if any((args.check, args.check_index_fresh, args.check_graph_imports, args.check_api_drift, args.check_spec_first, args.check_accepted_amendments, args.check_polyglot_roots, args.check_module_coverage, args.check_pending_fragments, args.fail_on_pending_fragments)):
+        record_friction_event(root, source=infer_friction_source(), tool="spec", outcome="fail" if exit_code else "pass", messages=spec_friction_msgs, default_code="SpecViolation", config=cfg)
 
     return exit_code
 

@@ -35,7 +35,7 @@ if __package__ in (None, ""):
     if _THIS_ROOT not in sys.path:
         sys.path.insert(0, _THIS_ROOT)
 
-from rule0.config import DEFAULT_SKIP_DIRS, ProjectConfig, load_config
+from rule0.config import DEFAULT_SKIP_DIRS, ProjectConfig, infer_friction_source, load_config, record_friction_event
 
 _RULE0_OK_RE = re.compile(r"#\s*rule0-ok\s*:\s*\S+", re.IGNORECASE)
 _SUBPROCESS_FUNCS = frozenset({"run", "Popen", "check_call", "check_output", "call"})
@@ -806,6 +806,14 @@ def _execute_cli_audit(
                     print(f"STATIC VIOLATION: {v}")
             else:
                 print(f"OK: 0 static test inefficiency violations in {root}")
+
+    if summaries or args.check_static:
+        ta_msgs: List[str] = list(static_violations)
+        if budget_report is not None and not budget_report["ok"]:
+            ta_msgs.extend(budget_report["violations"])
+        if not combined_ok:
+            ta_msgs.append("[TestFailure]")
+        record_friction_event(root, source=infer_friction_source(), tool="test_audit", outcome="fail" if exit_code else "pass", messages=ta_msgs, default_code="TestAuditFailure", config=cfg)
 
     return exit_code
 
