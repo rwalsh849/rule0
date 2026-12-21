@@ -1035,8 +1035,107 @@ class TestReferenceTrackerTemplates(unittest.TestCase):
             tracker=_FakeTracker(),
         )
         self.assertEqual(res["resolved"], [5])
+        self.assertEqual(res["already_resolved"], [])
         self.assertEqual(len(comments), 1)
         self.assertIn("Resolved on `master` (`abcdef1234`) via PR #7", comments[0][1])
+
+    def test_resolve_issues_idempotent_verify_on_main_zero_duplicate_comments(self) -> None:
+        from rule0.queue import resolve_issues
+
+        issues_state = {
+            "10": {"number": 10, "state": "open", "labels": ["integrated:train", "area:train"]},
+            "11": {"number": 11, "state": "closed", "labels": ["integrated:train", "area:train"]},
+        }
+        comments: list[tuple[str, str]] = []
+        updates: list[tuple[str, object, object]] = []
+
+        class _StatefulTracker:
+            def get_issue(self, issue_id: str):
+                rec = issues_state[str(issue_id)]
+                return {"number": rec["number"], "state": rec["state"], "labels": list(rec["labels"])}
+
+            def add_comment(self, issue_id: str, body: str):
+                comments.append((str(issue_id), body))
+
+            def update_issue(self, issue_id: str, *, labels=None, state=None):
+                updates.append((str(issue_id), labels, state))
+                rec = issues_state[str(issue_id)]
+                if labels is not None:
+                    rec["labels"] = list(labels)
+                if state is not None:
+                    rec["state"] = state
+                return rec
+
+        tracker = _StatefulTracker()
+        with mock.patch("rule0.queue._git_verify_commit_on_ref") as verify_mock:
+            # First pass: #10 is open -> closed + 1 comment + strips integrated:train;
+            # #11 is already closed with stale integrated:train -> strips label with 0 duplicate comments
+            res1 = resolve_issues(
+                "o/r",
+                "tok",
+                issue_numbers=["10", "11", "10"],
+                commit="abcdef123456",
+                verify_on_main=True,
+                base_ref="origin/main",
+                tracker=tracker,
+            )
+            self.assertEqual(verify_mock.call_count, 1)
+            self.assertEqual(res1["resolved"], [10, 11])
+            self.assertEqual(res1["already_resolved"], [])
+            self.assertEqual(len(comments), 1)
+            self.assertEqual(comments[0][0], "10")
+            self.assertEqual(issues_state["10"]["state"], "closed")
+            self.assertEqual(issues_state["10"]["labels"], ["area:train"])
+            self.assertEqual(issues_state["11"]["labels"], ["area:train"])
+            self.assertEqual(len(updates), 2)
+
+            # Second repeated pass on already-closed clean issues -> clean no-op, 0 comments, 0 updates
+            res2 = resolve_issues(
+                "o/r",
+                "tok",
+                issue_numbers=["10", "11"],
+                commit="abcdef123456",
+                verify_on_main=True,
+                base_ref="origin/main",
+                tracker=tracker,
+            )
+            self.assertEqual(res2["resolved"], [])
+            self.assertEqual(res2["already_resolved"], [10, 11])
+            self.assertEqual(len(comments), 1)
+            self.assertEqual(len(updates), 2)
+
+        # Also verify idempotency on LocalJsonlTrackerBackend via CLI
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / ".agents").mkdir()
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "queue": {"tracker_backend": "local", "local_queue_relpath": ".agents/local_queue.jsonl"},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            local_tr = LocalJsonlTrackerBackend(root, ".agents/local_queue.jsonl")
+            local_tr.create_issue(title="Local item", body="b", labels=["integrated:train", "area:core"])
+
+            with mock.patch("rule0.queue._git_verify_commit_on_ref"):
+                rc1, out1 = _run_queue_cli(
+                    ["--repo-dir", str(root), "resolve", "LOCAL-1", "--commit", "deadbeef01", "--verify-on-main"]
+                )
+                rc2, out2 = _run_queue_cli(
+                    ["--repo-dir", str(root), "resolve", "LOCAL-1", "--commit", "deadbeef01", "--verify-on-main"]
+                )
+            self.assertEqual(rc1, 0, out1)
+            self.assertEqual(out1["resolved"], ["LOCAL-1"])
+            self.assertEqual(out1["already_resolved"], [])
+            self.assertEqual(rc2, 0, out2)
+            self.assertEqual(out2["resolved"], [])
+            self.assertEqual(out2["already_resolved"], ["LOCAL-1"])
+            final_issue = local_tr.get_issue("LOCAL-1")
+            self.assertEqual(final_issue["state"], "closed")
+            self.assertEqual(len(final_issue["comments"]), 1)
 
     def test_open_blockers_and_claim_treat_integrated_train_as_satisfied(self) -> None:
         from rule0.queue import _open_blockers, claim_issue

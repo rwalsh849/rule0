@@ -42,6 +42,33 @@ def _is_default_branch_merge_subject(subject: str, default_ref: str) -> bool:
     pat = rf"^Merge (?:remote-tracking branch 'origin/(?:{alt})'|branch '(?:{alt})'|origin/(?:{alt}))\b"
     return bool(re.match(pat, subject))
 _PYTEST_SUMMARY_COUNT_RE = re.compile(r"(\d+)\s+(passed|failed|skipped|errors?|xfailed|xpassed)\b")
+_FENCED_CODE_BLOCK_RE = re.compile(r"(?ms)^[ \t]*(?:```|~~~).*?^[ \t]*(?:```|~~~)[ \t]*$")
+_CLOSING_KEYWORD_PREFIX = r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s*"
+_NON_CLOSING_KEYWORD_PREFIX = r"\b(?:refs?|part\s+of|related\s+to|see|tracks|mentions)\s*:?\s*"
+_ISSUE_TARGET_NUMERIC_PATTERN = (
+    r"(?:"
+    r"https?://github\.com/(?P<url_repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/(?P<url_num>\d+)\b"
+    r"|(?P<qual_repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#(?P<qual_num>\d+)\b"
+    r"|(?<![A-Za-z0-9_.-])#(?P<local_num>\d+)\b"
+    r")"
+)
+_ISSUE_TARGET_ALPHA_PATTERN = r"(?P<alpha_key>\b[A-Z][A-Z0-9]{1,15}-\d+\b)"
+_CLOSING_NUMERIC_RE = re.compile(_CLOSING_KEYWORD_PREFIX + _ISSUE_TARGET_NUMERIC_PATTERN, re.IGNORECASE)
+_NON_CLOSING_NUMERIC_RE = re.compile(_NON_CLOSING_KEYWORD_PREFIX + _ISSUE_TARGET_NUMERIC_PATTERN, re.IGNORECASE)
+_CLOSING_ALPHA_RE = re.compile(
+    r"(?i:(?:\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?))\s*:?\s*)" + _ISSUE_TARGET_ALPHA_PATTERN
+)
+_NON_CLOSING_ALPHA_RE = re.compile(
+    r"(?i:(?:\b(?:refs?|part\s+of|related\s+to|see|tracks|mentions))\s*:?\s*)" + _ISSUE_TARGET_ALPHA_PATTERN
+)
+_MERGE_PR_SUBJECT_RE = re.compile(
+    r"(?:\bMerge\s+(?:PR|pull\s+request)\s+#(\d+)\b|\(#(\d+)\)\s*$)",
+    re.IGNORECASE,
+)
+_GITHUB_REMOTE_SLUG_RE = re.compile(
+    r"(?:github\.com[:/])([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?$",
+    re.IGNORECASE,
+)
 
 
 class TrainSweepError(RuntimeError):
@@ -713,6 +740,453 @@ def run_sweep(
     }
 
 
+def _strip_fenced_code_blocks(text: str) -> str:
+    return _FENCED_CODE_BLOCK_RE.sub("", str(text or ""))
+
+
+def _extract_issue_ids_for_pattern(
+    text: str,
+    numeric_re: re.Pattern[str],
+    alpha_re: re.Pattern[str],
+    *,
+    github_repo: str = "",
+    allow_alphanumeric: bool = False,
+) -> List[str]:
+    clean_repo = github_repo.strip().lower()
+    hits: List[Tuple[int, str]] = []
+    for m in numeric_re.finditer(text):
+        url_num = m.group("url_num")
+        qual_num = m.group("qual_num")
+        local_num = m.group("local_num")
+        if url_num is not None:
+            ref_repo = (m.group("url_repo") or "").strip().lower()
+            if clean_repo and ref_repo != clean_repo:
+                continue
+            num = int(url_num)
+            if num > 0:
+                hits.append((m.start(), str(num)))
+        elif qual_num is not None:
+            ref_repo = (m.group("qual_repo") or "").strip().lower()
+            if clean_repo and ref_repo != clean_repo:
+                continue
+            num = int(qual_num)
+            if num > 0:
+                hits.append((m.start(), str(num)))
+        elif local_num is not None:
+            num = int(local_num)
+            if num > 0:
+                hits.append((m.start(), str(num)))
+    if allow_alphanumeric:
+        for m in alpha_re.finditer(text):
+            key = m.group("alpha_key").strip()
+            if key:
+                hits.append((m.start(), key))
+    hits.sort(key=lambda item: item[0])
+    ordered: List[str] = []
+    seen: set[str] = set()
+    for _pos, issue_id in hits:
+        if issue_id not in seen:
+            seen.add(issue_id)
+            ordered.append(issue_id)
+    return ordered
+
+
+def extract_issue_references(
+    text: str,
+    *,
+    github_repo: str = "",
+    allow_alphanumeric: bool = False,
+) -> Tuple[List[str], List[str]]:
+    """Parse ``(closing_issues, skipped_ref_issues)`` from commit or PR text.
+
+    Strictly separates closing keywords (``Closes`` / ``Fixes`` / ``Resolves``) from
+    non-closing references (``Refs`` / ``Part of`` / ``Related to`` / ``See``).
+    """
+    cleaned = _strip_fenced_code_blocks(text)
+    closing = _extract_issue_ids_for_pattern(
+        cleaned,
+        _CLOSING_NUMERIC_RE,
+        _CLOSING_ALPHA_RE,
+        github_repo=github_repo,
+        allow_alphanumeric=allow_alphanumeric,
+    )
+    non_closing = _extract_issue_ids_for_pattern(
+        cleaned,
+        _NON_CLOSING_NUMERIC_RE,
+        _NON_CLOSING_ALPHA_RE,
+        github_repo=github_repo,
+        allow_alphanumeric=allow_alphanumeric,
+    )
+    closing_set = set(closing)
+    skipped_refs = [iid for iid in non_closing if iid not in closing_set]
+    return closing, skipped_refs
+
+
+def _infer_github_repo_from_origin(runner: CommandRunner, repo_dir: Path) -> str:
+    res = runner(["git", "remote", "get-url", "origin"], repo_dir, None)
+    if res.returncode != 0:
+        return ""
+    m = _GITHUB_REMOTE_SLUG_RE.search(res.stdout.strip())
+    return m.group(1) if m else ""
+
+
+def discover_promotion_issue_references(
+    *,
+    repo_dir: Path,
+    old_sha: str,
+    new_sha: str,
+    config: Optional[ProjectConfig] = None,
+    github_repo: Optional[str] = None,
+    runner: CommandRunner = default_command_runner,
+) -> Dict[str, Any]:
+    """Inspect commits and merged PR bodies in ``old_sha..new_sha`` for closing vs non-closing issue refs."""
+    resolved_repo = Path(repo_dir).resolve()
+    cfg = config if config is not None else load_config(resolved_repo)
+    allow_alphanumeric = cfg.queue.tracker_backend != "github"
+    eff_repo = (
+        (github_repo or "").strip()
+        or cfg.github_repo.strip()
+        or _infer_github_repo_from_origin(runner, resolved_repo)
+    )
+
+    if old_sha == new_sha:
+        return {
+            "commit_count": 0,
+            "merged_prs": [],
+            "closing_issues": [],
+            "skipped_ref_issues": [],
+        }
+
+    log_res = _run_checked(
+        runner,
+        ["git", "log", "--format=%H%x1f%s%x1f%B%x1e", f"{old_sha}..{new_sha}"],
+        resolved_repo,
+        details={"stage": "inspect_commits"},
+    )
+    raw_records = [rec for rec in log_res.stdout.split("\x1e") if rec.strip()]
+    commit_count = len(raw_records)
+    merged_prs: List[int] = []
+    seen_prs: set[int] = set()
+    closing_ordered: List[str] = []
+    closing_seen: set[str] = set()
+    ref_ordered: List[str] = []
+    ref_seen: set[str] = set()
+
+    def _merge_refs(text_blob: str) -> None:
+        c_list, r_list = extract_issue_references(
+            text_blob,
+            github_repo=eff_repo,
+            allow_alphanumeric=allow_alphanumeric,
+        )
+        for cid in c_list:
+            if cid not in closing_seen:
+                closing_seen.add(cid)
+                closing_ordered.append(cid)
+        for rid in r_list:
+            if rid not in ref_seen:
+                ref_seen.add(rid)
+                ref_ordered.append(rid)
+
+    for rec in raw_records:
+        parts = rec.split("\x1f", 2)
+        subject = parts[1].strip() if len(parts) > 1 else ""
+        body = parts[2] if len(parts) > 2 else rec
+        for pr_match in _MERGE_PR_SUBJECT_RE.finditer(subject):
+            raw_pr = pr_match.group(1) or pr_match.group(2)
+            if raw_pr:
+                pr_num = int(raw_pr)
+                if pr_num > 0 and pr_num not in seen_prs:
+                    seen_prs.add(pr_num)
+                    merged_prs.append(pr_num)
+        _merge_refs(body)
+
+    if cfg.queue.tracker_backend == "github" and eff_repo and merged_prs:
+        for pr_num in merged_prs:
+            pr_cmd = ["gh", "pr", "view", str(pr_num), "--repo", eff_repo, "--json", "number,title,body"]
+            pr_res = runner(pr_cmd, resolved_repo, None)
+            if pr_res.returncode != 0:
+                raise TrainSweepError(
+                    f"Failed to inspect merged PR #{pr_num} via gh pr view: {_format_cmd_failure(pr_cmd, pr_res)}",
+                    details={"stage": "inspect_pr_bodies", "failed_pr": pr_num, "repo": eff_repo},
+                )
+            try:
+                pr_data = json.loads(pr_res.stdout or "{}")
+            except json.JSONDecodeError as exc:
+                raise TrainSweepError(
+                    f"Invalid JSON from `gh pr view {pr_num}`: {exc}",
+                    details={"stage": "inspect_pr_bodies", "failed_pr": pr_num},
+                ) from exc
+            if not isinstance(pr_data, dict):
+                raise TrainSweepError(
+                    f"Unexpected JSON type from `gh pr view {pr_num}`: {type(pr_data).__name__}",
+                    details={"stage": "inspect_pr_bodies", "failed_pr": pr_num},
+                )
+            pr_blob = f"{pr_data.get('title') or ''}\n\n{pr_data.get('body') or ''}"
+            _merge_refs(pr_blob)
+
+    skipped_refs = [rid for rid in ref_ordered if rid not in closing_seen]
+    return {
+        "commit_count": commit_count,
+        "merged_prs": merged_prs,
+        "closing_issues": closing_ordered,
+        "skipped_ref_issues": skipped_refs,
+    }
+
+
+def _validate_integration_base(base: str, *, default_branch: Optional[str] = None) -> str:
+    clean_base = str(base or "").strip().removeprefix("refs/heads/")
+    protected_bases = {"main", "master"}
+    if default_branch and default_branch.strip():
+        clean_default = default_branch.strip().removeprefix("origin/").removeprefix("refs/heads/").strip()
+        if clean_default:
+            protected_bases.add(clean_default)
+    if not clean_base or clean_base.startswith("origin/") or clean_base in protected_bases:
+        raise TrainSweepError(f"--base must be a non-default local integration branch name (got {base!r}).")
+    return clean_base
+
+
+def promote_main(
+    *,
+    base: Optional[str] = None,
+    dry_run: bool = False,
+    check_api_drift: bool = False,
+    base_ref: Optional[str] = None,
+    repo_dir: Optional[Path] = None,
+    config: Optional[ProjectConfig] = None,
+    python_exe: Optional[str] = None,
+    runner: CommandRunner = default_command_runner,
+) -> Dict[str, Any]:
+    """Atomically promote `<base>` to `<default_branch>` (fast-forward only) and auto-resolve closing issues."""
+    resolved_repo = Path(repo_dir or ".").resolve()
+    cfg = config if config is not None else load_config(resolved_repo)
+    py = python_exe or sys.executable
+    eff_base = base if base is not None else cfg.train.base_branch
+    clean_base = _validate_integration_base(eff_base, default_branch=cfg.worktree.default_branch)
+
+    _ensure_clean_tree(runner, resolved_repo)
+    _run_checked(runner, ["git", "fetch", "origin", "--prune"], resolved_repo, details={"stage": "fetch"})
+
+    default_ref = base_ref or _resolve_origin_default_ref(
+        runner, resolved_repo, default_branch=cfg.worktree.default_branch
+    )
+    default_branch_name = default_ref.strip().removeprefix("origin/").removeprefix("refs/heads/").strip()
+    if not default_branch_name or default_branch_name == clean_base:
+        raise TrainSweepError(
+            f"Resolved default branch {default_branch_name!r} is invalid or matches integration base {clean_base!r}.",
+            details={"stage": "resolve_refs", "default_ref": default_ref, "base": clean_base},
+        )
+    old_main_sha = _run_checked(
+        runner,
+        ["git", "rev-parse", "--verify", default_ref],
+        resolved_repo,
+        details={"stage": "resolve_refs", "default_ref": default_ref},
+    ).stdout.strip()
+
+    origin_base = f"origin/{clean_base}"
+    has_local_base = (
+        runner(["git", "show-ref", "--verify", "--quiet", f"refs/heads/{clean_base}"], resolved_repo, None).returncode
+        == 0
+    )
+    has_origin_base = (
+        runner(["git", "rev-parse", "--verify", origin_base], resolved_repo, None).returncode == 0
+    )
+    if has_local_base:
+        if has_origin_base:
+            behind_res = _run_checked(
+                runner,
+                ["git", "rev-list", "--count", f"{clean_base}..{origin_base}"],
+                resolved_repo,
+                details={"stage": "resolve_refs"},
+            )
+            behind_count = int(behind_res.stdout.strip() or "0")
+            if behind_count > 0:
+                raise TrainSweepError(
+                    f"Local branch '{clean_base}' is behind {origin_base} by {behind_count} commit(s); "
+                    f"sync '{clean_base}' with {origin_base} before running --promote-main.",
+                    details={"stage": "resolve_refs", "behind_count": behind_count, "base": clean_base},
+                )
+        source_ref = clean_base
+        promoted_sha = _run_checked(
+            runner,
+            ["git", "rev-parse", "--verify", clean_base],
+            resolved_repo,
+            details={"stage": "resolve_refs"},
+        ).stdout.strip()
+        push_refspec = f"{clean_base}:{default_branch_name}"
+    elif has_origin_base:
+        source_ref = origin_base
+        promoted_sha = _run_checked(
+            runner,
+            ["git", "rev-parse", "--verify", origin_base],
+            resolved_repo,
+            details={"stage": "resolve_refs"},
+        ).stdout.strip()
+        push_refspec = f"{promoted_sha}:refs/heads/{default_branch_name}"
+    else:
+        raise TrainSweepError(
+            f"Integration branch '{clean_base}' was not found locally or at '{origin_base}'.",
+            details={"stage": "resolve_refs", "base": clean_base},
+        )
+
+    head_sha = _run_checked(
+        runner,
+        ["git", "rev-parse", "HEAD"],
+        resolved_repo,
+        details={"stage": "resolve_refs"},
+    ).stdout.strip()
+    if head_sha != promoted_sha:
+        raise TrainSweepError(
+            f"Checked-out HEAD ({head_sha[:10]}) does not match {source_ref} ({promoted_sha[:10]}); "
+            f"checkout '{clean_base}' before running --promote-main so promotion gates validate the exact promoted tree.",
+            details={
+                "stage": "head_alignment",
+                "head_sha": head_sha,
+                "promoted_sha": promoted_sha,
+                "base": clean_base,
+            },
+        )
+
+    ff_res = runner(["git", "merge-base", "--is-ancestor", default_ref, source_ref], resolved_repo, None)
+    if ff_res.returncode != 0:
+        raise TrainSweepError(
+            f"Cannot fast-forward {default_ref} ({old_main_sha[:10]}) to {source_ref} ({promoted_sha[:10]}): "
+            f"{default_ref} is not an ancestor of {source_ref}. "
+            f"Sync {default_ref} into '{clean_base}' first via `--merge-main` before promoting.",
+            details={
+                "stage": "fast_forward_check",
+                "old_main_sha": old_main_sha,
+                "promoted_sha": promoted_sha,
+                "default_ref": default_ref,
+                "base": clean_base,
+            },
+        )
+
+    promotion_gate = run_promotion_sdid_gate(
+        repo_dir=resolved_repo,
+        config=cfg,
+        base_ref=default_ref,
+        check_api_drift=check_api_drift,
+        python_exe=py,
+        runner=runner,
+    )
+
+    refs_info = discover_promotion_issue_references(
+        repo_dir=resolved_repo,
+        old_sha=old_main_sha,
+        new_sha=promoted_sha,
+        config=cfg,
+        runner=runner,
+    )
+    closing_issues: List[str] = list(refs_info["closing_issues"])
+    skipped_ref_issues: List[str] = list(refs_info["skipped_ref_issues"])
+    merged_prs: List[int] = list(refs_info["merged_prs"])
+    commit_count = int(refs_info["commit_count"])
+
+    if dry_run:
+        diff_stat = ""
+        if old_main_sha != promoted_sha:
+            diff_stat = _run_checked(
+                runner,
+                ["git", "diff", "--stat", f"{old_main_sha}..{promoted_sha}"],
+                resolved_repo,
+                details={"stage": "diff_preview"},
+            ).stdout.strip()
+        return {
+            "status": "dry_run",
+            "dry_run": True,
+            "base": clean_base,
+            "default_branch": default_branch_name,
+            "default_ref": default_ref,
+            "old_main_sha": old_main_sha,
+            "promoted_sha": promoted_sha,
+            "commits_to_promote": commit_count,
+            "diff_stat": diff_stat,
+            "merged_prs": merged_prs,
+            "promotion_gate_ok": bool(promotion_gate.get("promotion_sdid_ok")),
+            "promotion_sdid_gate": promotion_gate,
+            "pushed": False,
+            "planned_resolve_issues": closing_issues,
+            "resolved_issues": [],
+            "skipped_ref_issues": skipped_ref_issues,
+        }
+
+    pushed = False
+    if old_main_sha != promoted_sha:
+        _run_checked(
+            runner,
+            ["git", "push", "origin", push_refspec],
+            resolved_repo,
+            details={"stage": "push_main", "old_main_sha": old_main_sha, "promoted_sha": promoted_sha},
+        )
+        pushed = True
+        _run_checked(
+            runner,
+            ["git", "fetch", "origin", default_branch_name],
+            resolved_repo,
+            details={"stage": "fetch_after_push", "promoted_sha": promoted_sha},
+        )
+
+    resolved_issues: List[str] = []
+    already_resolved_issues: List[str] = []
+    if closing_issues:
+        eff_q = _resolve_helper_script(resolved_repo, cfg.train.queue_script, "queue.py")
+        if not eff_q.is_file():
+            raise TrainSweepError(
+                f"Configured queue_script not found: {eff_q}",
+                details={"stage": "resolve", "old_main_sha": old_main_sha, "promoted_sha": promoted_sha},
+            )
+        resolve_cmd: List[str] = [py, str(eff_q), "--repo-dir", str(resolved_repo)]
+        if cfg.config_path is not None:
+            resolve_cmd.extend(["--config", str(cfg.config_path)])
+        resolve_cmd.extend(
+            [
+                "resolve",
+                *closing_issues,
+                "--commit",
+                promoted_sha,
+                "--verify-on-main",
+            ]
+        )
+        if merged_prs:
+            resolve_cmd.extend(
+                [
+                    "--summary",
+                    f"Promoted {clean_base} -> {default_branch_name} (PRs: "
+                    + ", ".join(f"#{p}" for p in merged_prs)
+                    + ")",
+                ]
+            )
+        else:
+            resolve_cmd.extend(["--summary", f"Promoted {clean_base} -> {default_branch_name}"])
+        res = _run_checked(
+            runner,
+            resolve_cmd,
+            resolved_repo,
+            details={"stage": "resolve", "old_main_sha": old_main_sha, "promoted_sha": promoted_sha},
+        )
+        payload = json.loads(res.stdout or "{}")
+        resolved_issues = [str(x) for x in (payload.get("resolved") or [])]
+        already_resolved_issues = [str(x) for x in (payload.get("already_resolved") or [])]
+
+    return {
+        "status": "promoted",
+        "dry_run": False,
+        "base": clean_base,
+        "default_branch": default_branch_name,
+        "default_ref": default_ref,
+        "old_main_sha": old_main_sha,
+        "promoted_sha": promoted_sha,
+        "commits_promoted": commit_count,
+        "merged_prs": merged_prs,
+        "promotion_gate_ok": bool(promotion_gate.get("promotion_sdid_ok")),
+        "promotion_sdid_gate": promotion_gate,
+        "pushed": pushed,
+        "resolved_issues": resolved_issues,
+        "already_resolved_issues": already_resolved_issues,
+        "skipped_ref_issues": skipped_ref_issues,
+    }
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Deterministic, fail-closed merge-train sweep CLI (Rule 0).")
     parser.add_argument("--prs", nargs="+", type=int, default=None)
@@ -725,8 +1199,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--mark-integrated", nargs="*", type=str, default=[])
     parser.add_argument("--merge-main", action="store_true", help="Sync origin/<default_branch> into <base> via --no-ff merge when ahead mid-sprint")
     parser.add_argument("--check-promotion-gate", action="store_true", help="Run fail-closed SDID promotion gate checks before promoting <base> to the default branch")
-    parser.add_argument("--check-api-drift", action="store_true", help="With --check-promotion-gate, also enforce spec.py --check-api-drift against --base-ref (or origin/<default_branch>)")
-    parser.add_argument("--base-ref", default=None, help="Optional base git ref for --check-promotion-gate / --check-api-drift (default: origin/<default_branch>)")
+    parser.add_argument("--promote-main", action="store_true", help="Explicitly fast-forward <base> onto <default_branch> after passing promotion gates and auto-resolve closing-keyword issues (supports --dry-run)")
+    parser.add_argument("--check-api-drift", action="store_true", help="With --check-promotion-gate or --promote-main, also enforce spec.py --check-api-drift against --base-ref (or origin/<default_branch>)")
+    parser.add_argument("--base-ref", default=None, help="Optional base git ref for --check-promotion-gate / --promote-main / --check-api-drift (default: origin/<default_branch>)")
     parser.add_argument("--drift-cap-prs", type=int, default=None)
     parser.add_argument("--repo-dir", default=".")
     parser.add_argument("--config", default=None)
@@ -737,16 +1212,29 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    if not args.prs and not args.check_promotion_gate:
-        parser.error("--prs is required unless --check-promotion-gate is specified")
-    if args.check_api_drift and not args.check_promotion_gate:
-        parser.error("--check-api-drift requires --check-promotion-gate")
-    if args.base_ref and not args.check_promotion_gate:
-        parser.error("--base-ref requires --check-promotion-gate")
+    if args.promote_main and args.prs:
+        parser.error("--promote-main cannot be combined with --prs; sweep PRs first, obtain human approval, then run --promote-main explicitly")
+    if args.promote_main and (args.merge_main or args.mark_integrated):
+        parser.error("--promote-main cannot be combined with --merge-main or --mark-integrated")
+    if not args.prs and not args.check_promotion_gate and not args.promote_main:
+        parser.error("--prs is required unless --check-promotion-gate or --promote-main is specified")
+    if args.check_api_drift and not (args.check_promotion_gate or args.promote_main):
+        parser.error("--check-api-drift requires --check-promotion-gate or --promote-main")
+    if args.base_ref and not (args.check_promotion_gate or args.promote_main):
+        parser.error("--base-ref requires --check-promotion-gate or --promote-main")
     try:
         repo_path = Path(args.repo_dir).resolve()
         cfg = load_config(repo_path, config_path=Path(args.config) if args.config else None)
-        if args.check_promotion_gate and not args.prs:
+        if args.promote_main:
+            summary = promote_main(
+                base=args.base,
+                dry_run=args.dry_run,
+                check_api_drift=args.check_api_drift,
+                base_ref=args.base_ref,
+                repo_dir=repo_path,
+                config=cfg,
+            )
+        elif args.check_promotion_gate and not args.prs:
             summary = run_promotion_sdid_gate(
                 repo_dir=repo_path,
                 config=cfg,

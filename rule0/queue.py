@@ -1211,13 +1211,24 @@ def resolve_issues(
     eff_tracker = _resolve_effective_tracker(repo, token, requester, tracker)
     strip_set = set(TRANSIENT_LOCK_LABELS) | {INTEGRATED_TRAIN_LABEL} | CLOUD_CLAIMABLE_LABELS | {"greenlit:local"}
     resolved: List[int | str] = []
+    already_resolved: List[int | str] = []
+    seen_ids: Set[str] = set()
     for raw_num in issue_numbers:
         num = _normalize_id_arg(raw_num)
-        issue = eff_tracker.get_issue(str(num))
+        num_key = str(num)
+        if num_key in seen_ids:
+            continue
+        seen_ids.add(num_key)
+        issue = eff_tracker.get_issue(num_key)
         labels = set(_extract_label_names(issue))
         new_labels = sorted(labels - strip_set)
+        is_closed = str(issue.get("state") or "").lower() == "closed"
+        labels_changed = len(new_labels) != len(labels)
+        if is_closed and not labels_changed:
+            already_resolved.append(num)
+            continue
         new_state: Optional[str] = None
-        if str(issue.get("state") or "").lower() != "closed":
+        if not is_closed:
             new_state = "closed"
             if default_branch and default_branch.strip():
                 branch_label = default_branch.strip().removeprefix("origin/").removeprefix("refs/heads/")
@@ -1228,10 +1239,14 @@ def resolve_issues(
             note = f"Resolved on `{branch_label}`" + (f" (`{commit[:10]}`)" if commit else "") + (f" via PR #{pr}" if pr else "")
             if summary:
                 note += f". {summary}"
-            eff_tracker.add_comment(str(num), note)
-        eff_tracker.update_issue(str(num), labels=new_labels, state=new_state)
+            eff_tracker.add_comment(num_key, note)
+        eff_tracker.update_issue(
+            num_key,
+            labels=new_labels if labels_changed else None,
+            state=new_state,
+        )
         resolved.append(num)
-    return {"resolved": resolved, "commit": commit or ""}
+    return {"resolved": resolved, "already_resolved": already_resolved, "commit": commit or ""}
 
 
 def _resolve_effective_cfg(cfg: Optional[ProjectConfig]) -> ProjectConfig:
@@ -1540,6 +1555,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_res.add_argument("--pr", type=int, default=None)
     p_res.add_argument("--summary", default="")
     p_res.add_argument("--verify-on-main", action="store_true")
+    p_res.add_argument("--base-ref", default=None)
 
     p_dp = sub.add_parser("dispatch-plan")
     p_dp.add_argument("--with-host-resources", action="store_true")
@@ -1645,6 +1661,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 pr=args.pr,
                 summary=args.summary,
                 verify_on_main=args.verify_on_main,
+                base_ref=args.base_ref,
                 default_branch=cfg.worktree.default_branch,
                 repo_dir=repo_dir,
                 tracker=tracker,

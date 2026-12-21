@@ -781,5 +781,165 @@ class TestCrossRepoGhLeakGuard(unittest.TestCase):
                 self.assertEqual(res_allow.get("decision"), "allow")
 
 
+class TestPrIntegrationPushGuard(unittest.TestCase):
+    def test_denies_raw_default_branch_pushes_and_allows_feature_and_train_pushes(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / ".agents").mkdir()
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "train": {"base_branch": "integrate/train"},
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            with patch("rule0._guard_hooks.resolve_git_branch", return_value="integrate/train"):
+                for blocked_cmd in (
+                    "git push origin HEAD:main",
+                    "git push origin integrate/train:main",
+                    "git push origin HEAD:refs/heads/main",
+                    "git push origin +integrate/train:main",
+                    "git push origin main",
+                    "git push --repo=origin HEAD:main",
+                    "git push --mirror origin",
+                    "git checkout -b batch/weekly && git push origin HEAD:main",
+                ):
+                    deny = check_pr_integration_command_guard(blocked_cmd, root)
+                    self.assertIsNotNone(deny, msg=f"Expected deny for: {blocked_cmd}")
+                    assert deny is not None
+                    self.assertIn("[PR Integration Gate]", deny)
+                    self.assertIn("rule0/train.py --promote-main", deny)
+
+                for allowed_cmd in (
+                    "git push origin feat/my-feature",
+                    "git push -u origin feat/my-feature",
+                    "git push origin HEAD:integrate/train",
+                    "git push origin integrate/train",
+                    "git push origin v0.19.0",
+                    "git push origin --tags",
+                    "git push origin --delete feat/stale",
+                    "python3 rule0/train.py --promote-main",
+                    "python3 rule0/train.py --promote-main --dry-run",
+                ):
+                    self.assertIsNone(
+                        check_pr_integration_command_guard(allowed_cmd, root),
+                        msg=f"Unexpected deny for: {allowed_cmd}",
+                    )
+
+                # Bare `git push` from integrate/train denied when upstream tracks origin/main, allowed when tracking origin/integrate/train
+                with patch("rule0._guard_hooks._resolve_git_upstream", return_value="origin/main"):
+                    deny_bare = check_pr_integration_command_guard("git push", root)
+                    self.assertIsNotNone(deny_bare)
+                    assert deny_bare is not None
+                    self.assertIn("rule0/train.py --promote-main", deny_bare)
+
+                with patch("rule0._guard_hooks._resolve_git_upstream", return_value="origin/integrate/train"):
+                    self.assertIsNone(check_pr_integration_command_guard("git push", root))
+
+                # Opt-out flag disables guard
+                self.assertIsNone(
+                    check_pr_integration_command_guard(
+                        "git push origin HEAD:main",
+                        root,
+                        enforce_pr_integration=False,
+                    )
+                )
+
+                # Existing gh pr merge --squash denial directs to train.py --promote-main (not raw git push HEAD:main)
+                gh_deny = check_pr_integration_command_guard("gh pr merge integrate/train --squash", root)
+                self.assertIsNotNone(gh_deny)
+                assert gh_deny is not None
+                self.assertIn("rule0/train.py --promote-main", gh_deny)
+                self.assertNotIn("git push origin HEAD:main", gh_deny)
+
+    def test_custom_default_branch_and_train_branch_without_config(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # Without .agents/rule0.json, pushing from integrate/* to custom default_branch is still blocked
+            with patch("rule0._guard_hooks.resolve_git_branch", return_value="integrate/release"):
+                deny = check_pr_integration_command_guard(
+                    "git push origin HEAD:develop",
+                    root,
+                    default_branch="develop",
+                )
+                self.assertIsNotNone(deny)
+                assert deny is not None
+                self.assertIn("develop", deny)
+                self.assertIn("rule0/train.py --promote-main", deny)
+                # Pushing to non-default branch passes
+                self.assertIsNone(
+                    check_pr_integration_command_guard(
+                        "git push origin HEAD:integrate/release",
+                        root,
+                        default_branch="develop",
+                    )
+                )
+
+            # Plain feature repo without .agents/rule0.json and NOT on integrate/*/batch/* is not blocked
+            with patch("rule0._guard_hooks.resolve_git_branch", return_value="feat/solo"):
+                self.assertIsNone(
+                    check_pr_integration_command_guard(
+                        "git push origin feat/solo",
+                        root,
+                        integration_branch="",
+                    )
+                )
+
+    def test_pretooluse_handle_hook_payload_blocks_raw_main_push_dual_profile(self) -> None:
+        profiles = [
+            ("profile_a", {"scan_dirs": ["src", "scripts"], "strict_src_dirs": ["src"]}),
+            ("profile_b", {"scan_dirs": ["backend", "frontend/src"], "strict_src_dirs": ["backend"]}),
+        ]
+        for name, rule0_cfg in profiles:
+            with self.subTest(profile=name), tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                (root / ".agents").mkdir()
+                (root / ".agents" / "rule0.json").write_text(
+                    json.dumps(
+                        {
+                            "schema_version": "1.0",
+                            "rule0": {**rule0_cfg, "enforce_pr_integration_guard": True},
+                            "train": {"base_branch": "integrate/train"},
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                with patch("rule0._guard_hooks.resolve_git_branch", return_value="integrate/train"):
+                    deny_res = handle_hook_payload(
+                        {
+                            "hookEventName": "PreToolUse",
+                            "cwd": str(root),
+                            "toolCall": {
+                                "name": "run_command",
+                                "args": {"CommandLine": "git push origin HEAD:main", "Cwd": str(root)},
+                            },
+                        },
+                        repo_root=root,
+                    )
+                    self.assertEqual(deny_res.get("decision"), "deny", deny_res)
+                    self.assertIn("rule0/train.py --promote-main", deny_res.get("reason", ""))
+
+                    # Feature & train pushes pass PreToolUse PR integration check cleanly
+                    with patch("rule0.guard.audit_repo_rule0_invariants", return_value=[]), patch(
+                        "rule0.guard.audit_diff_rule0_invariants", return_value=[]
+                    ):
+                        for ok_cmd in ("git push origin feat/foo", "git push origin HEAD:integrate/train"):
+                            ok_res = handle_hook_payload(
+                                {
+                                    "hookEventName": "PreToolUse",
+                                    "cwd": str(root),
+                                    "toolCall": {
+                                        "name": "run_command",
+                                        "args": {"CommandLine": ok_cmd, "Cwd": str(root)},
+                                    },
+                                },
+                                repo_root=root,
+                            )
+                            self.assertEqual(ok_res.get("decision"), "allow", f"{ok_cmd}: {ok_res}")
+
+
 if __name__ == "__main__":
     unittest.main()
