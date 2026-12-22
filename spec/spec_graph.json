@@ -298,17 +298,17 @@
     {
       "anti_spec": "Never allow arbitrary nested YAML mappings outside explicit flat_mapping_keys or permit cycles/self-references in extends or supersedes decision lineage",
       "decision_id": "DEC-019",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never allow status: accepted DEC-*.md records backed solely by datasheet:, estimate:, or assumption: evidence_refs without at least one concrete verification or traceability reference",
       "decision_id": "DEC-019",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never break backwards compatibility for existing DEC-*.md files lacking alternatives_considered, operating_envelope, extends, or supersedes",
       "decision_id": "DEC-019",
-      "status": "provisional"
+      "status": "accepted"
     }
   ],
   "capabilities": [
@@ -890,7 +890,7 @@
         "decisions": []
       }
     },
-    "pr_count": 13,
+    "pr_count": 15,
     "prs": {
       "1": {
         "capabilities": [
@@ -953,6 +953,18 @@
         "decisions": [
           "DEC-002",
           "DEC-006"
+        ]
+      },
+      "192": {
+        "capabilities": [],
+        "decisions": [
+          "DEC-019"
+        ]
+      },
+      "193": {
+        "capabilities": [],
+        "decisions": [
+          "DEC-019"
         ]
       },
       "20": {
@@ -1043,6 +1055,8 @@
       "179",
       "180",
       "19",
+      "192",
+      "193",
       "20",
       "5",
       "7",
@@ -1836,9 +1850,18 @@
         "doc:spec/contracts/CONTRACT-005-sdid-frontmatter-and-defrag.md",
         "doc:spec/schemas/spec_graph.schema.json",
         "doc:standards/SDID.md",
-        "issue:189"
+        "issue:189",
+        "pr:192",
+        "pr:193",
+        "test:tests/test_spec_dec_019.py"
       ],
       "id": "DEC-019",
+      "negative_verification_tests": [
+        "tests/test_spec_dec_019.py::TestDecisionMetadataAndLineage::test_invalid_alternatives_and_operating_envelope_fail_closed",
+        "tests/test_spec_dec_019.py::TestDecisionMetadataAndLineage::test_lineage_unknown_self_loop_and_cycles_fail_closed",
+        "tests/test_spec_dec_019.py::TestDecisionMetadataAndLineage::test_non_empirical_evidence_refs_validation_and_accepted_rejection",
+        "tests/test_spec_dec_019.py::TestDecisionMetadataAndLineage::test_parser_isolates_flat_mapping_keys_and_rejects_arbitrary_nested_blocks"
+      ],
       "path": "spec/decisions/DEC-019.md",
       "reopen_triggers": [
         "Multi-option hardware/architecture evaluations require numeric scoring weights or multi-dimensional Pareto tables beyond flat {option, status, tradeoffs, rejected_reason} mappings",
@@ -1847,9 +1870,17 @@
       "source_issues": [
         "189"
       ],
-      "source_prs": [],
-      "status": "provisional",
-      "title": "Structured Tradeoff Matrices, Non-Empirical Evidence Prefixes, Operating Envelopes, and Decision Lineage on DEC-*.md"
+      "source_prs": [
+        "192",
+        "193"
+      ],
+      "status": "accepted",
+      "title": "Structured Tradeoff Matrices, Non-Empirical Evidence Prefixes, Operating Envelopes, and Decision Lineage on DEC-*.md",
+      "verification_tests": [
+        "tests/test_spec_dec_019.py::TestDecisionMetadataAndLineage::test_backward_compatibility_omits_extended_sections_when_unused",
+        "tests/test_spec_dec_019.py::TestDecisionMetadataAndLineage::test_pending_fragment_and_defrag_preserve_operating_envelope_and_accept_estimates",
+        "tests/test_spec_dec_019.py::TestDecisionMetadataAndLineage::test_valid_tradeoff_matrix_envelope_evidence_prefixes_and_lineage_compile_and_query"
+      ]
     }
   ],
   "nodes": [
