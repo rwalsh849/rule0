@@ -188,82 +188,82 @@
     {
       "anti_spec": "Never classify a diff as Tier 0 if it adds any '# rule0-ok:' exemption, amends an accepted spec, alters anti_specs or reopen_triggers, touches HAZ-* hazards, deletes/skips/weakens tests, or modifies core/hook/security/CI boundaries",
       "decision_id": "DEC-012",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never introduce imports from review_pack_engine into queue_tracker, train_engine, or worktree_runtime, or reverse imports from core/domain/data/guard nodes into review_pack_engine",
       "decision_id": "DEC-012",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never trust or echo unverified LLM-authored PR prose as proof of design, testing, or evaluation in a review receipt",
       "decision_id": "DEC-012",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never verify or accept a PR review receipt whose git_head_sha, merge_base_sha, diff_sha256, or canonical receipt_sha256 does not match the live committed Git diff (--verify-receipt must fail closed)",
       "decision_id": "DEC-012",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never accept a zero-assertion smoke test as valid static test coverage unless explicitly annotated with '# rule0-ok: <reason>'",
       "decision_id": "DEC-013",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never allow a PR diff under --check-diff to silently delete test_* functions, add skip decorators/calls, or downgrade exact assertions to weak truthiness/non-None checks without failing closed or carrying an explicit '# rule0-ok: <reason>' rationale",
       "decision_id": "DEC-013",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never introduce pytest, astroid, coverage, or any third-party runtime dependency into rule0/test_audit.py",
       "decision_id": "DEC-013",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never execute unbounded full-repository mutation sweeps on inner-loop PR checks or run mutant subprocesses without an explicit finite per-mutant timeout and --max-mutants cap",
       "decision_id": "DEC-014",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never introduce mutmut, cosmic-ray, pytest, or any third-party runtime dependency into rule0/test_audit.py",
       "decision_id": "DEC-014",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never mutate source files in the live Git working tree in place (interrupts, crashes, or timeouts must never leave mutated production code on disk)",
       "decision_id": "DEC-014",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never allow a Stage-1 spec claim (claim-spec / claim --stage spec) to greenlight production code edits before the provisional spec PR merges onto origin/<default_branch>",
       "decision_id": "DEC-015",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never allow a code-changing PR referencing Closes/Fixes/Resolves #<N> on an unspec'd governed target to bypass queue.py claim at the guard.py / CI diff boundary",
       "decision_id": "DEC-015",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never silently exempt an unmapped Target Files path matching spec.source_extensions or residing under strict_src_dirs/scan_dirs from spec_first enforcement simply because system_graph.json does not yet own it",
       "decision_id": "DEC-015",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never inject context or cold-reload advisories on every turn without per-bucket watermark deduplication (Antigravity persists injected steps in conversation history, causing prompt bloat and cache churn)",
       "decision_id": "DEC-016",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never inject session-rollover advisories into child subagents or swarm workers (conversationId != rootConversationId), non-zero invocationNum steps, Claude Code hooks, or CLI --check/--check-diff hot paths",
       "decision_id": "DEC-016",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never scan entire multi-megabyte transcript.jsonl files synchronously inside PreInvocation (bound reads to a ~64 KB tail window) or fail closed when transcriptPath is absent, empty, or malformed",
       "decision_id": "DEC-016",
-      "status": "provisional"
+      "status": "accepted"
     }
   ],
   "capabilities": [
@@ -535,6 +535,13 @@
         "DEC-012"
       ],
       "id": "CAP-009",
+      "negative_verification_tests": [
+        "tests/test_review_pack.py::TestReviewPackMonorepoMutationEvalAndCli::test_pillar_evaluation_ledger_match_vs_env_drift_and_require_eval",
+        "tests/test_review_pack.py::TestReviewPackRoutingAndSchema::test_tier2_escalation_on_accepted_spec_amendment_antispec_and_hazard_touch",
+        "tests/test_review_pack.py::TestReviewPackRoutingAndSchema::test_tier2_escalation_on_rule0_ok_exemption_in_src",
+        "tests/test_review_pack.py::TestReviewPackRoutingAndSchema::test_tier2_escalation_on_test_weakening_and_core_or_ci_boundaries",
+        "tests/test_review_pack.py::TestReviewPackVerificationAndTamperRejection::test_verify_receipt_rejects_tampered_payload_forged_tier_stale_head_and_dirty_tree"
+      ],
       "owner_node": "review_pack_engine",
       "path": "spec/capabilities/CAP-009.md",
       "schemas": [
@@ -545,9 +552,16 @@
         "147"
       ],
       "source_prs": [],
-      "status": "provisional",
+      "status": "active",
       "tier": "service",
-      "title": "Commit-Bound 3-Pillar PR Review Receipt & Risk-Tiered Review Routing"
+      "title": "Commit-Bound 3-Pillar PR Review Receipt & Risk-Tiered Review Routing",
+      "verification_tests": [
+        "tests/test_review_pack.py::TestReviewPackMonorepoMutationEvalAndCli::test_pillar_evaluation_ledger_match_vs_env_drift_and_require_eval",
+        "tests/test_review_pack.py::TestReviewPackMonorepoMutationEvalAndCli::test_profile_b_monorepo_with_mutation_and_cli_aliases",
+        "tests/test_review_pack.py::TestReviewPackRoutingAndSchema::test_profile_a_tier0_fast_track_and_exact_schema_conformance",
+        "tests/test_review_pack.py::TestReviewPackRoutingAndSchema::test_profile_a_tier1_spec_delta_and_public_api_lineage",
+        "tests/test_review_pack.py::TestReviewPackVerificationAndTamperRejection::test_verify_receipt_passes_for_json_and_markdown_outputs"
+      ]
     }
   ],
   "contracts": [
@@ -1351,9 +1365,17 @@
         "doc:standards/SDID.md",
         "issue:147",
         "test:tests/test_ledger_env_provenance.py",
+        "test:tests/test_review_pack.py",
         "test:tests/test_spec_parity.py"
       ],
       "id": "DEC-012",
+      "negative_verification_tests": [
+        "tests/test_review_pack.py::TestReviewPackMonorepoMutationEvalAndCli::test_pillar_evaluation_ledger_match_vs_env_drift_and_require_eval",
+        "tests/test_review_pack.py::TestReviewPackRoutingAndSchema::test_tier2_escalation_on_accepted_spec_amendment_antispec_and_hazard_touch",
+        "tests/test_review_pack.py::TestReviewPackRoutingAndSchema::test_tier2_escalation_on_rule0_ok_exemption_in_src",
+        "tests/test_review_pack.py::TestReviewPackRoutingAndSchema::test_tier2_escalation_on_test_weakening_and_core_or_ci_boundaries",
+        "tests/test_review_pack.py::TestReviewPackVerificationAndTamperRejection::test_verify_receipt_rejects_tampered_payload_forged_tier_stale_head_and_dirty_tree"
+      ],
       "path": "spec/decisions/DEC-012.md",
       "reopen_triggers": [
         "External compliance or branch-protection policies require asymmetric cryptographic signing (e.g., Sigstore, SSH/GPG commit signatures, or GitHub OIDC attestations) beyond unkeyed canonical receipt_sha256 commit+diff binding",
@@ -1363,8 +1385,15 @@
         "147"
       ],
       "source_prs": [],
-      "status": "provisional",
-      "title": "Commit-Bound 3-Pillar PR Review Receipt (rule0 review-pack) & Risk-Tiered Review Routing"
+      "status": "accepted",
+      "title": "Commit-Bound 3-Pillar PR Review Receipt (rule0 review-pack) & Risk-Tiered Review Routing",
+      "verification_tests": [
+        "tests/test_review_pack.py::TestReviewPackMonorepoMutationEvalAndCli::test_pillar_evaluation_ledger_match_vs_env_drift_and_require_eval",
+        "tests/test_review_pack.py::TestReviewPackMonorepoMutationEvalAndCli::test_profile_b_monorepo_with_mutation_and_cli_aliases",
+        "tests/test_review_pack.py::TestReviewPackRoutingAndSchema::test_profile_a_tier0_fast_track_and_exact_schema_conformance",
+        "tests/test_review_pack.py::TestReviewPackRoutingAndSchema::test_profile_a_tier1_spec_delta_and_public_api_lineage",
+        "tests/test_review_pack.py::TestReviewPackVerificationAndTamperRejection::test_verify_receipt_passes_for_json_and_markdown_outputs"
+      ]
     },
     {
       "anti_specs": [
@@ -1382,9 +1411,16 @@
         "doc:standards/SDID.md",
         "issue:148",
         "test:tests/test_spec_parity.py",
-        "test:tests/test_test_audit.py"
+        "test:tests/test_test_audit.py",
+        "test:tests/test_test_audit_quality.py"
       ],
       "id": "DEC-013",
+      "negative_verification_tests": [
+        "tests/test_test_audit_quality.py::TestTestAuditDiffGuard::test_diff_catches_deletion_skip_count_drop_and_strength_downgrade",
+        "tests/test_test_audit_quality.py::TestTestAuditDiffGuard::test_diff_fails_closed_on_missing_or_invalid_base_ref_and_syntax_error",
+        "tests/test_test_audit_quality.py::TestTestAuditQualityStatic::test_mock_tautology_catches_direct_mock_echo_and_passes_real_seams_profile_b",
+        "tests/test_test_audit_quality.py::TestTestAuditQualityStatic::test_no_assertion_catches_hollow_tests_and_rejects_bare_rule0_ok_profile_a"
+      ],
       "path": "spec/decisions/DEC-013.md",
       "reopen_triggers": [
         "Custom domain-specific test DSLs or fluent matcher libraries (beyond assert statements, unittest self.assert*/self.fail*, pytest.raises, and assert_*/check_*/verify_* helpers) produce >5% false positives under [TestNoAssertion] without a configurable assertion-helper allowlist",
@@ -1394,8 +1430,14 @@
         "148"
       ],
       "source_prs": [],
-      "status": "provisional",
-      "title": "Pure-Stdlib AST Anti-Tautology, Zero-Assertion & Diff Assertion-Weakening Checks in rule0/test_audit.py"
+      "status": "accepted",
+      "title": "Pure-Stdlib AST Anti-Tautology, Zero-Assertion & Diff Assertion-Weakening Checks in rule0/test_audit.py",
+      "verification_tests": [
+        "tests/test_test_audit_quality.py::TestTestAuditDiffGuard::test_diff_catches_deletion_skip_count_drop_and_strength_downgrade",
+        "tests/test_test_audit_quality.py::TestTestAuditDiffGuard::test_diff_honors_rule0_ok_and_allow_test_deletion_flag_profile_b",
+        "tests/test_test_audit_quality.py::TestTestAuditQualityStatic::test_no_assertion_resolves_helpers_and_honors_valid_rule0_ok",
+        "tests/test_test_audit_quality.py::TestTestAuditQualityStatic::test_rule0_own_test_suite_has_zero_static_quality_false_positives"
+      ]
     },
     {
       "anti_specs": [
@@ -1412,9 +1454,15 @@
         "doc:standards/SDID.md",
         "issue:149",
         "test:tests/test_spec_parity.py",
-        "test:tests/test_test_audit.py"
+        "test:tests/test_test_audit.py",
+        "test:tests/test_test_audit_mutation.py"
       ],
       "id": "DEC-014",
+      "negative_verification_tests": [
+        "tests/test_test_audit_mutation.py::TestAstDiffMutatorInProcess::test_skips_unchanged_lines_type_checking_main_guard_and_valid_rule0_ok_only",
+        "tests/test_test_audit_mutation.py::TestEndToEndSubprocessOverlayDualProfiles::test_profile_b_monorepo_reports_surviving_branch_and_fails_threshold",
+        "tests/test_test_audit_mutation.py::TestMutationControlsAndValidation::test_max_mutants_cap_and_baseline_failure_abort_before_mutants"
+      ],
       "path": "spec/decisions/DEC-014.md",
       "reopen_triggers": [
         "Equivalent-mutant rates on idiomatic defensive type/bounds guards exceed 15% of generated diff mutants, requiring AST pattern pruning or inline equivalent-mutant annotations",
@@ -1424,8 +1472,14 @@
         "149"
       ],
       "source_prs": [],
-      "status": "provisional",
-      "title": "Pure-Stdlib AST Diff Micro-Mutation (rule0/test_audit.py --mutate-diff) for Changed Conditional Guards"
+      "status": "accepted",
+      "title": "Pure-Stdlib AST Diff Micro-Mutation (rule0/test_audit.py --mutate-diff) for Changed Conditional Guards",
+      "verification_tests": [
+        "tests/test_test_audit_mutation.py::TestAstDiffMutatorInProcess::test_enumerates_all_operator_flips_unicode_offsets_and_sorts_deterministically",
+        "tests/test_test_audit_mutation.py::TestEndToEndSubprocessOverlayDualProfiles::test_profile_a_strong_tests_kill_all_mutants_and_keep_worktree_untouched",
+        "tests/test_test_audit_mutation.py::TestEndToEndSubprocessOverlayDualProfiles::test_timeout_kills_hung_mutant_and_selects_dec009_spec_verification_tests",
+        "tests/test_test_audit_mutation.py::TestEndToEndSubprocessOverlayDualProfiles::test_vacuous_diff_with_zero_changed_guards_passes_cleanly"
+      ]
     },
     {
       "anti_specs": [
@@ -1445,9 +1499,16 @@
         "doc:standards/WORK_QUEUE_AND_TRAIN.md",
         "issue:150",
         "test:tests/test_queue.py",
+        "test:tests/test_queue_spec_first_funnel.py",
         "test:tests/test_spec.py"
       ],
       "id": "DEC-015",
+      "negative_verification_tests": [
+        "tests/test_queue_spec_first_funnel.py::TestGuardSpecFirstPrBackstop::test_profile_a_guard_blocks_governed_code_with_unlanded_spec_ref",
+        "tests/test_queue_spec_first_funnel.py::TestGuardSpecFirstPrBackstop::test_profile_b_monorepo_guard_blocks_unmapped_scan_dir_and_unlanded_ts_spec_ref",
+        "tests/test_queue_spec_first_funnel.py::TestQueueSpecFirstFunnel::test_two_stage_claim_spec_to_ready_promotion_lifecycle",
+        "tests/test_queue_spec_first_funnel.py::TestQueueSpecFirstFunnel::test_unmapped_code_targets_fail_closed_while_pure_markdown_and_exempt_paths_pass"
+      ],
       "path": "spec/decisions/DEC-015.md",
       "reopen_triggers": [
         "Repositories using non-Markdown documentation formats (.rst, .adoc, .mdx) file frequent pure-docs issues that trip source-path heuristics and require a configurable spec.doc_exempt_extensions allowlist",
@@ -1457,8 +1518,14 @@
         "150"
       ],
       "source_prs": [],
-      "status": "provisional",
-      "title": "Two-Stage spec_first External-Issue Intake Funnel (needs_spec -> ready) & Fail-Closed Unmapped Code-Target Check"
+      "status": "accepted",
+      "title": "Two-Stage spec_first External-Issue Intake Funnel (needs_spec -> ready) & Fail-Closed Unmapped Code-Target Check",
+      "verification_tests": [
+        "tests/test_queue_spec_first_funnel.py::TestGuardSpecFirstPrBackstop::test_pre_push_default_base_prefers_rolling_integration_train_when_ahead_of_main",
+        "tests/test_queue_spec_first_funnel.py::TestGuardSpecFirstPrBackstop::test_profile_a_guard_allows_spec_only_provisional_adr",
+        "tests/test_queue_spec_first_funnel.py::TestQueueSpecFirstFunnel::test_list_dispatch_plan_and_list_needs_spec_isolate_sole_spec_blockers",
+        "tests/test_queue_spec_first_funnel.py::TestQueueSpecFirstFunnel::test_two_stage_claim_spec_to_ready_promotion_lifecycle"
+      ]
     },
     {
       "anti_specs": [
@@ -1479,9 +1546,17 @@
         "doc:spec/decisions/DEC-010.md",
         "issue:151",
         "test:tests/test_guard.py",
+        "test:tests/test_guard_context_advisory.py",
         "test:tests/test_guard_hooks.py"
       ],
       "id": "DEC-016",
+      "negative_verification_tests": [
+        "tests/test_guard_context_advisory.py::TestGuardContextAdvisoryConfig::test_config_rejects_booleans_negatives_and_non_integers_fail_closed",
+        "tests/test_guard_context_advisory.py::TestPreInvocationContextAdvisory::test_adversarial_conversation_id_path_confinement_and_symlink_safety",
+        "tests/test_guard_context_advisory.py::TestPreInvocationContextAdvisory::test_subagent_worker_invocation_num_non_preinvocation_and_claude_suppression",
+        "tests/test_guard_context_advisory.py::TestPreInvocationContextAdvisory::test_tail_read_64kb_bounds_malformed_lines_and_missing_transcript_noop",
+        "tests/test_guard_context_advisory.py::TestPreInvocationContextAdvisory::test_zero_config_disablement_for_each_and_both_knobs"
+      ],
       "path": "spec/decisions/DEC-016.md",
       "reopen_triggers": [
         "Antigravity introduces native host-level context-ceiling rollover prompts or alters the PreInvocation injectSteps.systemMessage JSON wire contract",
@@ -1491,8 +1566,14 @@
         "151"
       ],
       "source_prs": [],
-      "status": "provisional",
-      "title": "Watermarked PreInvocation Session-Rollover (/compact Fallback) & Cold-Reload Advisory Hints via injectSteps"
+      "status": "accepted",
+      "title": "Watermarked PreInvocation Session-Rollover (/compact Fallback) & Cold-Reload Advisory Hints via injectSteps",
+      "verification_tests": [
+        "tests/test_guard_context_advisory.py::TestGuardContextAdvisoryConfig::test_defaults_and_dual_profile_config_loading",
+        "tests/test_guard_context_advisory.py::TestPreInvocationContextAdvisory::test_bucket_crossings_200k_300k_400k_dedup_and_post_compact_reset",
+        "tests/test_guard_context_advisory.py::TestPreInvocationContextAdvisory::test_cold_reload_thrash_model_switches_nested_usage_dedup_and_reset",
+        "tests/test_guard_context_advisory.py::TestPreInvocationContextAdvisory::test_worktree_commondir_fallback_corrupt_watermark_recovery_and_cli_stdin_roundtrip"
+      ]
     }
   ],
   "nodes": [
@@ -1636,7 +1717,7 @@
         "rule0/_review_*.py"
       ],
       "name": "Commit-Bound 3-Pillar PR Review Pack & Risk Router",
-      "purpose": "Assemble and cryptographically verify commit-bound 3-pillar PR review receipts (SDID design proof, AST test/hotspot proof, and ledger evaluation proof) with deterministic Tier 0/1/2 risk-tiered review routing (`rule0/review_pack.py`).",
+      "purpose": "Assemble and verify commit-bound 3-pillar PR review receipts (SDID design proof, AST test/hotspot proof, and ledger evaluation proof) with deterministic Tier 0/1/2 risk-tiered review routing and `--verify-receipt` digest validation (`rule0/review_pack.py`, `rule0 review-pack` / `rule0 pr-receipt`).",
       "tier": "service"
     },
     {

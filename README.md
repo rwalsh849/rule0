@@ -41,6 +41,7 @@ If your team already uses **OpenSpec**, **GitHub Spec Kit**, or **BMAD** to auth
 | **Level 1** | `guard.py` | AST/diff Rule 0 guard, air-gap, brownfield ratchets, `--baseline-report`, `--advise` |
 | **Level 1** | `test_audit.py` | Unit-test timing budgets, JUnit XML ingestion, baseline ratchet, static anti-patterns |
 | **Level 2** | `spec.py` | SDID 5-layer + optional Layer 6 (`HAZ-*`) validator, compiler, `--context-for` |
+| **Level 2** | `review_pack.py` | Commit-bound 3-pillar PR review receipt (`review-pack` / `pr-receipt`, `--verify-receipt`) & Tier 0/1/2 risk routing |
 | **Level 2** | `ledger.py` | Append-only JSONL experiment ledger, P/R/F1 guard, SHA-256 checkpoint vault |
 | **Level 2** | `split_audit.py` | Train/eval split-leakage auditor (content hash, group key, perceptual hash) |
 | **Level 3** | `tracker.py` | Normalized `IssueRecord` & `IssueTrackerBackend` protocol (`github`, `local`, `custom`) |
@@ -136,7 +137,7 @@ Traditional Spec-Driven Development (SDD) assumes you can write a perfect specif
 
 ## Layout
 
-- `rule0/` — Pure-stdlib Python `>= 3.12` package (`cli.py`, `config.py`, `hook_python.py`, `guard.py`, `test_audit.py`, `spec.py`, `ledger.py`, `split_audit.py`, `tracker.py`, `queue.py`, `train.py`, `worktree.py`, `bootstrap.py`).
+- `rule0/` — Pure-stdlib Python `>= 3.12` package (`cli.py`, `config.py`, `hook_python.py`, `guard.py`, `test_audit.py`, `spec.py`, `review_pack.py`, `ledger.py`, `split_audit.py`, `tracker.py`, `queue.py`, `train.py`, `worktree.py`, `bootstrap.py`).
 - `spec/` — `rule0`'s own dogfooded 5-layer SDID specification (`architecture/system_graph.json`, `schemas/`, `capabilities/`, `decisions/` including agent-toolkit and public-library principles, `contracts/`, and compiled `SPEC_INDEX.md` / `spec_graph.json`).
 - `standards/` — Harness-agnostic engineering policies (`RULE0.md`, `SDID.md`, `GITHUB_WORKFLOW.md`, `LOOKING_FOR_TROUBLE.md`, `WORK_QUEUE_AND_TRAIN.md`, `EXPERIMENT_LEDGER.md`, `ML_HILL_CLIMBING.md`, `EVAL_AND_OUTPUT_AUDIT.md`, `RELEASE_AND_DEPLOY.md`, `LONG_JOB_MONITORING.md`).
 - `skills/` — Open Agent Skills (`SKILL.md` with YAML frontmatter, written in capability terms for any harness, including `adopt-rule0`, `upgrade-rule0`, `looking-for-trouble`, `rule0-diff-audit`, `session-shutdown-check`, `close-the-worktree`, `pr-integration-train`, `work-queue`, `spec-distill-and-audit`, and `presentation-prep`).

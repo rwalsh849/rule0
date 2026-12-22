@@ -3,7 +3,8 @@
 Provides:
   - `rule0 --help` / `rule0 --version`
   - Zero-duplication subcommand dispatch to all `rule0` CLIs (`guard`/`check`, `spec`,
-    `test-audit`, `ledger`, `split-audit`, `queue`, `train`, `worktree`, `bootstrap`)
+    `test-audit`, `review-pack`/`pr-receipt`, `ledger`, `split-audit`, `queue`, `train`,
+    `worktree`, `bootstrap`)
   - `rule0 init --level 1|2|3` and `rule0 sync` implementing Option A materialized,
     version-stamped `.agents/rule0/` assets loaded via `importlib.resources.files("rule0")`
     (falling back cleanly to a source/submodule checkout).
@@ -84,6 +85,8 @@ _DELEGATED_DESCRIPTIONS: Tuple[Tuple[str, str], ...] = (
     ("stats", "Show read-only local friction telemetry report (DEC-010)"),
     ("spec", "Validate/compile 5-layer SDID `spec/` trees and retrieve `--context-for`"),
     ("test-audit", "Audit unit-test timing budgets, JUnit XML reports, and static anti-patterns"),
+    ("review-pack", "Assemble or verify commit-bound 3-pillar PR review receipts (DEC-012)"),
+    ("pr-receipt", "Alias for `rule0 review-pack` (3-pillar PR review receipt & risk routing)"),
     ("ledger", "Append/verify experiment ledger rows, P/R/F1 guard, and checkpoint vault"),
     ("split-audit", "Audit train/eval split manifests for data leakage"),
     ("queue", "Coordinate multi-worker issue queue with file-overlap and DAG locking"),
@@ -1126,6 +1129,10 @@ def _dispatch_delegated(command: str, rest: Sequence[str]) -> int:
         from rule0 import test_audit
 
         return test_audit.main(argv_list)
+    if command in ("review-pack", "pr-receipt"):
+        from rule0 import review_pack
+
+        return review_pack.main(argv_list)
     if command == "ledger":
         from rule0 import ledger
 
