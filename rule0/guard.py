@@ -59,6 +59,7 @@ from rule0._guard_hooks import (
     classify_release_cmd,
 )
 from rule0._guard_spec_first import audit_spec_first_pr_backstop, resolve_spec_first_diff_base
+from rule0._spec_brownfield import build_spec_first_unspecd_advice
 from rule0.config import (
     ConfigError,
     DEFAULT_FORBIDDEN_RUNTIME_PREFIXES,
@@ -887,6 +888,9 @@ def build_adoption_advice(
     leaf_bloat_rec = advise_leaf_spec_doc_bloat(root, cfg)
     if leaf_bloat_rec is not None:
         recommendations.append(leaf_bloat_rec)
+    unspecd_rec = build_spec_first_unspecd_advice(root, cfg)
+    if unspecd_rec is not None:
+        recommendations.append(unspecd_rec)
 
     # 7. Suspicious metric jump advisory (possible split leakage)
     discovered_ledgers = _discover_ledger_files(root, cfg)

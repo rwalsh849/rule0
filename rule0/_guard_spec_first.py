@@ -14,6 +14,11 @@ import re
 import subprocess
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
+from rule0._spec_brownfield import (
+    compute_node_spec_bindings,
+    is_brownfield_exempt_unspecd_node,
+    load_git_base_node_ids,
+)
 from rule0.config import DEFAULT_MODULE_COVERAGE_IGNORE_GLOBS, DEFAULT_SPEC_SOURCE_EXTENSIONS, ProjectConfig, load_config
 from rule0.spec import SpecGuardError, match_module_glob, resolve_inside_root, validate_spec
 
@@ -511,6 +516,10 @@ def audit_spec_first_pr_backstop(
         for nid, n in sorted(nodes_by_id.items())
         if n.get("module_globs")
     }
+    _all_bindings, unspecd_governed_nodes = compute_node_spec_bindings(
+        nodes_by_id, caps_by_id, decs_by_id, spec_first_tiers=cfg.spec.spec_first_tiers
+    )
+    graph_rel = f"{spec_rel}/architecture/system_graph.json"
 
     node_cap_paths: Dict[str, Set[str]] = {}
     node_all_paths: Dict[str, Set[str]] = {}
@@ -633,6 +642,7 @@ def audit_spec_first_pr_backstop(
         base_spec_files, ls_err = _git_ls_tree_set(root, prev_rev, tree_paths)
         if ls_err is not None:
             return [f"[SpecFirstMissingSpec] {ls_err}"]
+        base_node_ids = load_git_base_node_ids(root, prev_rev, graph_rel, violations)
         curr_spec_files: Optional[Set[str]] = None
         if curr_rev is not None:
             curr_spec_files, curr_ls_err = _git_ls_tree_set(root, curr_rev, tree_paths)
@@ -669,7 +679,13 @@ def audit_spec_first_pr_backstop(
                 continue
             for nid in gov_owners:
                 tier = str(nodes_by_id[nid].get("tier") or "")
-                if not preexisting_node_specs.get(nid):
+                pre_specs = preexisting_node_specs.get(nid) or set()
+                if not pre_specs:
+                    if is_brownfield_exempt_unspecd_node(
+                        nid, preexisting_specs=pre_specs, unspecd_governed_nodes=unspecd_governed_nodes,
+                        base_node_ids=base_node_ids, cfg=cfg,
+                    ):
+                        continue
                     violations.append(
                         f"[SpecFirstMissingSpec] {new_p} (new module, node '{nid}', tier '{tier}') has no "
                         f"pre-existing owning CAP-*/DEC-*/CONTRACT-* at {step_label} (spec.workflow_mode='spec_first')"
@@ -718,7 +734,13 @@ def audit_spec_first_pr_backstop(
                     continue
                 for nid in gov_owners:
                     tier = str(nodes_by_id[nid].get("tier") or "")
-                    if not preexisting_node_specs.get(nid):
+                    pre_specs = preexisting_node_specs.get(nid) or set()
+                    if not pre_specs:
+                        if is_brownfield_exempt_unspecd_node(
+                            nid, preexisting_specs=pre_specs, unspecd_governed_nodes=unspecd_governed_nodes,
+                            base_node_ids=base_node_ids, cfg=cfg,
+                        ):
+                            continue
                         violations.append(
                             f"[SpecFirstMissingSpec] Diff closing {closing_ids} modifies {new_p} (node '{nid}', "
                             f"tier '{tier}') with no pre-existing CAP-*/DEC-*/CONTRACT-* at {step_label}"
