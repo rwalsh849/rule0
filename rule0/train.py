@@ -4,7 +4,8 @@ Automates the rolling integration batch sweep in one command:
   1. Fail-closed clean-tree check, `git fetch origin --prune`, `origin/main` out-of-band drift
      detection, and local `<base>` sync to `origin/<base>`.
   2. `rule0/queue.py retarget-pr <pr> --base <base>` (optional), `git fetch origin pull/<pr>/head:pr-<pr>`,
-     and `git merge --no-ff pr-<pr>` (aborting cleanly with structured conflict diagnostics on failure).
+     `git merge --no-ff pr-<pr>` (aborting cleanly with structured conflict diagnostics on failure), and
+     fail-closed `git submodule update --init --recursive` whenever `.gitmodules` is present.
   3. Combined-tree validation (`compileall`, cold `rule0/guard.py --check --no-cache`, pytest, and any
      repo-configured `train.extra_validation_commands`).
   4. Optional `git push origin <base>` and `rule0/queue.py mark-integrated` unlock.
@@ -258,10 +259,30 @@ def _collect_conflicts_and_abort(runner: CommandRunner, repo_dir: Path) -> List[
     return conflicted_files
 
 
+def _sync_submodules_if_present(
+    runner: CommandRunner,
+    repo_dir: Path,
+    *,
+    details: Optional[Dict[str, Any]] = None,
+) -> None:
+    if not (repo_dir / ".gitmodules").is_file():
+        return
+    _run_checked(
+        runner,
+        ["git", "submodule", "update", "--init", "--recursive"],
+        repo_dir,
+        details=details,
+    )
+
+
 def _rollback_branch(runner: CommandRunner, repo_dir: Path, target_sha: str) -> bool:
     if not target_sha:
         return False
-    return runner(["git", "reset", "--hard", target_sha], repo_dir, None).returncode == 0
+    if runner(["git", "reset", "--hard", target_sha], repo_dir, None).returncode != 0:
+        return False
+    if (repo_dir / ".gitmodules").is_file():
+        runner(["git", "submodule", "update", "--init", "--recursive"], repo_dir, None)
+    return True
 
 
 def _sync_origin_and_check_drift(
@@ -314,6 +335,17 @@ def _sync_origin_and_check_drift(
                     f"Merge conflict while syncing {default_ref} into {base}.",
                     details={"conflicted_ref": default_ref, "conflicted_files": conflicted, "aborted": True},
                 )
+            try:
+                _sync_submodules_if_present(
+                    runner,
+                    repo_dir,
+                    details={"stage": "submodule_sync", "synced_ref": default_ref},
+                )
+            except TrainSweepError as exc:
+                rolled_back = _rollback_branch(runner, repo_dir, pre_sweep_sha)
+                details = dict(exc.details)
+                details["rolled_back_to"] = pre_sweep_sha if rolled_back else None
+                raise TrainSweepError(str(exc), details=details) from exc
             pre_sweep_sha = _run_checked(runner, ["git", "rev-parse", "HEAD"], repo_dir).stdout.strip()
 
     return {
@@ -724,6 +756,11 @@ def run_sweep(
                 config_path=cfg.config_path,
             )
             merged_prs.append(pr)
+            _sync_submodules_if_present(
+                runner,
+                resolved_repo,
+                details={"failed_pr": pr, "stage": "submodule_sync"},
+            )
         rule0_ok, pytest_summary = _run_validation_suite(
             runner,
             resolved_repo,

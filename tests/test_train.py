@@ -89,6 +89,137 @@ class TestTrainSweep(unittest.TestCase):
                 run_sweep(prs=[42], base="integrate/train", skip_retarget=True, repo_dir=Path(td), runner=runner)
             self.assertEqual(ctx.exception.details["rolled_back_to"], "base111")
             self.assertTrue(any(c == ["git", "reset", "--hard", "base111"] for c in calls))
+            self.assertFalse(any(c[:2] == ["git", "submodule"] for c in calls))
+
+    def test_submodule_sync_after_no_ff_merge_and_fail_closed_rollback(self) -> None:
+        sub_cmd = ["git", "submodule", "update", "--init", "--recursive"]
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            (root / ".gitmodules").write_text(
+                '[submodule ".rule0"]\n\tpath = .rule0\n\turl = https://example.com/rule0.git\n',
+                encoding="utf-8",
+            )
+
+            calls: list[list[str]] = []
+
+            def make_runner(*, origin_ahead: int = 0, fail_on_submodule_call: int = 0, fail_reset: bool = False):
+                sub_seen = 0
+
+                def _runner(cmd, cwd, env):
+                    nonlocal sub_seen
+                    cmd_list = list(cmd)
+                    calls.append(cmd_list)
+                    if cmd_list[:2] == ["git", "status"]:
+                        return CommandResult(0, stdout="")
+                    if cmd_list[:3] == ["git", "symbolic-ref", "--short"]:
+                        return CommandResult(0, stdout="origin/main\n")
+                    if cmd_list[:3] == ["git", "rev-parse", "--verify"] and cmd_list[3] == "origin/integrate/train":
+                        return CommandResult(0, stdout="base111\n")
+                    if cmd_list[:3] == ["git", "rev-list", "--count"]:
+                        if cmd_list[3] == "origin/integrate/train..origin/main":
+                            return CommandResult(0, stdout=f"{origin_ahead}\n")
+                        return CommandResult(0, stdout="0\n")
+                    if cmd_list[:2] == ["git", "show-ref"]:
+                        return CommandResult(1)
+                    if cmd_list[:2] == ["git", "log"]:
+                        return CommandResult(0, stdout="")
+                    if cmd_list[:2] == ["git", "rev-parse"] and cmd_list[2] == "HEAD":
+                        return CommandResult(0, stdout="merged222\n")
+                    if fail_reset and cmd_list[:3] == ["git", "reset", "--hard"]:
+                        return CommandResult(1, stderr="fatal: reset failed\n")
+                    if cmd_list == sub_cmd:
+                        sub_seen += 1
+                        if fail_on_submodule_call and sub_seen == fail_on_submodule_call:
+                            return CommandResult(1, stderr="fatal: Unable to checkout submodule '.rule0'\n")
+                    return CommandResult(0, stdout="ok")
+
+                return _runner
+
+            # 1. PR --no-ff merge with .gitmodules runs git submodule update before guard.py and git push
+            res = run_sweep(
+                prs=[42],
+                base="integrate/train",
+                push=True,
+                skip_retarget=True,
+                skip_full_tests=True,
+                repo_dir=root,
+                runner=make_runner(),
+            )
+            self.assertEqual(res["status"], "swept")
+            merge_idx = calls.index(["git", "merge", "--no-ff", "pr-42", "-m", "Merge PR #42 into integrate/train"])
+            sub_idx = calls.index(sub_cmd)
+            guard_idx = next(i for i, c in enumerate(calls) if any("guard.py" in str(x) for x in c))
+            push_idx = calls.index(["git", "push", "origin", "integrate/train"])
+            self.assertLess(merge_idx, sub_idx)
+            self.assertLess(sub_idx, guard_idx)
+            self.assertLess(guard_idx, push_idx)
+
+            # 2. Mid-sprint --merge-main sync also updates submodules after merging origin/main
+            calls.clear()
+            res_mm = run_sweep(
+                prs=[42],
+                base="integrate/train",
+                merge_main=True,
+                skip_retarget=True,
+                skip_full_tests=True,
+                repo_dir=root,
+                runner=make_runner(origin_ahead=1),
+            )
+            self.assertEqual(res_mm["status"], "swept")
+            self.assertEqual(sum(1 for c in calls if c == sub_cmd), 2)
+
+            # 3. Failing git submodule update after PR merge rolls back fail-closed before guard.py or push
+            calls.clear()
+            with self.assertRaises(TrainSweepError) as ctx_pr:
+                run_sweep(
+                    prs=[42],
+                    base="integrate/train",
+                    push=True,
+                    skip_retarget=True,
+                    skip_full_tests=True,
+                    repo_dir=root,
+                    runner=make_runner(fail_on_submodule_call=1),
+                )
+            self.assertEqual(ctx_pr.exception.details["stage"], "submodule_sync")
+            self.assertEqual(ctx_pr.exception.details["failed_pr"], 42)
+            self.assertEqual(ctx_pr.exception.details["merged_prs_before_failure"], [42])
+            self.assertEqual(ctx_pr.exception.details["rolled_back_to"], "base111")
+            self.assertIn(["git", "reset", "--hard", "base111"], calls)
+            self.assertEqual(sum(1 for c in calls if c == sub_cmd), 2)
+            self.assertFalse(any("guard.py" in str(x) for c in calls for x in c))
+            self.assertNotIn(["git", "push", "origin", "integrate/train"], calls)
+
+            # 4. Failing git submodule update after --merge-main rolls back fail-closed (and surfaces None if reset fails)
+            calls.clear()
+            with self.assertRaises(TrainSweepError) as ctx_mm:
+                run_sweep(
+                    prs=[42],
+                    base="integrate/train",
+                    merge_main=True,
+                    skip_retarget=True,
+                    skip_full_tests=True,
+                    repo_dir=root,
+                    runner=make_runner(origin_ahead=1, fail_on_submodule_call=1),
+                )
+            self.assertEqual(ctx_mm.exception.details["stage"], "submodule_sync")
+            self.assertEqual(ctx_mm.exception.details["synced_ref"], "origin/main")
+            self.assertEqual(ctx_mm.exception.details["rolled_back_to"], "base111")
+            self.assertIn(["git", "reset", "--hard", "base111"], calls)
+            self.assertNotIn(["git", "merge", "--no-ff", "pr-42", "-m", "Merge PR #42 into integrate/train"], calls)
+
+            calls.clear()
+            with self.assertRaises(TrainSweepError) as ctx_mm_fail_reset:
+                run_sweep(
+                    prs=[42],
+                    base="integrate/train",
+                    merge_main=True,
+                    skip_retarget=True,
+                    skip_full_tests=True,
+                    repo_dir=root,
+                    runner=make_runner(origin_ahead=1, fail_on_submodule_call=1, fail_reset=True),
+                )
+            self.assertIsNone(ctx_mm_fail_reset.exception.details["rolled_back_to"])
+            self.assertEqual(sum(1 for c in calls if c == sub_cmd), 1)
 
     def test_alphanumeric_mark_integrated_custom_test_command_and_no_legacy_shim(self) -> None:
         parser = build_parser()

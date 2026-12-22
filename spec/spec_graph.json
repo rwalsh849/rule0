@@ -465,6 +465,7 @@
         "spec/schemas/rule0_config.schema.json"
       ],
       "source_issues": [
+        "170",
         "37"
       ],
       "source_prs": [
@@ -573,7 +574,7 @@
     "spec/contracts/CONTRACT-005-sdid-frontmatter-and-defrag.md"
   ],
   "coverage": {
-    "issue_count": 29,
+    "issue_count": 30,
     "issues": {
       "111": {
         "capabilities": [
@@ -701,6 +702,12 @@
       "17": {
         "capabilities": [
           "CAP-005"
+        ],
+        "decisions": []
+      },
+      "170": {
+        "capabilities": [
+          "CAP-006"
         ],
         "decisions": []
       },
@@ -890,6 +897,7 @@
       "16",
       "167",
       "17",
+      "170",
       "18",
       "30",
       "34",
