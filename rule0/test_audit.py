@@ -52,6 +52,10 @@ from rule0._guard_test_quality import (
     audit_test_quality_static,
     summarize_rule_counts,
 )
+from rule0._guard_test_selection import (
+    discover_source_roots_for_imports,
+    select_affected_test_files,
+)
 from rule0.config import DEFAULT_SKIP_DIRS, ProjectConfig, infer_friction_source, load_config, record_friction_event
 
 _RULE0_OK_RE = re.compile(r"#\s*rule0-ok\s*:\s*\S+", re.IGNORECASE)
@@ -151,9 +155,15 @@ def run_unittest_timed(
     *,
     pattern: str = "test_*.py",
     start_root: Optional[Path] = None,
+    selected_files: Optional[Sequence[Path]] = None,
+    extra_sys_paths: Sequence[Path] = (),
 ) -> Tuple[List[TestTiming], Dict[str, Any]]:
     """Discover and execute `unittest` suites while recording per-test durations."""
     saved_sys_path = list(sys.path)
+    for extra_p in reversed(list(extra_sys_paths)):
+        ep_str = str(Path(extra_p).resolve())
+        if ep_str not in sys.path:
+            sys.path.insert(0, ep_str)
     root_str = str(start_root.resolve()) if start_root is not None else None
     if root_str is not None and root_str not in sys.path:
         sys.path.insert(0, root_str)
@@ -163,20 +173,43 @@ def run_unittest_timed(
     result = _TimedTestResult()
     t0 = time.perf_counter()
     try:
-        for td in test_dirs:
-            td_res = Path(td).resolve()
-            if not td_res.is_dir():
-                raise FileNotFoundError(f"Test directory does not exist: {td_res}")
-            top_level: Optional[str] = None
-            if start_root is not None and (td_res / "__init__.py").is_file():
-                sr_res = start_root.resolve()
-                try:
-                    td_res.relative_to(sr_res)
-                    top_level = str(sr_res)
-                except ValueError:
-                    top_level = None
-            discovered = loader.discover(start_dir=str(td_res), pattern=pattern, top_level_dir=top_level)
-            master_suite.addTest(discovered)
+        if selected_files is not None:
+            for sf in selected_files:
+                sf_res = Path(sf).resolve()
+                if not sf_res.is_file():
+                    raise FileNotFoundError(f"Selected test file does not exist: {sf_res}")
+                top_level_sf: Optional[str] = None
+                if start_root is not None:
+                    sr_res = start_root.resolve()
+                    cur_parent = sf_res.parent
+                    has_pkg = False
+                    while cur_parent != sr_res and cur_parent.is_relative_to(sr_res):
+                        if (cur_parent / "__init__.py").is_file():
+                            has_pkg = True
+                        cur_parent = cur_parent.parent
+                    if has_pkg and sf_res.is_relative_to(sr_res):
+                        top_level_sf = str(sr_res)
+                discovered_sf = loader.discover(
+                    start_dir=str(sf_res.parent),
+                    pattern=sf_res.name,
+                    top_level_dir=top_level_sf,
+                )
+                master_suite.addTest(discovered_sf)
+        else:
+            for td in test_dirs:
+                td_res = Path(td).resolve()
+                if not td_res.is_dir():
+                    raise FileNotFoundError(f"Test directory does not exist: {td_res}")
+                top_level: Optional[str] = None
+                if start_root is not None and (td_res / "__init__.py").is_file():
+                    sr_res = start_root.resolve()
+                    try:
+                        td_res.relative_to(sr_res)
+                        top_level = str(sr_res)
+                    except ValueError:
+                        top_level = None
+                discovered = loader.discover(start_dir=str(td_res), pattern=pattern, top_level_dir=top_level)
+                master_suite.addTest(discovered)
         master_suite.run(result)
     finally:
         sys.path[:] = saved_sys_path
@@ -661,7 +694,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--base-ref",
         type=str,
         default=None,
-        help="Base Git ref for --check-diff and --mutate-diff (compared via git merge-base <base-ref> HEAD)",
+        help="Base Git ref for --affected-by-diff, --check-diff, and --mutate-diff (compared via git merge-base <base-ref> HEAD)",
+    )
+    parser.add_argument(
+        "--affected-by-diff",
+        action="store_true",
+        help="Select test_*.py files transitively impacted by Python AST reverse-imports against --base-ref (DEC-017)",
     )
     parser.add_argument(
         "--mutate-diff",
@@ -791,11 +829,20 @@ def _execute_cli_audit(
     tcfg = cfg.test_audit
 
     junit_inputs = list(args.junit_xml) if args.junit_xml else list(tcfg.junit_xml_paths)
-    has_action = bool(args.run_unittest or junit_inputs or args.check_static or args.check_diff or args.mutate_diff)
+    has_action = bool(
+        args.run_unittest
+        or junit_inputs
+        or args.check_static
+        or args.check_diff
+        or args.mutate_diff
+        or args.affected_by_diff
+    )
     if not has_action:
         parser.print_help()
         return 0
 
+    if args.affected_by_diff and not (args.base_ref and str(args.base_ref).strip()):
+        raise ValueError("--affected-by-diff requires --base-ref <ref>")
     if args.check_diff and not (args.base_ref and str(args.base_ref).strip()):
         raise ValueError("--check-diff requires --base-ref <ref>")
     if args.mutate_diff and not (args.base_ref and str(args.base_ref).strip()):
@@ -811,6 +858,16 @@ def _execute_cli_audit(
         args.min_regression_delta_s if args.min_regression_delta_s is not None else tcfg.min_regression_delta_seconds
     )
 
+    affected_report: Optional[Dict[str, Any]] = None
+    if args.affected_by_diff:
+        affected_report = select_affected_test_files(
+            root,
+            base_ref=str(args.base_ref).strip(),
+            test_dirs=eff_test_dirs,
+            pattern=eff_pattern,
+            config=cfg,
+        )
+
     timings: List[TestTiming] = []
     summaries: List[Dict[str, Any]] = []
     total_elapsed = 0.0
@@ -818,7 +875,19 @@ def _execute_cli_audit(
 
     if args.run_unittest:
         ut_dirs = [_resolve_maybe_rel(root, d) for d in eff_test_dirs]
-        ut_timings, ut_summary = run_unittest_timed(ut_dirs, pattern=eff_pattern, start_root=root)
+        extra_paths = [root / sr for sr in discover_source_roots_for_imports(root, cfg)]
+        sel_paths: Optional[List[Path]] = (
+            [root / rel for rel in affected_report["selected_test_files"]]
+            if affected_report is not None
+            else None
+        )
+        ut_timings, ut_summary = run_unittest_timed(
+            ut_dirs,
+            pattern=eff_pattern,
+            start_root=root,
+            selected_files=sel_paths,
+            extra_sys_paths=extra_paths,
+        )
         timings.extend(ut_timings)
         summaries.append(ut_summary)
         total_elapsed += float(ut_summary["suite_elapsed_seconds"])
@@ -986,13 +1055,22 @@ def _execute_cli_audit(
         ),
         "counts_by_rule": counts_by_rule,
         "hotspots": hotspots,
-        "base_ref": resolved_base_ref,
-        "merge_base": resolved_merge_base,
+        "affected_by_diff": affected_report,
+        "base_ref": resolved_base_ref or (affected_report["base_ref"] if affected_report is not None else None),
+        "merge_base": resolved_merge_base or (affected_report["merge_base"] if affected_report is not None else None),
     }
 
     if args.json:
         print(json.dumps(payload, indent=2))
     else:
+        if affected_report is not None:
+            fb_note = f" [FALLBACK FULL SUITE: {affected_report['fallback_reason']}]" if affected_report["fallback_full_suite"] else ""
+            print(
+                f"AFFECTED TESTS: {len(affected_report['selected_test_files'])}/{affected_report['total_test_files']} "
+                f"test file(s) selected against {affected_report['base_ref']}{fb_note}"
+            )
+            for tf_rel in affected_report["selected_test_files"]:
+                print(f"  - {tf_rel}")
         if summaries:
             status_word = "OK" if combined_ok else "FAILED"
             print(

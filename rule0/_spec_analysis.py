@@ -24,7 +24,9 @@ from rule0._spec_pending import (
     resolve_pending_dir,
 )
 from rule0._spec_brownfield import (
+    compute_node_cap_and_all_paths,
     compute_node_spec_bindings,
+    diff_touches_any_spec_prefix,
     is_brownfield_exempt_unspecd_node,
     load_git_base_node_ids,
 )
@@ -1799,42 +1801,13 @@ def audit_spec_first_diff_impl(
     if not spec_path.is_dir():
         return [f"[SpecFirstMissingSpec] Spec directory does not exist: {eff_spec_dir}"]
     spec_rel = spec_path.relative_to(root).as_posix()
-
-    validated = validate_spec_fn(root, spec_dir=eff_spec_dir, config=cfg)
-    if not validated["ok"]:
-        return list(validated["errors"])
     merge_base, mb_err = resolve_merge_base(root, base_ref)
     if mb_err is not None or merge_base is None:
         return [f"[SpecFirstMissingSpec] {mb_err}"]
 
-    nodes_by_id, caps_by_id, decs_by_id = validated["nodes"], validated["capabilities"], validated["decisions"]
-    enforced_tiers = set(cfg.spec.spec_first_tiers)
     strict_prefixes = tuple(str(d).replace("\\", "/").strip("/") for d in cfg.rule0.strict_src_dirs if str(d).strip())
     source_exts = {ext.lower() for ext in cfg.spec.source_extensions}
     ignore_globs = cfg.spec.module_coverage_ignore_globs
-    node_globs = {nid: tuple(n.get("module_globs") or ()) for nid, n in sorted(nodes_by_id.items()) if n.get("module_globs")}
-    _all_bindings, unspecd_governed_nodes = compute_node_spec_bindings(
-        nodes_by_id, caps_by_id, decs_by_id, spec_first_tiers=cfg.spec.spec_first_tiers
-    )
-    graph_rel = f"{spec_rel}/architecture/system_graph.json"
-
-    node_cap_paths: Dict[str, Set[str]] = {}
-    node_all_paths: Dict[str, Set[str]] = {}
-    for nid, node in nodes_by_id.items():
-        cap_ids = set(node.get("capabilities") or ()) | {cid for cid, c in caps_by_id.items() if c.get("owner_node") == nid}
-        cap_paths: Set[str] = set()
-        all_paths: Set[str] = set()
-        for cid in cap_ids:
-            cap = caps_by_id.get(cid)
-            if not cap:
-                continue
-            cap_paths.add(cap["path"])
-            all_paths.add(cap["path"])
-            all_paths.update(cap.get("contracts") or ())
-            all_paths.update(decs_by_id[did]["path"] for did in (cap.get("decisions") or ()) if did in decs_by_id)
-        all_paths.update(dec["path"] for dec in decs_by_id.values() if set(dec.get("capabilities") or ()) & cap_ids)
-        node_cap_paths[nid] = cap_paths
-        node_all_paths[nid] = all_paths
 
     head_proc = subprocess.run(
         ["git", "-C", str(root), "rev-parse", "--verify", "HEAD^{commit}"],
@@ -1859,28 +1832,20 @@ def audit_spec_first_diff_impl(
             for idx, (p_rev, c_rev) in enumerate(zip(pts[:-1], pts[1:]))
         ]
 
+    # Fast diff pre-filter (DEC-017): inspect git diff --name-status and strict_src symbol additions first.
+    precomputed_segments: List[Tuple[str, str, str, List[Tuple[str, Optional[str], str, str]]]] = []
+    any_spec_touched = False
     violations: List[str] = []
     for prev_rev, curr_rev, step_label in segments:
         diff_entries, ns_err = _collect_merge_base_name_status(root, prev_rev, curr_rev)
         if ns_err is not None:
             return [f"[SpecFirstMissingSpec] {ns_err}"]
-        strict_entries = [
-            (st, op, np) for st, op, np in diff_entries
-            if st != "D" and _is_under_strict_src(np, strict_prefixes, source_exts, ignore_globs)
-        ]
-        if not strict_entries:
-            continue
-        base_spec_files, ls_err = _git_ls_tree_files(root, prev_rev, [spec_rel])
-        if ls_err is not None:
-            return [f"[SpecFirstMissingSpec] {ls_err}"]
-        base_node_ids = load_git_base_node_ids(root, prev_rev, graph_rel, violations)
-        curr_spec_files: Optional[Set[str]] = None
-        if curr_rev != "HEAD":
-            curr_spec_files, cls_err = _git_ls_tree_files(root, curr_rev, [spec_rel])
-            if cls_err is not None:
-                return [f"[SpecFirstMissingSpec] {cls_err}"]
-
-        for status, old_p, new_p in strict_entries:
+        if diff_touches_any_spec_prefix(diff_entries, spec_rel, cfg):
+            any_spec_touched = True
+        strict_added: List[Tuple[str, Optional[str], str, str]] = []
+        for status, old_p, new_p in diff_entries:
+            if status == "D" or not _is_under_strict_src(new_p, strict_prefixes, source_exts, ignore_globs):
+                continue
             added_reason: Optional[str] = "new module" if status == "A" else None
             if added_reason is None and new_p.endswith(".py"):
                 new_src = _git_show_text(root, curr_rev, new_p)
@@ -1892,8 +1857,7 @@ def audit_spec_first_diff_impl(
                 except SyntaxError as exc:
                     violations.append(f"[SpecFirstMissingSpec] SyntaxError in {curr_rev[:12]}:{new_p}:{exc.lineno}: {exc.msg}")
                     continue
-                old_funcs: Dict[str, int] = {}
-                old_classes: Dict[str, int] = {}
+                old_funcs, old_classes = {}, {}
                 if old_p is not None and not status.startswith("C"):
                     old_src = _git_show_text(root, prev_rev, old_p)
                     if old_src is not None:
@@ -1904,9 +1868,42 @@ def audit_spec_first_diff_impl(
                 added_syms = sorted((set(new_funcs) - set(old_funcs)) | (set(new_classes) - set(old_classes)))
                 if added_syms:
                     added_reason = f"new public symbol(s): {', '.join(added_syms)}"
-            if added_reason is None:
-                continue
+            if added_reason is not None:
+                strict_added.append((status, old_p, new_p, added_reason))
+        if strict_added:
+            precomputed_segments.append((prev_rev, curr_rev, step_label, strict_added))
 
+    has_brownfield_ratchet = cfg.spec.unspecd_node_cap is not None or bool(cfg.spec.spec_first_legacy_nodes)
+    if not precomputed_segments and not any_spec_touched and not violations and not has_brownfield_ratchet:
+        return []
+
+    validated = validate_spec_fn(root, spec_dir=eff_spec_dir, config=cfg)
+    if not validated["ok"]:
+        return list(validated["errors"])
+    if not precomputed_segments:
+        return violations
+
+    nodes_by_id, caps_by_id, decs_by_id = validated["nodes"], validated["capabilities"], validated["decisions"]
+    enforced_tiers = set(cfg.spec.spec_first_tiers)
+    node_globs = {nid: tuple(n.get("module_globs") or ()) for nid, n in sorted(nodes_by_id.items()) if n.get("module_globs")}
+    _all_bindings, unspecd_governed_nodes = compute_node_spec_bindings(
+        nodes_by_id, caps_by_id, decs_by_id, spec_first_tiers=cfg.spec.spec_first_tiers
+    )
+    graph_rel = f"{spec_rel}/architecture/system_graph.json"
+    node_cap_paths, node_all_paths = compute_node_cap_and_all_paths(nodes_by_id, caps_by_id, decs_by_id)
+
+    for prev_rev, curr_rev, step_label, strict_added in precomputed_segments:
+        base_spec_files, ls_err = _git_ls_tree_files(root, prev_rev, [spec_rel])
+        if ls_err is not None:
+            return [f"[SpecFirstMissingSpec] {ls_err}"]
+        base_node_ids = load_git_base_node_ids(root, prev_rev, graph_rel, violations)
+        curr_spec_files: Optional[Set[str]] = None
+        if curr_rev != "HEAD":
+            curr_spec_files, cls_err = _git_ls_tree_files(root, curr_rev, [spec_rel])
+            if cls_err is not None:
+                return [f"[SpecFirstMissingSpec] {cls_err}"]
+
+        for _status, _old_p, new_p, added_reason in strict_added:
             owning_nodes = sorted(nid for nid, globs in node_globs.items() if any(match_module_glob(new_p, g) for g in globs))
             if not owning_nodes:
                 violations.append(f"[SpecFirstMissingSpec] {new_p} ({added_reason}) under strict_src_dirs has no owning node/spec pre-existing at {step_label}")

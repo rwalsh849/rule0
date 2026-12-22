@@ -54,6 +54,34 @@ def match_module_glob(rel_posix: str, pattern: str) -> bool:
     return fnmatch.fnmatch(norm, pat)
 
 
+def compute_node_cap_and_all_paths(
+    nodes_by_id: Mapping[str, Mapping[str, Any]],
+    caps_by_id: Mapping[str, Mapping[str, Any]],
+    decs_by_id: Mapping[str, Mapping[str, Any]],
+) -> Tuple[Dict[str, Set[str]], Dict[str, Set[str]]]:
+    """Return `(node_cap_paths, node_all_paths)` for `spec_first` diff checks."""
+    node_cap_paths: Dict[str, Set[str]] = {}
+    node_all_paths: Dict[str, Set[str]] = {}
+    for nid, node in nodes_by_id.items():
+        cap_ids = set(node.get("capabilities") or ()) | {
+            cid for cid, cap in caps_by_id.items() if cap.get("owner_node") == nid
+        }
+        cap_paths: Set[str] = set()
+        all_paths: Set[str] = set()
+        for cid in cap_ids:
+            cap = caps_by_id.get(cid)
+            if not cap:
+                continue
+            cap_paths.add(cap["path"])
+            all_paths.add(cap["path"])
+            all_paths.update(cap.get("contracts") or ())
+            all_paths.update(decs_by_id[did]["path"] for did in (cap.get("decisions") or ()) if did in decs_by_id)
+        all_paths.update(dec["path"] for dec in decs_by_id.values() if set(dec.get("capabilities") or ()) & cap_ids)
+        node_cap_paths[nid] = cap_paths
+        node_all_paths[nid] = all_paths
+    return node_cap_paths, node_all_paths
+
+
 def compute_node_spec_bindings(
     nodes_by_id: Mapping[str, Mapping[str, Any]],
     caps_by_id: Mapping[str, Mapping[str, Any]],
@@ -662,4 +690,27 @@ def handle_scaffold_missing_caps_cli(
                 tests_note = f" (tests={item['verification_tests']})" if item["verification_tests"] else ""
                 print(f"- {item['capability_id']} -> node '{item['node_id']}' ({item['path']}){tests_note}")
     return 0 if res["ok"] else 1
+
+
+def diff_touches_any_spec_prefix(
+    diff_entries: Sequence[Tuple[str, Optional[str], str]],
+    spec_rel: str,
+    cfg: ProjectConfig,
+) -> bool:
+    """Return True when any diff entry touches `spec_dir`, `hazards_dir`, or `pending_dir`."""
+    prefixes: List[str] = [spec_rel.strip("/")]
+    for extra in (cfg.spec.hazards_dir, cfg.spec.pending_dir):
+        if extra and str(extra).strip():
+            norm = str(extra).strip().replace("\\", "/").lstrip("./").rstrip("/")
+            if norm and norm not in prefixes:
+                prefixes.append(norm)
+    for _st, old_p, new_p in diff_entries:
+        for cand in (old_p, new_p):
+            if not cand:
+                continue
+            norm_c = cand.replace("\\", "/").lstrip("./")
+            if any(norm_c == pfx or norm_c.startswith(pfx + "/") for pfx in prefixes):
+                return True
+    return False
+
 

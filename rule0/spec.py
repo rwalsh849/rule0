@@ -53,6 +53,7 @@ from rule0._spec_brownfield import (
     validate_brownfield_spec_ratchet,
 )
 from rule0._spec_parity import (
+    parity_disk_cache_session,
     validate_optional_test_field,
     validate_verification_test_refs,
 )
@@ -1274,6 +1275,7 @@ def validate_spec(
     ledger_paths: Sequence[Path | str] = (),
     verify_ledger: bool = False,
     config: Optional[ProjectConfig] = None,
+    use_cache: bool = True,
 ) -> Dict[str, Any]:
     """Validate all 5 core layers (plus optional Layer 6 `hazards/`) of `spec/` fail-closed."""
     root = Path(repo_root).resolve()
@@ -1314,20 +1316,21 @@ def validate_spec(
     )
     validate_snapshot_ledger_if_present(spec_path, root, spec_rel, errors)
 
-    nodes_by_id = _validate_system_graph(spec_path, root, spec_rel, errors)
-    schemas_by_path = _validate_schemas(spec_path, root, spec_rel, errors)
-    caps, contracts = _validate_capabilities(spec_path, root, spec_rel, nodes_by_id, schemas_by_path, errors)
-    decs = _validate_decisions(spec_path, root, spec_rel, ledger_outcomes, errors)
-    hazards, haz_contracts = _validate_hazards(
-        spec_path,
-        root,
-        spec_rel,
-        nodes_by_id,
-        caps,
-        decs,
-        errors,
-        configured_hazards_dir=eff_hazards_dir,
-    )
+    with parity_disk_cache_session(root, enabled=bool(use_cache and cfg.rule0.use_ast_cache)):
+        nodes_by_id = _validate_system_graph(spec_path, root, spec_rel, errors)
+        schemas_by_path = _validate_schemas(spec_path, root, spec_rel, errors)
+        caps, contracts = _validate_capabilities(spec_path, root, spec_rel, nodes_by_id, schemas_by_path, errors)
+        decs = _validate_decisions(spec_path, root, spec_rel, ledger_outcomes, errors)
+        hazards, haz_contracts = _validate_hazards(
+            spec_path,
+            root,
+            spec_rel,
+            nodes_by_id,
+            caps,
+            decs,
+            errors,
+            configured_hazards_dir=eff_hazards_dir,
+        )
     contracts.update(haz_contracts)
 
     contracts_dir = spec_path / "contracts"
@@ -1740,6 +1743,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="With --context-for, also inline Markdown bodies of matched CAP-* and DEC-* files",
     )
     add_snapshot_args(parser)
+    parser.add_argument("--no-cache", action="store_true", help="Bypass rule0_spec_parity_cache.json for cold AST test-node verification")
     parser.add_argument("--json", action="store_true", help="Emit structured JSON output")
     return parser
 
@@ -1831,6 +1835,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             ledger_paths=args.ledger_path,
             verify_ledger=args.verify_ledger,
             config=cfg,
+            use_cache=not args.no_cache,
         )
         if args.check and args.base_ref and res["ok"]:
             trans = audit_accepted_spec_amendments(

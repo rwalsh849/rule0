@@ -95,6 +95,8 @@ DEFAULT_MODULE_COVERAGE_IGNORE_GLOBS: Tuple[str, ...] = ("**/__init__.py",)
 DEFAULT_SPEC_SOURCE_EXTENSIONS: Tuple[str, ...] = (".py",)
 VALID_TRACKER_BACKENDS: Tuple[str, ...] = ("github", "local", "custom")
 VALID_SPEC_WORKFLOW_MODES: Tuple[str, ...] = ("iterative", "spec_first")
+VALID_COLD_AUDIT_SCOPES: Tuple[str, ...] = ("every_diff", "default_branch_and_train")
+VALID_WORKER_VERIFY_MODES: Tuple[str, ...] = ("full", "targeted")
 
 FRICTION_LOG_FILENAME = "rule0_friction.jsonl"
 VALID_FRICTION_SOURCES: Tuple[str, ...] = ("pre_tool_use", "stop", "pre_commit", "ci", "manual")
@@ -195,6 +197,8 @@ class Rule0Config:
     friction_thrash_window_minutes: int = 15
     context_compact_hint_tokens: int = 200000
     context_cold_reload_hint_min_count: int = 3
+    cold_audit_scope: str = "every_diff"
+    cold_audit_min_changed_lines: int = 0
 
 
 @dataclass(frozen=True)
@@ -227,6 +231,7 @@ class TrainConfig:
     test_command: Optional[Tuple[str, ...]] = None
     extra_validation_commands: Tuple[Tuple[str, ...], ...] = ()
     pr_refspec_template: str = "pull/{pr}/head"
+    worker_verify_mode: str = "full"
 
 
 @dataclass(frozen=True)
@@ -389,6 +394,8 @@ _KNOWN_RULE0_KEYS = frozenset(
         "friction_thrash_window_minutes",
         "context_compact_hint_tokens",
         "context_cold_reload_hint_min_count",
+        "cold_audit_scope",
+        "cold_audit_min_changed_lines",
     }
 )
 _KNOWN_QUEUE_KEYS = frozenset(
@@ -417,6 +424,7 @@ _KNOWN_TRAIN_KEYS = frozenset(
         "test_command",
         "extra_validation_commands",
         "pr_refspec_template",
+        "worker_verify_mode",
     }
 )
 _KNOWN_WORKTREE_KEYS = frozenset(
@@ -604,6 +612,15 @@ def _parse_rule0_section(raw: Mapping[str, Any]) -> Rule0Config:
     max_mod_lines: Optional[int] = None
     if raw.get("max_module_lines") is not None:
         max_mod_lines = _require_int(raw["max_module_lines"], "rule0.max_module_lines", minimum=50)
+    cold_audit_scope = (
+        _require_str(raw["cold_audit_scope"], "rule0.cold_audit_scope")
+        if "cold_audit_scope" in raw
+        else defaults.cold_audit_scope
+    )
+    if cold_audit_scope not in VALID_COLD_AUDIT_SCOPES:
+        raise ConfigError(
+            f"Config field 'rule0.cold_audit_scope' must be one of {VALID_COLD_AUDIT_SCOPES}, got {cold_audit_scope!r}"
+        )
     return Rule0Config(
         scan_dirs=_require_str_tuple(raw["scan_dirs"], "rule0.scan_dirs")
         if "scan_dirs" in raw
@@ -751,6 +768,12 @@ def _parse_rule0_section(raw: Mapping[str, Any]) -> Rule0Config:
         )
         if "context_cold_reload_hint_min_count" in raw
         else defaults.context_cold_reload_hint_min_count,
+        cold_audit_scope=cold_audit_scope,
+        cold_audit_min_changed_lines=_require_int(
+            raw["cold_audit_min_changed_lines"], "rule0.cold_audit_min_changed_lines", minimum=0
+        )
+        if "cold_audit_min_changed_lines" in raw
+        else defaults.cold_audit_min_changed_lines,
     )
 
 
@@ -904,6 +927,15 @@ def _parse_train_section(raw: Mapping[str, Any]) -> TrainConfig:
         if not parsed_tc:
             raise ConfigError("Config field 'train.test_command' must be non-empty when set")
         test_command = parsed_tc
+    worker_verify_mode = (
+        _require_str(raw["worker_verify_mode"], "train.worker_verify_mode")
+        if "worker_verify_mode" in raw
+        else defaults.worker_verify_mode
+    )
+    if worker_verify_mode not in VALID_WORKER_VERIFY_MODES:
+        raise ConfigError(
+            f"Config field 'train.worker_verify_mode' must be one of {VALID_WORKER_VERIFY_MODES}, got {worker_verify_mode!r}"
+        )
     return TrainConfig(
         base_branch=_require_str(raw["base_branch"], "train.base_branch")
         if "base_branch" in raw
@@ -930,6 +962,7 @@ def _parse_train_section(raw: Mapping[str, Any]) -> TrainConfig:
         pr_refspec_template=_parse_pr_refspec_template(raw["pr_refspec_template"])
         if "pr_refspec_template" in raw
         else defaults.pr_refspec_template,
+        worker_verify_mode=worker_verify_mode,
     )
 
 

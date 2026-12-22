@@ -840,6 +840,7 @@ def run_sweep(
         "drift_cap_reached": prs_ahead_of_main >= int(eff_drift),
         "origin_main_ahead": int(sync_info["origin_main_ahead"]),
         "rule0_ok": rule0_ok,
+        "worker_verify_mode": cfg.train.worker_verify_mode,
         "pytest_summary": pytest_summary,
         "promotion_sdid_gate": promotion_sdid_gate,
         "promotion_sdid_gate_required": bool(cfg.spec.enforce_promotion_sdid_gate and not run_sdid_gate),

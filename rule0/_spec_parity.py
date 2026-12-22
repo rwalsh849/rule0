@@ -14,9 +14,13 @@ Zero forbidden internal dependencies (imports only `rule0._spec_yaml` + stdlib).
 from __future__ import annotations
 
 import ast
+from contextlib import contextmanager
+import json
+import os
 from pathlib import Path
 import re
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+import tempfile
+from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
 
 from rule0._spec_yaml import (
     SpecGuardError,
@@ -24,6 +28,12 @@ from rule0._spec_yaml import (
     require_str_list,
     resolve_inside_root,
 )
+
+PARITY_CACHE_FILENAME: str = "rule0_spec_parity_cache.json"
+PARITY_CACHE_SCHEMA_VERSION: int = 1
+_ACTIVE_SESSION_DISK_CACHE: Optional[Dict[str, Any]] = None
+_ACTIVE_SESSION_AST_CACHE: Optional[Dict[Path, ast.Module]] = None
+_ACTIVE_SESSION_ROOT: Optional[Path] = None
 
 # Unittest methods that explicitly assert rejection / falsity / inequality / non-membership.
 _NEGATIVE_UNITTEST_METHODS: frozenset[str] = frozenset(
@@ -316,6 +326,122 @@ def test_node_has_negative_assertion(
     return False
 
 
+def _resolve_common_gitdir_for_cache(repo_root: Path) -> Optional[Path]:
+    root = Path(repo_root).resolve()
+    git_entry = root / ".git"
+    if git_entry.is_symlink():
+        return None
+    git_dir: Optional[Path] = None
+    if git_entry.is_dir():
+        git_dir = git_entry.resolve()
+    elif git_entry.is_file():
+        try:
+            lines = git_entry.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            return None
+        if lines and lines[0].strip().lower().startswith("gitdir:"):
+            raw_dir = lines[0].split(":", 1)[1].strip()
+            if raw_dir:
+                cand = Path(raw_dir)
+                res_cand = cand.resolve() if cand.is_absolute() else (root / cand).resolve()
+                if res_cand.is_dir():
+                    git_dir = res_cand
+    if git_dir is None:
+        return None
+    commondir_file = git_dir / "commondir"
+    if commondir_file.is_file() and not commondir_file.is_symlink():
+        try:
+            raw_common = commondir_file.read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
+            raw_common = ""
+        if raw_common:
+            cc = Path(raw_common)
+            res_cc = cc.resolve() if cc.is_absolute() else (git_dir / cc).resolve()
+            if res_cc.is_dir():
+                return res_cc
+    return git_dir
+
+
+def resolve_spec_parity_cache_path(repo_root: Path) -> Optional[Path]:
+    """Return `<common_gitdir>/rule0_spec_parity_cache.json` (or None when not in a Git repo)."""
+    common_dir = _resolve_common_gitdir_for_cache(repo_root)
+    if common_dir is None:
+        return None
+    cand = common_dir / PARITY_CACHE_FILENAME
+    if cand.is_symlink():
+        return None
+    return cand
+
+
+def load_spec_parity_disk_cache(repo_root: Path) -> Dict[str, Any]:
+    """Load persistent test-node parity cache from `<common_gitdir>/rule0_spec_parity_cache.json`."""
+    cache_path = resolve_spec_parity_cache_path(repo_root)
+    empty: Dict[str, Any] = {"schema_version": PARITY_CACHE_SCHEMA_VERSION, "files": {}, "_dirty": False}
+    if cache_path is None or not cache_path.is_file():
+        return empty
+    try:
+        raw = json.loads(cache_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):  # rule0-ok: corrupt parity cache falls back to cold AST parse
+        return empty
+    if (
+        not isinstance(raw, dict)
+        or raw.get("schema_version") != PARITY_CACHE_SCHEMA_VERSION
+        or not isinstance(raw.get("files"), dict)
+    ):
+        return empty
+    return {"schema_version": PARITY_CACHE_SCHEMA_VERSION, "files": dict(raw["files"]), "_dirty": False}
+
+
+def save_spec_parity_disk_cache(repo_root: Path, disk_cache: Optional[Mapping[str, Any]]) -> None:
+    """Atomically persist dirty test-node parity cache entries to `<common_gitdir>/rule0_spec_parity_cache.json`."""
+    if not disk_cache or not disk_cache.get("_dirty"):
+        return
+    cache_path = resolve_spec_parity_cache_path(repo_root)
+    if cache_path is None or not cache_path.parent.is_dir():
+        return
+    payload = {
+        "schema_version": PARITY_CACHE_SCHEMA_VERSION,
+        "files": disk_cache.get("files", {}),
+    }
+    try:
+        serialized = json.dumps(payload, sort_keys=True, allow_nan=False) + "\n"
+        fd, tmp_name = tempfile.mkstemp(dir=str(cache_path.parent), prefix=f".{cache_path.name}.", suffix=".tmp")
+        tmp_path = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(serialized)
+            os.replace(tmp_path, cache_path)
+        except Exception:  # rule0-ok: clean up temp cache file before propagating or ignoring cache write error
+            tmp_path.unlink(missing_ok=True)
+            raise
+    except (OSError, TypeError, ValueError):
+        return
+
+
+@contextmanager
+def parity_disk_cache_session(repo_root: Path, *, enabled: bool = True) -> Iterator[Optional[Dict[str, Any]]]:
+    """Context manager sharing `<common_gitdir>/rule0_spec_parity_cache.json` across one `validate_spec` pass."""
+    global _ACTIVE_SESSION_DISK_CACHE, _ACTIVE_SESSION_AST_CACHE, _ACTIVE_SESSION_ROOT
+    prev_disk = _ACTIVE_SESSION_DISK_CACHE
+    prev_ast = _ACTIVE_SESSION_AST_CACHE
+    prev_root = _ACTIVE_SESSION_ROOT
+    root_res = Path(repo_root).resolve()
+    disk_cache = load_spec_parity_disk_cache(root_res) if enabled else None
+    _ACTIVE_SESSION_DISK_CACHE = disk_cache
+    _ACTIVE_SESSION_AST_CACHE = {}
+    _ACTIVE_SESSION_ROOT = root_res
+    try:
+        yield disk_cache
+    finally:
+        try:
+            if enabled and disk_cache is not None:
+                save_spec_parity_disk_cache(root_res, disk_cache)
+        finally:
+            _ACTIVE_SESSION_DISK_CACHE = prev_disk
+            _ACTIVE_SESSION_AST_CACHE = prev_ast
+            _ACTIVE_SESSION_ROOT = prev_root
+
+
 def validate_verification_test_refs(
     raw_refs: Sequence[str],
     *,
@@ -327,6 +453,7 @@ def validate_verification_test_refs(
     require_node_id: bool = False,
     require_negative_assertion: bool = False,
     ast_cache: Optional[Dict[Path, ast.Module]] = None,
+    disk_cache: Optional[Dict[str, Any]] = None,
     error_tag: str = "[SpecMissingVerificationTest]",
 ) -> List[str]:
     """Validate path confinement, file/AST-node existence, and optional negative assertions.
@@ -334,7 +461,20 @@ def validate_verification_test_refs(
     Returns deduplicated, sorted canonicalized references (preserving `::` node suffixes).
     """
     root_res = repo_root.resolve()
-    cache: Dict[Path, ast.Module] = ast_cache if ast_cache is not None else {}
+    eff_ast_cache = (
+        ast_cache
+        if ast_cache is not None
+        else (_ACTIVE_SESSION_AST_CACHE if _ACTIVE_SESSION_ROOT == root_res and _ACTIVE_SESSION_AST_CACHE is not None else {})
+    )
+    cache: Dict[Path, ast.Module] = eff_ast_cache
+    eff_disk_cache = (
+        disk_cache
+        if disk_cache is not None
+        else (_ACTIVE_SESSION_DISK_CACHE if _ACTIVE_SESSION_ROOT == root_res else None)
+    )
+    files_map: Optional[Dict[str, Any]] = (
+        eff_disk_cache.get("files") if isinstance(eff_disk_cache, dict) and isinstance(eff_disk_cache.get("files"), dict) else None
+    )
     norm_refs: List[str] = []
 
     for raw in raw_refs:
@@ -365,6 +505,45 @@ def validate_verification_test_refs(
             continue
 
         if node_parts:
+            node_key = "::".join(node_parts)
+            cached_node: Optional[Dict[str, Any]] = None
+            st_mtime_ns: Optional[int] = None
+            st_size: Optional[int] = None
+            if files_map is not None:
+                try:
+                    st = resolved_t.stat()
+                    st_mtime_ns = int(st.st_mtime_ns)
+                    st_size = int(st.st_size)
+                except OSError:
+                    st_mtime_ns, st_size = None, None
+                entry = files_map.get(t_rel)
+                if (
+                    st_mtime_ns is not None
+                    and isinstance(entry, dict)
+                    and entry.get("mtime_ns") == st_mtime_ns
+                    and entry.get("size_bytes") == st_size
+                    and isinstance(entry.get("nodes"), dict)
+                ):
+                    cand_n = entry["nodes"].get(node_key)
+                    if isinstance(cand_n, dict) and isinstance(cand_n.get("exists"), bool):
+                        cached_node = cand_n
+
+            if cached_node is not None:
+                if not cached_node["exists"]:
+                    err_detail = str(cached_node.get("error") or "node not found")
+                    errors.append(
+                        f"{prefix} {error_tag} {rel}: verification_test does not exist: {raw!r} ({err_detail})"
+                    )
+                    norm_refs.append(canonical)
+                    continue
+                if require_negative_assertion and not bool(cached_node.get("has_negative", False)):
+                    errors.append(
+                        f"{prefix} [SpecNegativeVerificationTest] {rel}: "
+                        f"negative_verification_test lacks a negative/rejection assertion: {raw!r}"
+                    )
+                norm_refs.append(canonical)
+                continue
+
             tree, ast_err = _parse_python_ast(resolved_t, t_rel, cache)
             if ast_err is not None or tree is None:
                 errors.append(
@@ -375,13 +554,29 @@ def validate_verification_test_refs(
 
             fn_node, node_err = _find_test_node_in_ast(tree, node_parts, file_rel=t_rel)
             if node_err is not None or fn_node is None:
+                if files_map is not None and st_mtime_ns is not None and st_size is not None and eff_disk_cache is not None:
+                    f_rec = files_map.get(t_rel)
+                    if not (isinstance(f_rec, dict) and f_rec.get("mtime_ns") == st_mtime_ns and f_rec.get("size_bytes") == st_size and isinstance(f_rec.get("nodes"), dict)):
+                        f_rec = {"mtime_ns": st_mtime_ns, "size_bytes": st_size, "nodes": {}}
+                        files_map[t_rel] = f_rec
+                    f_rec["nodes"][node_key] = {"exists": False, "has_negative": False, "error": node_err or "not found"}
+                    eff_disk_cache["_dirty"] = True
                 errors.append(
                     f"{prefix} {error_tag} {rel}: verification_test does not exist: {raw!r} ({node_err})"
                 )
                 norm_refs.append(canonical)
                 continue
 
-            if require_negative_assertion and not test_node_has_negative_assertion(fn_node):
+            has_neg = test_node_has_negative_assertion(fn_node)
+            if files_map is not None and st_mtime_ns is not None and st_size is not None and eff_disk_cache is not None:
+                f_rec = files_map.get(t_rel)
+                if not (isinstance(f_rec, dict) and f_rec.get("mtime_ns") == st_mtime_ns and f_rec.get("size_bytes") == st_size and isinstance(f_rec.get("nodes"), dict)):
+                    f_rec = {"mtime_ns": st_mtime_ns, "size_bytes": st_size, "nodes": {}}
+                    files_map[t_rel] = f_rec
+                f_rec["nodes"][node_key] = {"exists": True, "has_negative": has_neg}
+                eff_disk_cache["_dirty"] = True
+
+            if require_negative_assertion and not has_neg:
                 errors.append(
                     f"{prefix} [SpecNegativeVerificationTest] {rel}: "
                     f"negative_verification_test lacks a negative/rejection assertion: {raw!r}"
@@ -403,6 +598,7 @@ def validate_optional_test_field(
     require_node_id: bool = False,
     require_negative_assertion: bool = False,
     ast_cache: Optional[Dict[Path, ast.Module]] = None,
+    disk_cache: Optional[Dict[str, Any]] = None,
 ) -> Optional[List[str]]:
     """Validate an optional frontmatter test list field (`verification_tests` or `negative_verification_tests`)."""
     if field not in fm or fm[field] is None:
@@ -428,4 +624,5 @@ def validate_optional_test_field(
         require_node_id=require_node_id,
         require_negative_assertion=require_negative_assertion,
         ast_cache=ast_cache,
+        disk_cache=disk_cache,
     )
