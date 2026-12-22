@@ -53,6 +53,13 @@ from rule0.config import (
 _SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 _TAG_SEMVER_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
 _SEMVER_PIN_RE = re.compile(r"\bv(\d+\.\d+\.\d+)\b")
+_PYPI_EQ_PIN_RE = re.compile(r"\brule0==(\d+\.\d+\.\d+)\b")
+_MD_INLINE_LINK_RE = re.compile(r"!?\[([^\]]*)\]\(([^)]+)\)")
+_MD_REF_LINK_RE = re.compile(r"^\s*\[([^\]]+)\]:\s*(\S+)")
+_MD_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+_GITHUB_REPO_URL_RE = re.compile(
+    r"^https://github\.com/rwalsh849/rule0/(blob|tree)/([^/#?]+)/([^#?]+?)/?(?:[?#].*)?$"
+)
 
 CANONICAL_VERSION_RELPATH = "adapters/antigravity/plugin.json"
 INIT_RELPATH = "rule0/__init__.py"
@@ -232,6 +239,7 @@ def _check_doc_version_pins(
     expected_tag: str,
     violations: List[str],
 ) -> None:
+    expected_ver = expected_tag[1:] if expected_tag.startswith("v") else expected_tag
     for rel in PINNED_DOC_RELPATHS:
         doc_path = root / rel
         if not doc_path.is_file():
@@ -243,17 +251,96 @@ def _check_doc_version_pins(
             violations.append(f"[SelfCheckVersionPin] Failed reading {rel}: {exc}")
             continue
         found = _SEMVER_PIN_RE.findall(text)
-        if not found:
+        found_eq = _PYPI_EQ_PIN_RE.findall(text)
+        if not found and not found_eq:
             violations.append(
                 f"[SelfCheckVersionPin] {rel} contains 0 vX.Y.Z release pins (expected {expected_tag})"
             )
             continue
-        mismatched = sorted({f"v{ver}" for ver in found if f"v{ver}" != expected_tag})
+        mismatched = sorted(
+            {f"v{ver}" for ver in found if f"v{ver}" != expected_tag}
+            | {f"rule0=={ver}" for ver in found_eq if ver != expected_ver}
+        )
         if mismatched:
             violations.append(
                 f"[SelfCheckVersionPin] {rel} has stale/mismatched pin(s) {mismatched}; "
-                f"expected {expected_tag} to match {CANONICAL_VERSION_RELPATH}"
+                f"expected {expected_tag} / rule0=={expected_ver} to match {CANONICAL_VERSION_RELPATH}"
             )
+
+
+def _check_readme_pypi_links(
+    root: Path,
+    expected_tag: str,
+    violations: List[str],
+) -> None:
+    readme_path = root / "README.md"
+    if not readme_path.is_file():
+        return
+    try:
+        lines = readme_path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError) as exc:
+        violations.append(f"[SelfCheckReadmeLinks] Failed reading README.md: {exc}")
+        return
+
+    fence_marker: Optional[str] = None
+    for lineno, raw_line in enumerate(lines, start=1):
+        fence_match = _MD_FENCE_RE.match(raw_line)
+        if fence_match:
+            tok = fence_match.group(1)
+            if fence_marker is None:
+                fence_marker = tok
+            elif tok[0] == fence_marker[0] and len(tok) >= len(fence_marker):
+                fence_marker = None
+            continue
+        if fence_marker is not None:
+            continue
+
+        scrubbed = re.sub(r"`[^`]+`", "CODE", raw_line)
+        targets: List[str] = []
+        for match in _MD_INLINE_LINK_RE.finditer(scrubbed):
+            raw_target = match.group(2).strip()
+            if raw_target.startswith("<") and ">" in raw_target:
+                raw_target = raw_target[1 : raw_target.index(">")].strip()
+            else:
+                raw_target = raw_target.split()[0] if raw_target else ""
+            targets.append(raw_target)
+        ref_match = _MD_REF_LINK_RE.match(scrubbed)
+        if ref_match:
+            targets.append(ref_match.group(2).strip().strip("<>"))
+
+        for target in targets:
+            if target.startswith("#") and len(target) > 1:
+                continue
+            if not target.startswith("https://"):
+                violations.append(
+                    f"[SelfCheckReadmeLinks] README.md:L{lineno} uses relative or non-HTTPS link {target!r} "
+                    f"(breaks on PyPI; use #anchor or tag-pinned https://github.com/rwalsh849/rule0/blob/{expected_tag}/...)"
+                )
+                continue
+            gh_match = _GITHUB_REPO_URL_RE.match(target)
+            if not gh_match:
+                continue
+            kind, ref, relpath = gh_match.group(1), gh_match.group(2), gh_match.group(3)
+            if ref != expected_tag:
+                violations.append(
+                    f"[SelfCheckReadmeLinks] README.md:L{lineno} GitHub {kind} link ref {ref!r} must match "
+                    f"canonical release tag {expected_tag!r} ({target})"
+                )
+            parts = [p for p in relpath.split("/") if p]
+            if not parts or ".." in parts:
+                violations.append(
+                    f"[SelfCheckReadmeLinks] README.md:L{lineno} GitHub {kind} link has invalid path {relpath!r}"
+                )
+                continue
+            resolved = root.joinpath(*parts)
+            if kind == "blob" and not resolved.is_file():
+                violations.append(
+                    f"[SelfCheckReadmeLinks] README.md:L{lineno} GitHub blob link targets missing file {relpath!r}"
+                )
+            elif kind == "tree" and not resolved.is_dir():
+                violations.append(
+                    f"[SelfCheckReadmeLinks] README.md:L{lineno} GitHub tree link targets missing directory {relpath!r}"
+                )
 
 
 def _check_repo_wide_version_pins(
@@ -261,6 +348,7 @@ def _check_repo_wide_version_pins(
     expected_tag: str,
     violations: List[str],
 ) -> None:
+    expected_ver = expected_tag[1:] if expected_tag.startswith("v") else expected_tag
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_SCAN_DIRS)
         for fname in sorted(filenames):
@@ -284,10 +372,13 @@ def _check_repo_wide_version_pins(
                 for ver in _SEMVER_PIN_RE.findall(line):
                     if f"v{ver}" != expected_tag:
                         hits.append(f"L{lineno}:v{ver}")
+                for ver in _PYPI_EQ_PIN_RE.findall(line):
+                    if ver != expected_ver:
+                        hits.append(f"L{lineno}:rule0=={ver}")
             if hits:
                 violations.append(
                     f"[SelfCheckVersionPin] {rel} has stale/mismatched pin(s) {hits}; "
-                    f"expected {expected_tag} to match {CANONICAL_VERSION_RELPATH} "
+                    f"expected {expected_tag} / rule0=={expected_ver} to match {CANONICAL_VERSION_RELPATH} "
                     f"(or mark intentional historical lines with '{VERSION_EXEMPT_MARKER}')"
                 )
 
@@ -312,6 +403,33 @@ def _run_git_tags(root: Path, args: List[str]) -> Tuple[Optional[List[str]], Opt
     return tags, None
 
 
+def _read_head_canonical_tag(root: Path, violations: List[str]) -> Optional[str]:
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(root), "show", f"HEAD:{CANONICAL_VERSION_RELPATH}"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=15.0,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        violations.append(f"[SelfCheckReleaseTag] Failed reading HEAD:{CANONICAL_VERSION_RELPATH}: {exc}")
+        return None
+    if proc.returncode != 0:
+        return None
+    try:
+        data = json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        violations.append(f"[SelfCheckReleaseTag] Failed parsing HEAD:{CANONICAL_VERSION_RELPATH}: {exc}")
+        return None
+    raw_ver = data.get("version") if isinstance(data, dict) else None
+    if isinstance(raw_ver, str) and _SEMVER_RE.match(raw_ver.strip()):
+        return f"v{raw_ver.strip()}"
+    return None
+
+
 def _check_git_release_tags(
     root: Path,
     expected_tag: str,
@@ -325,12 +443,23 @@ def _check_git_release_tags(
     if head_err is not None:
         violations.append(f"[SelfCheckReleaseTag] {head_err}")
     elif head_tags:
+        head_committed_tag: Optional[str] = None
+        queried_head = False
         for tag in head_tags:
-            if _TAG_SEMVER_RE.match(tag) and tag != expected_tag:
-                violations.append(
-                    f"[SelfCheckReleaseTag] HEAD tag {tag} does not match "
-                    f"{CANONICAL_VERSION_RELPATH} version ({expected_tag})"
-                )
+            tag_m = _TAG_SEMVER_RE.match(tag)
+            if not tag_m or tag == expected_tag:
+                continue
+            tag_tuple = (int(tag_m.group(1)), int(tag_m.group(2)), int(tag_m.group(3)))
+            if not queried_head:
+                head_committed_tag = _read_head_canonical_tag(root, violations)
+                queried_head = True
+            if head_committed_tag == tag and ver_tuple > tag_tuple:
+                # Working tree / pre-commit index is staging a forward SemVer bump on top of a valid tagged HEAD.
+                continue
+            violations.append(
+                f"[SelfCheckReleaseTag] HEAD tag {tag} does not match "
+                f"{CANONICAL_VERSION_RELPATH} version ({expected_tag})"
+            )
 
     merged_tags, merged_err = _run_git_tags(root, ["--merged", "HEAD", "--list", "v*"])
     if merged_err is not None:
@@ -1015,6 +1144,7 @@ def audit_repo(repo_root: Path, config: Any) -> List[str]:
         _check_pyproject_version(root, version_str, violations)
         _check_changelog_upgrade_notes(root, version_str, violations)
         _check_doc_version_pins(root, expected_tag, violations)
+        _check_readme_pypi_links(root, expected_tag, violations)
         _check_repo_wide_version_pins(root, expected_tag, violations)
         _check_git_release_tags(root, expected_tag, ver_tuple, violations)
 
