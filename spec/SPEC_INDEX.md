@@ -36,10 +36,10 @@
 | ID | Title | Status | Owner Node | Tier | Schemas | Decisions | Contracts |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | `CAP-001` | Fail-Closed Config & Manifest Validation | `active` | `config_core` | `core` | spec/schemas/rule0_config.schema.json | DEC-001, DEC-002, DEC-004, DEC-006, DEC-011, DEC-016, DEC-017, DEC-018 | spec/contracts/CONTRACT-001-plugin-security.md |
-| `CAP-002` | Rule 0 AST/Diff Guard, Air-Gap & Non-Intrusive Advisor | `active` | `guard_engine` | `service` | spec/schemas/rule0_config.schema.json | DEC-001, DEC-002, DEC-003, DEC-004, DEC-005, DEC-006, DEC-010, DEC-013, DEC-014, DEC-015, DEC-016, DEC-017, DEC-018 | spec/contracts/CONTRACT-001-plugin-security.md, spec/contracts/CONTRACT-002-release-and-upgrade.md, spec/contracts/CONTRACT-003-ast-invariants.md, spec/contracts/CONTRACT-004-hook-protocols.md |
-| `CAP-003` | Clean-Room SDID Validator, Compiler & Surgical Context Retrieval | `active` | `spec_engine` | `domain` | spec/schemas/rule0_config.schema.json, spec/schemas/sdid_ack.schema.json, spec/schemas/spec_graph.schema.json | DEC-001, DEC-002, DEC-004, DEC-005, DEC-007, DEC-008, DEC-009, DEC-017, DEC-018, DEC-019 | spec/contracts/CONTRACT-005-sdid-frontmatter-and-defrag.md |
+| `CAP-002` | Rule 0 AST/Diff Guard, Air-Gap & Non-Intrusive Advisor | `active` | `guard_engine` | `service` | spec/schemas/rule0_config.schema.json | DEC-001, DEC-002, DEC-003, DEC-004, DEC-005, DEC-006, DEC-010, DEC-013, DEC-014, DEC-015, DEC-016, DEC-017, DEC-018, DEC-020 | spec/contracts/CONTRACT-001-plugin-security.md, spec/contracts/CONTRACT-002-release-and-upgrade.md, spec/contracts/CONTRACT-003-ast-invariants.md, spec/contracts/CONTRACT-004-hook-protocols.md |
+| `CAP-003` | Clean-Room SDID Validator, Compiler & Surgical Context Retrieval | `active` | `spec_engine` | `domain` | spec/schemas/rule0_config.schema.json, spec/schemas/sdid_ack.schema.json, spec/schemas/spec_graph.schema.json | DEC-001, DEC-002, DEC-004, DEC-005, DEC-007, DEC-008, DEC-009, DEC-017, DEC-018, DEC-019, DEC-020 | spec/contracts/CONTRACT-005-sdid-frontmatter-and-defrag.md |
 | `CAP-004` | Append-Only Experiment Ledger & Integrity-Checked Checkpoint Vault | `active` | `ledger_engine` | `data` | spec/schemas/env_provenance.schema.json, spec/schemas/ledger_row.schema.json, spec/schemas/locked_checkpoints.schema.json, spec/schemas/split_audit.schema.json | DEC-001, DEC-004, DEC-011 | - |
-| `CAP-005` | Pluggable Multi-Worker Issue Tracker & Work Queue | `active` | `queue_tracker` | `service` | spec/schemas/issue_record.schema.json, spec/schemas/rule0_config.schema.json | DEC-001, DEC-004, DEC-006, DEC-015 | spec/contracts/CONTRACT-001-plugin-security.md |
+| `CAP-005` | Pluggable Multi-Worker Issue Tracker & Work Queue | `active` | `queue_tracker` | `service` | spec/schemas/issue_record.schema.json, spec/schemas/rule0_config.schema.json | DEC-001, DEC-004, DEC-006, DEC-015, DEC-020 | spec/contracts/CONTRACT-001-plugin-security.md |
 | `CAP-006` | Rolling `--no-ff` Integration Train Orchestrator | `active` | `train_engine` | `service` | spec/schemas/rule0_config.schema.json | DEC-001, DEC-004, DEC-017 | - |
 | `CAP-007` | Safe Worktree Lifecycle & Session Bootstrap | `active` | `worktree_runtime` | `runtime` | spec/schemas/rule0_config.schema.json | DEC-001, DEC-004, DEC-006 | spec/contracts/CONTRACT-002-release-and-upgrade.md |
 | `CAP-008` | Unified Top-Level CLI & Option A Asset Materialization | `active` | `cli_entrypoint` | `interface` | spec/schemas/rule0_config.schema.json | DEC-001, DEC-006, DEC-010, DEC-012, DEC-017 | spec/contracts/CONTRACT-002-release-and-upgrade.md |
@@ -68,6 +68,13 @@
 | `DEC-017` | Two-Tier Worker-vs-Train Test Selection, Fast spec_first Diff Pre-Filter & Parity Cache, Configurable Stop Cold-Audit Scope, and Session Context-Budget Preflight | `accepted` | CAP-001, CAP-002, CAP-003, CAP-006, CAP-008 | doc:spec/capabilities/CAP-002.md, doc:spec/capabilities/CAP-003.md, doc:spec/capabilities/CAP-006.md, doc:spec/capabilities/CAP-008.md, doc:spec/contracts/CONTRACT-004-hook-protocols.md, doc:standards/SDID.md, doc:standards/WORK_QUEUE_AND_TRAIN.md, issue:168, pr:178, pr:180, test:tests/test_level3_two_tier_verify.py | Non-Python polyglot repositories adopt reverse-import test selection and require declarative test-impact manifests or language-plugin dependency graphs beyond Python AST import resolution; Frontier LLM prompt-caching windows or per-subagent cold-boot overhead drop by >= 10x, eliminating the cost trade-off between per-worker and batch-boundary cold adversarial diff audits |
 | `DEC-018` | Brownfield spec_first One-Way Unspec'd-Node Ratchet, --advise Readiness Probe, and Provisional Capability Scaffolder | `accepted` | CAP-001, CAP-002, CAP-003 | doc:spec/capabilities/CAP-001.md, doc:spec/capabilities/CAP-002.md, doc:spec/capabilities/CAP-003.md, doc:spec/contracts/CONTRACT-005-sdid-frontmatter-and-defrag.md, doc:standards/SDID.md, issue:169, pr:178, pr:179, test:tests/test_spec_brownfield_ratchet.py | Repositories with hundreds of fine-grained microservice nodes require per-team or per-directory unspecd_node_cap budgets rather than a repository-wide cap plus explicit spec_first_legacy_nodes allowlist; Polyglot non-Python test runners standardize a cross-language AST test-discovery manifest that --scaffold-missing-caps can consume alongside Python tests/test_*.py import matching |
 | `DEC-019` | Structured Tradeoff Matrices, Non-Empirical Evidence Prefixes, Operating Envelopes, and Decision Lineage on DEC-*.md | `accepted` | CAP-003 | doc:spec/capabilities/CAP-003.md, doc:spec/contracts/CONTRACT-005-sdid-frontmatter-and-defrag.md, doc:spec/schemas/spec_graph.schema.json, doc:standards/SDID.md, issue:189, pr:192, pr:193, test:tests/test_spec_dec_019.py | Multi-option hardware/architecture evaluations require numeric scoring weights or multi-dimensional Pareto tables beyond flat {option, status, tradeoffs, rejected_reason} mappings; Downstream audit tooling requires automated cross-node or cross-decision budget-sum aggregation on operating_envelope beyond per-decision flat numeric/unit bounds |
+| `DEC-020` | PreToolUse --context-for Gate, All-Issue-Type Queue Context Injection & --reopen-triggers Export | `provisional` | CAP-002, CAP-003, CAP-005 | doc:spec/capabilities/CAP-002.md, doc:spec/capabilities/CAP-003.md, doc:spec/capabilities/CAP-005.md, doc:spec/contracts/CONTRACT-004-hook-protocols.md, doc:standards/SDID.md, issue:197 | Antigravity or Claude Code adds native PreToolUse non-blocking context injection across all file-editing tools without requiring a 1-bounce receipt gate; Cross-language or multi-repo issue trackers require asynchronous background --context-for resolution beyond local subprocess calls in queue create |
+
+### Decision Lineage & Operating Envelopes
+
+| Decision ID | Extends | Supersedes | Operating Envelope |
+| :--- | :--- | :--- | :--- |
+| `DEC-020` | DEC-015, DEC-016 | - | - |
 
 ## Pending Decisions & Open Questions
 
@@ -140,6 +147,10 @@
 | `DEC-019` | `accepted` | Never allow arbitrary nested YAML mappings outside explicit flat_mapping_keys or permit cycles/self-references in extends or supersedes decision lineage |
 | `DEC-019` | `accepted` | Never allow status: accepted DEC-*.md records backed solely by datasheet:, estimate:, or assumption: evidence_refs without at least one concrete verification or traceability reference |
 | `DEC-019` | `accepted` | Never break backwards compatibility for existing DEC-*.md files lacking alternatives_considered, operating_envelope, extends, or supersedes |
+| `DEC-020` | `provisional` | Never block edits to files outside repo_root, tests/, pure Markdown docs, or spec/ files under the PreToolUse context gate |
+| `DEC-020` | `provisional` | Never introduce a queue_tracker -> spec_engine Python import inside rule0/_queue_spec_first.py or rule0/queue.py (invoke rule0/spec.py via subprocess or keep boundaries clean) |
+| `DEC-020` | `provisional` | Never require bug/fix/ops issues in spec_first mode to author brand-new CAP-* specs when injecting pre-create --context-for context |
+| `DEC-020` | `provisional` | Never silently allow unmapped strict_src_dirs / module_globs source targets in PreToolUse when enforce_pre_edit_context is active (fail closed with [SpecUnmappedTarget]) |
 
 ## Historical PR / Issue Reconstruction Traceability
 
@@ -168,6 +179,7 @@
 | `issue` | `18` | CAP-003 | DEC-004 |
 | `issue` | `184` | CAP-008 | - |
 | `issue` | `189` | CAP-003 | DEC-019 |
+| `issue` | `197` | CAP-002, CAP-003, CAP-005 | DEC-020 |
 | `issue` | `30` | CAP-004 | - |
 | `issue` | `34` | CAP-003 | - |
 | `issue` | `35` | CAP-002 | - |

@@ -309,6 +309,26 @@
       "anti_spec": "Never break backwards compatibility for existing DEC-*.md files lacking alternatives_considered, operating_envelope, extends, or supersedes",
       "decision_id": "DEC-019",
       "status": "accepted"
+    },
+    {
+      "anti_spec": "Never block edits to files outside repo_root, tests/, pure Markdown docs, or spec/ files under the PreToolUse context gate",
+      "decision_id": "DEC-020",
+      "status": "provisional"
+    },
+    {
+      "anti_spec": "Never introduce a queue_tracker -> spec_engine Python import inside rule0/_queue_spec_first.py or rule0/queue.py (invoke rule0/spec.py via subprocess or keep boundaries clean)",
+      "decision_id": "DEC-020",
+      "status": "provisional"
+    },
+    {
+      "anti_spec": "Never require bug/fix/ops issues in spec_first mode to author brand-new CAP-* specs when injecting pre-create --context-for context",
+      "decision_id": "DEC-020",
+      "status": "provisional"
+    },
+    {
+      "anti_spec": "Never silently allow unmapped strict_src_dirs / module_globs source targets in PreToolUse when enforce_pre_edit_context is active (fail closed with [SpecUnmappedTarget])",
+      "decision_id": "DEC-020",
+      "status": "provisional"
     }
   ],
   "capabilities": [
@@ -368,7 +388,8 @@
         "DEC-015",
         "DEC-016",
         "DEC-017",
-        "DEC-018"
+        "DEC-018",
+        "DEC-020"
       ],
       "id": "CAP-002",
       "owner_node": "guard_engine",
@@ -384,6 +405,7 @@
         "151",
         "168",
         "169",
+        "197",
         "35",
         "38",
         "39",
@@ -414,7 +436,8 @@
         "DEC-009",
         "DEC-017",
         "DEC-018",
-        "DEC-019"
+        "DEC-019",
+        "DEC-020"
       ],
       "id": "CAP-003",
       "owner_node": "spec_engine",
@@ -435,6 +458,7 @@
         "169",
         "18",
         "189",
+        "197",
         "34",
         "38",
         "39",
@@ -490,7 +514,8 @@
         "DEC-001",
         "DEC-004",
         "DEC-006",
-        "DEC-015"
+        "DEC-015",
+        "DEC-020"
       ],
       "id": "CAP-005",
       "owner_node": "queue_tracker",
@@ -502,7 +527,8 @@
       "source_issues": [
         "150",
         "16",
-        "17"
+        "17",
+        "197"
       ],
       "source_prs": [
         "15"
@@ -638,7 +664,7 @@
     "spec/contracts/CONTRACT-005-sdid-frontmatter-and-defrag.md"
   ],
   "coverage": {
-    "issue_count": 34,
+    "issue_count": 35,
     "issues": {
       "111": {
         "capabilities": [
@@ -817,6 +843,16 @@
         ],
         "decisions": [
           "DEC-019"
+        ]
+      },
+      "197": {
+        "capabilities": [
+          "CAP-002",
+          "CAP-003",
+          "CAP-005"
+        ],
+        "decisions": [
+          "DEC-020"
         ]
       },
       "30": {
@@ -1034,6 +1070,7 @@
       "18",
       "184",
       "189",
+      "197",
       "30",
       "34",
       "35",
@@ -1881,6 +1918,43 @@
         "tests/test_spec_dec_019.py::TestDecisionMetadataAndLineage::test_pending_fragment_and_defrag_preserve_operating_envelope_and_accept_estimates",
         "tests/test_spec_dec_019.py::TestDecisionMetadataAndLineage::test_valid_tradeoff_matrix_envelope_evidence_prefixes_and_lineage_compile_and_query"
       ]
+    },
+    {
+      "anti_specs": [
+        "Never silently allow unmapped strict_src_dirs / module_globs source targets in PreToolUse when enforce_pre_edit_context is active (fail closed with [SpecUnmappedTarget])",
+        "Never require bug/fix/ops issues in spec_first mode to author brand-new CAP-* specs when injecting pre-create --context-for context",
+        "Never introduce a queue_tracker -> spec_engine Python import inside rule0/_queue_spec_first.py or rule0/queue.py (invoke rule0/spec.py via subprocess or keep boundaries clean)",
+        "Never block edits to files outside repo_root, tests/, pure Markdown docs, or spec/ files under the PreToolUse context gate"
+      ],
+      "capabilities": [
+        "CAP-002",
+        "CAP-003",
+        "CAP-005"
+      ],
+      "evidence_refs": [
+        "doc:spec/capabilities/CAP-002.md",
+        "doc:spec/capabilities/CAP-003.md",
+        "doc:spec/capabilities/CAP-005.md",
+        "doc:spec/contracts/CONTRACT-004-hook-protocols.md",
+        "doc:standards/SDID.md",
+        "issue:197"
+      ],
+      "extends": [
+        "DEC-015",
+        "DEC-016"
+      ],
+      "id": "DEC-020",
+      "path": "spec/decisions/DEC-020.md",
+      "reopen_triggers": [
+        "Antigravity or Claude Code adds native PreToolUse non-blocking context injection across all file-editing tools without requiring a 1-bounce receipt gate",
+        "Cross-language or multi-repo issue trackers require asynchronous background --context-for resolution beyond local subprocess calls in queue create"
+      ],
+      "source_issues": [
+        "197"
+      ],
+      "source_prs": [],
+      "status": "provisional",
+      "title": "PreToolUse --context-for Gate, All-Issue-Type Queue Context Injection & --reopen-triggers Export"
     }
   ],
   "nodes": [
