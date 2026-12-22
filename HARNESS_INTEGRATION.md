@@ -2,7 +2,7 @@
 
 `rule0` is designed **universal-first**: ~85% of the repository works in **any** coding agent harness (Antigravity, Devin, OpenAI Codex, Claude Code, Cursor, Windsurf, Copilot, or plain developer CLI) with zero vendor lock-in.
 
-> **Fastest Path (60 Seconds, Zero Submodule):** Run `pip install "rule0==0.23.0"`, `rule0 init --repo-root . --level 1 --harness auto`, and `rule0 verify --repo-root .` — or ask your AI coding agent to execute the Level-1 fast path in [`skills/adopt-rule0/SKILL.md`](skills/adopt-rule0/SKILL.md) and stop for review before committing.
+> **Fastest Path (60 Seconds, Zero Submodule):** Run `pip install "rule0==0.23.1"`, `rule0 init --repo-root . --level 1 --harness auto`, and `rule0 verify --repo-root .` — or ask your AI coding agent to execute the Level-1 fast path in [`skills/adopt-rule0/SKILL.md`](skills/adopt-rule0/SKILL.md) and stop for review before committing.
 
 ---
 
@@ -13,15 +13,15 @@
 Install the unified pure-stdlib `rule0` CLI (plus standalone `rule0-guard`, `rule0-test-audit`, `rule0-spec`, `rule0-review-pack`, `rule0-ledger`, `rule0-split-audit`, `rule0-queue`, `rule0-train`, `rule0-worktree`, and `rule0-bootstrap` console scripts) directly from PyPI — wheels bundle `standards/`, `skills/`, `enforcement/git-hooks/`, and `examples/` for Option A materialized onboarding:
 
 ```bash
-pip install "rule0==0.23.0"
+pip install "rule0==0.23.1"
 rule0 init --repo-root . --level 1 --harness auto   # materializes .agents/rule0/, .agents/rule0.json, Git hooks, and native harness configs
 rule0 verify --repo-root .                          # 1-line check: VERIFY [OK]: guard=0, diff=0, spec=n/a, tests=static-ok
 rule0 sync --repo-root . --show-upgrade-notes       # refreshes .agents/rule0/ & extracts only intermediate ### Upgrade Notes
 # or ephemeral:
-uvx --from "rule0==0.23.0" rule0 verify --repo-root .
+uvx --from "rule0==0.23.1" rule0 verify --repo-root .
 ```
 
-*(`rule0 init --level 1|2|3 --harness auto` materializes only the selected Level's Markdown `standards/` and `skills/` into a version-stamped `.agents/rule0/` directory, computes one-way brownfield ratchets, and installs non-clobbering Git hooks and harness adapters. CI can call the hosted `rwalsh849/rule0/.github/workflows/rule0-ci.yml@v0.23.0` workflow directly with `rule0_path: ""` and `rule0_ref: v0.23.0`.)*
+*(`rule0 init --level 1|2|3 --harness auto` materializes only the selected Level's Markdown `standards/` and `skills/` into a version-stamped `.agents/rule0/` directory, computes one-way brownfield ratchets, and installs non-clobbering Git hooks and harness adapters. CI can call the hosted `rwalsh849/rule0/.github/workflows/rule0-ci.yml@v0.23.1` workflow directly with `rule0_path: ""` and `rule0_ref: v0.23.1`.)*
 
 ### Option B — Zero-Install Git Submodule (`.rule0`)
 
@@ -29,7 +29,7 @@ Mount `rule0` at `.rule0/` inside a consumer repository, pinned to an explicit S
 
 ```bash
 git submodule add https://github.com/rwalsh849/rule0.git .rule0
-git -C .rule0 checkout v0.23.0
+git -C .rule0 checkout v0.23.1
 python3 .rule0/rule0/guard.py --repo-root . --baseline-report --json
 sh .rule0/enforcement/git-hooks/install_hooks.sh
 python3 .rule0/rule0/cli.py verify --repo-root .
@@ -37,7 +37,7 @@ python3 .rule0/rule0/cli.py verify --repo-root .
 
 ### Option C — One-Prompt Agent Onboarding
 
-Tell your coding agent inside the target repository: *"Install `rule0==0.23.0` from PyPI (or attach `.rule0` at `v0.23.0`), follow `adopt-rule0` at **Level 1** (`<= 5` commands, `0` subagents), verify with `rule0 verify --repo-root .`, and stop for my review before committing."*
+Tell your coding agent inside the target repository: *"Install `rule0==0.23.1` from PyPI (or attach `.rule0` at `v0.23.1`), follow `adopt-rule0` at **Level 1** (`<= 5` commands, `0` subagents), verify with `rule0 verify --repo-root .`, and stop for my review before committing."*
 
 For existing ("brownfield") repositories or custom setup, see [`skills/adopt-rule0/SKILL.md`](skills/adopt-rule0/SKILL.md) and `rule0 guard --repo-root . --baseline-report --json` to configure decreasing-only brownfield ratchets (`locked_clean_paths` + `ratchet_caps`, plus optional Level-2 `docs/agents/DOMAIN_PROBES.md`) without weakening `--check-diff` on new code.
 
@@ -55,10 +55,10 @@ For GitHub Actions CI, either call the hosted reusable workflow directly:
 ```yaml
 jobs:
   rule0:
-    uses: rwalsh849/rule0/.github/workflows/rule0-ci.yml@v0.23.0
+    uses: rwalsh849/rule0/.github/workflows/rule0-ci.yml@v0.23.1
     with:
       rule0_path: .rule0 # or "" to install rule0 via pip from rule0_ref
-      rule0_ref: v0.23.0
+      rule0_ref: v0.23.1
 ```
 or copy `.rule0/enforcement/github-actions/rule0-ci.yml` into your own `.github/workflows/` (GitHub Actions only allows `workflow_call` targets directly inside `.github/workflows/`).
 
