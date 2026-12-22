@@ -52,6 +52,11 @@ from rule0._spec_brownfield import (
     scaffold_missing_caps_impl,
     validate_brownfield_spec_ratchet,
 )
+from rule0._spec_decision_meta import (
+    validate_decision_evidence_refs as _validate_decision_evidence_refs,
+    validate_decision_lineage,
+    validate_decision_metadata,
+)
 from rule0._spec_parity import (
     parity_disk_cache_session,
     validate_optional_test_field,
@@ -79,6 +84,7 @@ from rule0._spec_snapshot import (
     verify_spec_version,
 )
 from rule0._spec_yaml import (
+    DEC_FLAT_MAPPING_KEYS,
     ParsedMarkdownSpec,
     SpecGuardError,
     VALID_BLOCKING_FOR,
@@ -162,6 +168,9 @@ TYPED_EVIDENCE_PREFIXES: Tuple[str, ...] = (
     "doc:",
     "test:",
     "audit:",
+    "datasheet:",
+    "estimate:",
+    "assumption:",
 )
 
 _ISSUE_OR_PR_REF_RE = re.compile(r"^(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#?([1-9][0-9]*)$")
@@ -560,73 +569,6 @@ def _validate_capabilities(
     return caps, contracts
 
 
-def _validate_decision_evidence_refs(
-    *,
-    did: str,
-    rel: str,
-    status: str,
-    evidence_refs: Sequence[str],
-    repo_root: Path,
-    ledger_outcomes: Optional[Mapping[str, Set[str]]],
-    errors: List[str],
-) -> None:
-    cited_ledger_runs: List[str] = []
-    for ref in evidence_refs:
-        if ref.startswith("run:"):
-            run_id = ref[len("run:") :].strip()
-            if not run_id:
-                errors.append(f"[Decisions] {rel}: empty run_id in evidence_ref {ref!r}")
-                continue
-            cited_ledger_runs.append(run_id)
-            if ledger_outcomes is not None and run_id not in ledger_outcomes:
-                errors.append(f"[Decisions] {rel}: evidence_ref {ref!r} (run_id={run_id!r}) not found in ledger(s)")
-        elif ref.startswith("pr:"):
-            val = ref[len("pr:") :].strip()
-            if not _ISSUE_OR_PR_REF_RE.match(val):
-                errors.append(
-                    f"[Decisions] {rel}: invalid pr evidence_ref {ref!r} (expected positive integer or owner/repo#N)"
-                )
-        elif ref.startswith("issue:"):
-            val = ref[len("issue:") :].strip()
-            if not (_ISSUE_OR_PR_REF_RE.match(val) or _TICKET_KEY_RE.match(val)):
-                errors.append(
-                    f"[Decisions] {rel}: invalid issue evidence_ref {ref!r} "
-                    "(expected positive integer, owner/repo#N, or ticket key like ENG-142 / bd-a1b2)"
-                )
-        elif ref.startswith("commit:"):
-            sha = ref[len("commit:") :].strip()
-            if not _COMMIT_SHA_RE.match(sha):
-                errors.append(f"[Decisions] {rel}: invalid commit evidence_ref {ref!r} (expected 7-40 hex chars)")
-        elif ref.startswith(("doc:", "test:", "audit:")):
-            prefix, rel_target = ref.split(":", 1)
-            rel_target = rel_target.strip()
-            if not rel_target:
-                errors.append(f"[Decisions] {rel}: empty path in {prefix} evidence_ref {ref!r}")
-                continue
-            try:
-                resolved = resolve_inside_root(rel_target, repo_root, field=f"evidence_refs[{prefix}]", source=rel)
-            except SpecGuardError as exc:
-                errors.append(f"[Decisions] {exc}")
-                continue
-            if not resolved.is_file():
-                errors.append(f"[Decisions] {rel}: {prefix} evidence_ref {ref!r} does not exist on disk")
-        else:
-            # Bare unprefixed reference defaults to a ledger run_id for backwards compatibility
-            cited_ledger_runs.append(ref)
-            if ledger_outcomes is not None and ref not in ledger_outcomes:
-                errors.append(f"[Decisions] {rel}: evidence_ref {ref!r} not found in ledger run_ids")
-
-    # Semantic outcome check: an accepted decision citing ledger runs cannot rely solely on rejected_dead_end runs
-    if status == "accepted" and ledger_outcomes is not None and cited_ledger_runs:
-        present_runs = [rid for rid in cited_ledger_runs if rid in ledger_outcomes]
-        if present_runs and all(
-            ledger_outcomes[rid] and ledger_outcomes[rid] <= {"rejected_dead_end"} for rid in present_runs
-        ):
-            errors.append(
-                f"[Decisions] {rel}: accepted decision {did!r} cites only rejected_dead_end ledger run(s): {present_runs}"
-            )
-
-
 def _validate_decision_pending_fields(
     fm: Mapping[str, Any],
     *,
@@ -814,7 +756,7 @@ def _validate_decisions(
                 dec_file, repo_root, source=f"{spec_rel}/decisions/{dec_file.name}"
             )
             raw = resolved_dec.read_text(encoding="utf-8")
-            parsed = parse_yaml_subset_frontmatter(raw, source=rel)
+            parsed = parse_yaml_subset_frontmatter(raw, source=rel, flat_mapping_keys=DEC_FLAT_MAPPING_KEYS)
         except (OSError, UnicodeDecodeError, SpecGuardError) as exc:
             errors.append(f"[Decisions] {exc}")
             continue
@@ -898,6 +840,7 @@ def _validate_decisions(
         dec_entry.update(extra_fields)
         if open_questions:
             dec_entry["open_questions"] = open_questions
+        dec_entry.update(validate_decision_metadata(fm, did=did, rel=rel, errors=errors))
         decs[did] = dec_entry
 
     return decs
@@ -945,6 +888,7 @@ def _validate_cross_links(
                     f"[CrossLink] Decision {did!r} references capability {cid!r}, "
                     f"but {cid!r} omits {did!r} from decisions"
                 )
+    validate_decision_lineage(decs, errors)
 
 
 def _resolve_ledger_paths(

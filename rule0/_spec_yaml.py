@@ -10,8 +10,10 @@ import json
 import math
 from pathlib import Path
 import re
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Collection, Dict, List, Optional, Sequence, Set, Tuple
 from urllib.parse import urlparse
+
+DEC_FLAT_MAPPING_KEYS: Tuple[str, ...] = ("operating_envelope",)
 
 VALID_BLOCKING_FOR: frozenset[str] = frozenset(
     {
@@ -329,8 +331,68 @@ def _parse_mapping_list_item(
     return item_dict, idx
 
 
-def parse_yaml_subset_frontmatter(text: str, *, source: str = "<markdown>") -> ParsedMarkdownSpec:
-    """Parse strict YAML-subset frontmatter (flat scalars, lists, and lists of flat mappings)."""
+def _parse_flat_scalar_mapping(
+    fm_lines: Sequence[str],
+    start_idx: int,
+    *,
+    key: str,
+    source: str,
+) -> Tuple[Dict[str, Any], int]:
+    """Parse an opt-in 1-level flat `key: scalar` mapping block."""
+    mapping: Dict[str, Any] = {}
+    mapping_indent: Optional[int] = None
+    idx = start_idx
+    while idx < len(fm_lines):
+        sub_line = fm_lines[idx]
+        sub_no = idx + 2
+        if "\t" in sub_line[: len(sub_line) - len(sub_line.lstrip(" \t"))]:
+            raise SpecGuardError(f"{source}:{sub_no}: Tab indentation is forbidden in YAML frontmatter")
+        sub_stripped = sub_line.strip()
+        if not sub_stripped or sub_stripped.startswith("#"):
+            idx += 1
+            continue
+        sub_indent = len(sub_line) - len(sub_line.lstrip(" "))
+        if sub_indent == 0:
+            break
+        if mapping_indent is None:
+            mapping_indent = sub_indent
+        elif sub_indent != mapping_indent:
+            raise SpecGuardError(
+                f"{source}:{sub_no}: Unexpected indentation in mapping for {key!r}: {sub_line!r}"
+            )
+        entry_match = _YAML_MAP_ENTRY_RE.match(sub_stripped)
+        if not entry_match:
+            raise SpecGuardError(
+                f"{source}:{sub_no}: Expected 'key: value' inside mapping for {key!r}: {sub_line!r}"
+            )
+        sub_key = entry_match.group(1)
+        sub_val_raw = entry_match.group(2) or ""
+        if sub_key in mapping:
+            raise SpecGuardError(f"{source}:{sub_no}: Duplicate key {sub_key!r} inside {key!r}")
+        sub_val_nc = _strip_inline_comment(sub_val_raw).strip()
+        if sub_val_nc == "":
+            raise SpecGuardError(
+                f"{source}:{sub_no}: Nested mappings/blocks are unsupported under {key}.{sub_key}: {sub_line!r}"
+            )
+        if sub_val_nc.startswith("["):
+            raise SpecGuardError(
+                f"{source}:{sub_no}: List values are unsupported inside flat mapping {key}.{sub_key}: {sub_line!r}"
+            )
+        mapping[sub_key] = _parse_yaml_scalar(sub_val_raw, source=source, line_no=sub_no)
+        idx += 1
+    if not mapping:
+        raise SpecGuardError(f"{source}:{start_idx + 1}: Key {key!r} has empty value and no mapping entries")
+    return mapping, idx
+
+
+def parse_yaml_subset_frontmatter(
+    text: str,
+    *,
+    source: str = "<markdown>",
+    flat_mapping_keys: Collection[str] = (),
+) -> ParsedMarkdownSpec:
+    """Parse strict YAML-subset frontmatter (flat scalars, lists, lists of flat mappings, and opt-in flat mappings)."""
+    flat_map_set = set(flat_mapping_keys)
     cleaned = text[1:] if text.startswith("\ufeff") else text
     lines = cleaned.splitlines()
     if not lines or lines[0].rstrip() != "---":
@@ -371,6 +433,14 @@ def parse_yaml_subset_frontmatter(text: str, *, source: str = "<markdown>") -> P
 
         val_no_comment = _strip_inline_comment(val_raw).strip()
         if val_no_comment == "":
+            if key in flat_map_set:
+                data[key], idx = _parse_flat_scalar_mapping(
+                    fm_lines,
+                    idx + 1,
+                    key=key,
+                    source=source,
+                )
+                continue
             items: List[Any] = []
             saw_mapping = False
             saw_scalar = False

@@ -17,8 +17,8 @@ Defines the exact grammar of the pure-stdlib YAML-subset frontmatter parser, the
 - Blank lines and `#`-prefixed comment lines are skipped.
 - Inline comments strip `# ...` only outside quotes when `#` is at index 0 or preceded by whitespace.
 - Top-level keys start at column 0 and match `^([A-Za-z_][A-Za-z0-9_-]*)\s*:\s*(.*)$`.
-- Duplicate top-level keys or duplicate keys inside a mapping list item fail closed.
-- Indented lines outside a list block fail closed.
+- Duplicate top-level keys or duplicate keys inside a mapping list item (or opt-in flat mapping) fail closed.
+- Indented lines outside a list block (or opt-in `flat_mapping_keys`, such as `operating_envelope` on `DEC-*.md`) fail closed.
 
 ### Scalar Types
 - **Quoted strings:**
@@ -59,8 +59,8 @@ Defines the exact grammar of the pure-stdlib YAML-subset frontmatter parser, the
   - Required H2 headings: `## Purpose & Behavior`, `## Fail-Closed Invariants`, `## Abstract Operator Affordances`.
 - **`spec/decisions/DEC-*.md`:**
   - `id` MUST match filename stem `DEC-*`.
-  - Required frontmatter keys: `id`, `title`, `status` (`accepted` | `provisional` | `pending_decision` | `superseded` | `rejected`), `evidence_refs` (non-empty list of `run:<id>`, `pr:<N|owner/repo#N>`, `issue:<N|owner/repo#N|TICKET>`, `commit:<7-40 hex>`, `doc:<path>`, `test:<path>`, `audit:<path>`, or legacy `run_id`; an `accepted` ADR citing ledger runs cannot rely solely on `rejected_dead_end` runs), `reopen_triggers` (non-empty string list), `anti_specs` (string list), `capabilities` (`CAP-*` IDs), `source_issues`, `source_prs`.
-  - Conditional/optional keys: `default_in_code` (non-empty string), `blocking_for` (`none` | `preprod` | `release`), and `options` (non-empty string list) are required when `status == "pending_decision"` and optional otherwise; `tracking_issue`, `verification_tests`, `negative_verification_tests`, and `open_questions` (list of flat mappings with closed keys `{id?, question, default_in_code, blocking_for, options, tracking_issue?}`, requiring `question`, `default_in_code`, `blocking_for`, and non-empty `options`, defaulting `id` to `<DEC-ID>-OQ<1-based-index>` and rejecting duplicate IDs) are optional.
+  - Required frontmatter keys: `id`, `title`, `status` (`accepted` | `provisional` | `pending_decision` | `superseded` | `rejected`), `evidence_refs` (non-empty list of `run:<id>`, `pr:<N|owner/repo#N>`, `issue:<N|owner/repo#N|TICKET>`, `commit:<7-40 hex>`, `doc:<path>`, `test:<path>`, `audit:<path>`, `datasheet:<ref>`, `estimate:<ref>`, `assumption:<ref>`, or legacy `run_id`; an `accepted` ADR cannot rely solely on `datasheet:`/`estimate:`/`assumption:` without at least one concrete traceability/verification ref, and if citing ledger runs cannot rely solely on `rejected_dead_end` runs), `reopen_triggers` (non-empty string list), `anti_specs` (string list), `capabilities` (`CAP-*` IDs), `source_issues`, `source_prs`.
+  - Conditional/optional keys: `default_in_code` (non-empty string), `blocking_for` (`none` | `preprod` | `release`), and `options` (non-empty string list) are required when `status == "pending_decision"` and optional otherwise; `tracking_issue`, `verification_tests`, `negative_verification_tests`, `alternatives_considered` (list of flat mappings with closed keys `{option, status, tradeoffs, rejected_reason?}`, unique `option`, `status` in `{"selected", "rejected", "deferred", "superseded"}`, `rejected_reason` required when `status == "rejected"`), `operating_envelope` (non-empty 1-level flat mapping of `[A-Za-z_][A-Za-z0-9_-]*` keys to finite numbers or non-empty strings, rejecting booleans/`null`/nested blocks), `extends` (acyclic `DEC-*` ID list), `supersedes` (acyclic `DEC-*` ID list, cycle-checked individually and across `extends | supersedes`), and `open_questions` (list of flat mappings with closed keys `{id?, question, default_in_code, blocking_for, options, tracking_issue?}`, requiring `question`, `default_in_code`, `blocking_for`, and non-empty `options`, defaulting `id` to `<DEC-ID>-OQ<1-based-index>` and rejecting duplicate IDs) are optional.
   - Required H2 headings: `## Context & Evidence`, `## Decision`, `## Anti-Specs (Do Not Rebuild)`.
 - **`spec/hazards/HAZ-*.md` *(optional Layer 6)*:**
   - `id` MUST match `^HAZ-[A-Z0-9]+(?:-[A-Z0-9]+)*$` and equal filename stem; Markdown body MUST be non-empty.
@@ -95,7 +95,7 @@ Exact closed set:
 
 - `kind: no_spec_change` MUST NOT carry any structured append or removal fields.
 - `kind: delta` MUST carry at least one structured append/removal field OR a non-empty Markdown body.
-- `evidence_refs` on `delta` MUST start with one of `run:`, `pr:`, `issue:`, `commit:` (7–40 hex), `doc:`, `test:`, or `audit:` (the last three must resolve to existing files inside `repo_root`).
+- `evidence_refs` on `delta` MUST start with one of `run:`, `pr:`, `issue:`, `commit:` (7–40 hex), `doc:`, `test:`, `audit:` (the last three must resolve to existing files inside `repo_root`), `datasheet:`, `estimate:`, or `assumption:`.
 
 ## Deterministic Git-Merge-Order `--defrag`
 

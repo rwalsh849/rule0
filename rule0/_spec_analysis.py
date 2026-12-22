@@ -34,7 +34,12 @@ from rule0._spec_brownfield import (
     read_worktree_or_git_text,
 )
 from rule0._spec_parity import validate_verification_test_refs
+from rule0._spec_decision_meta import (
+    render_decision_lineage_and_alternatives_index_lines,
+    render_decision_metadata_context_lines,
+)
 from rule0._spec_yaml import (
+    DEC_FLAT_MAPPING_KEYS,
     SpecGuardError,
     ensure_path_inside_root,
     parse_yaml_subset_frontmatter,
@@ -719,7 +724,7 @@ def build_spec_context_from_validated(
         if include_bodies:
             d_path = resolve_inside_root(d_copy["path"], root, field="decision_path", source="ContextQuery")
             d_copy["body"] = parse_yaml_subset_frontmatter(
-                d_path.read_text(encoding="utf-8"), source=d_copy["path"]
+                d_path.read_text(encoding="utf-8"), source=d_copy["path"], flat_mapping_keys=DEC_FLAT_MAPPING_KEYS
             ).body.strip()
         dec_list.append(d_copy)
 
@@ -810,6 +815,7 @@ def render_context_markdown(ctx: Mapping[str, Any]) -> str:
         lines.append("- None")
     for dec in decs:
         lines.append(f"- `{dec['id']}` (`{dec['status']}`) — {dec['title']} (`{dec['path']}`)")
+        lines.extend(render_decision_metadata_context_lines(dec))
         if dec.get("reopen_triggers"):
             lines.append(f"  - reopen_triggers: {'; '.join(dec['reopen_triggers'])}")
         if dec.get("evidence_refs"):
@@ -1670,6 +1676,7 @@ def render_compiled_index(validated: Mapping[str, Any]) -> Tuple[str, str]:
             f"{md_cell(', '.join(dec['evidence_refs']))} | "
             f"{md_cell('; '.join(dec['reopen_triggers']))} |"
         )
+    lines.extend(render_decision_lineage_and_alternatives_index_lines(decisions, md_cell))
 
     lines.extend(
         [
@@ -2073,7 +2080,11 @@ def audit_accepted_spec_amendments_impl(
         if cur_text == old_text:
             continue
         try:
-            old_fm = parse_yaml_subset_frontmatter(old_text, source=f"{merge_base[:12]}:{old_rel}").frontmatter
+            old_fm = parse_yaml_subset_frontmatter(
+                old_text,
+                source=f"{merge_base[:12]}:{old_rel}",
+                flat_mapping_keys=DEC_FLAT_MAPPING_KEYS if kind == "decision" else (),
+            ).frontmatter
         except SpecGuardError as exc:
             errors.append(f"[SpecAmendments] {exc}")
             continue
@@ -2153,7 +2164,11 @@ def audit_accepted_spec_amendments_impl(
         if old_text is None:
             continue
         try:
-            old_fm = parse_yaml_subset_frontmatter(old_text, source=f"{merge_base[:12]}:{old_p}").frontmatter
+            old_fm = parse_yaml_subset_frontmatter(
+                old_text,
+                source=f"{merge_base[:12]}:{old_p}",
+                flat_mapping_keys=DEC_FLAT_MAPPING_KEYS if old_p.startswith(dec_prefix) else (),
+            ).frontmatter
         except SpecGuardError:
             continue
         if str(old_fm.get("status") or "").strip() == "accepted":

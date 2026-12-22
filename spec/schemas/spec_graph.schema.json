@@ -110,6 +110,35 @@
           "blocking_for": { "type": "string", "enum": ["none", "preprod", "release"] },
           "options": { "type": "array", "items": { "type": "string" } },
           "tracking_issue": { "type": ["string", "null"] },
+          "alternatives_considered": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["option", "status", "tradeoffs"],
+              "properties": {
+                "option": { "type": "string", "minLength": 1 },
+                "status": {
+                  "type": "string",
+                  "enum": ["selected", "rejected", "deferred", "superseded"]
+                },
+                "tradeoffs": { "type": "string", "minLength": 1 },
+                "rejected_reason": { "type": "string", "minLength": 1 }
+              }
+            }
+          },
+          "operating_envelope": {
+            "type": "object",
+            "additionalProperties": { "type": ["number", "string"] }
+          },
+          "extends": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "supersedes": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          },
           "open_questions": {
             "type": "array",
             "items": {
