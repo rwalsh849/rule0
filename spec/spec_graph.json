@@ -294,6 +294,21 @@
       "anti_spec": "Never overwrite existing CAP-*.md files or emit status: active (instead of status: provisional) stubs from rule0 spec --scaffold-missing-caps",
       "decision_id": "DEC-018",
       "status": "accepted"
+    },
+    {
+      "anti_spec": "Never allow arbitrary nested YAML mappings outside explicit flat_mapping_keys or permit cycles/self-references in extends or supersedes decision lineage",
+      "decision_id": "DEC-019",
+      "status": "provisional"
+    },
+    {
+      "anti_spec": "Never allow status: accepted DEC-*.md records backed solely by datasheet:, estimate:, or assumption: evidence_refs without at least one concrete verification or traceability reference",
+      "decision_id": "DEC-019",
+      "status": "provisional"
+    },
+    {
+      "anti_spec": "Never break backwards compatibility for existing DEC-*.md files lacking alternatives_considered, operating_envelope, extends, or supersedes",
+      "decision_id": "DEC-019",
+      "status": "provisional"
     }
   ],
   "capabilities": [
@@ -398,7 +413,8 @@
         "DEC-008",
         "DEC-009",
         "DEC-017",
-        "DEC-018"
+        "DEC-018",
+        "DEC-019"
       ],
       "id": "CAP-003",
       "owner_node": "spec_engine",
@@ -418,6 +434,7 @@
         "168",
         "169",
         "18",
+        "189",
         "34",
         "38",
         "39",
@@ -621,7 +638,7 @@
     "spec/contracts/CONTRACT-005-sdid-frontmatter-and-defrag.md"
   ],
   "coverage": {
-    "issue_count": 33,
+    "issue_count": 34,
     "issues": {
       "111": {
         "capabilities": [
@@ -793,6 +810,14 @@
           "CAP-008"
         ],
         "decisions": []
+      },
+      "189": {
+        "capabilities": [
+          "CAP-003"
+        ],
+        "decisions": [
+          "DEC-019"
+        ]
       },
       "30": {
         "capabilities": [
@@ -996,6 +1021,7 @@
       "170",
       "18",
       "184",
+      "189",
       "30",
       "34",
       "35",
@@ -1795,6 +1821,35 @@
         "tests/test_spec_brownfield_ratchet.py::TestBrownfieldSpecFirstRatchetAndScaffolder::test_profile_b_monorepo_advise_and_scaffold_missing_caps_end_to_end",
         "tests/test_spec_brownfield_ratchet.py::TestBrownfieldSpecFirstRatchetAndScaffolder::test_ratchet_blocks_detached_cap_upward_cap_loosening_and_rolls_back_failed_scaffold"
       ]
+    },
+    {
+      "anti_specs": [
+        "Never break backwards compatibility for existing DEC-*.md files lacking alternatives_considered, operating_envelope, extends, or supersedes",
+        "Never allow status: accepted DEC-*.md records backed solely by datasheet:, estimate:, or assumption: evidence_refs without at least one concrete verification or traceability reference",
+        "Never allow arbitrary nested YAML mappings outside explicit flat_mapping_keys or permit cycles/self-references in extends or supersedes decision lineage"
+      ],
+      "capabilities": [
+        "CAP-003"
+      ],
+      "evidence_refs": [
+        "doc:spec/capabilities/CAP-003.md",
+        "doc:spec/contracts/CONTRACT-005-sdid-frontmatter-and-defrag.md",
+        "doc:spec/schemas/spec_graph.schema.json",
+        "doc:standards/SDID.md",
+        "issue:189"
+      ],
+      "id": "DEC-019",
+      "path": "spec/decisions/DEC-019.md",
+      "reopen_triggers": [
+        "Multi-option hardware/architecture evaluations require numeric scoring weights or multi-dimensional Pareto tables beyond flat {option, status, tradeoffs, rejected_reason} mappings",
+        "Downstream audit tooling requires automated cross-node or cross-decision budget-sum aggregation on operating_envelope beyond per-decision flat numeric/unit bounds"
+      ],
+      "source_issues": [
+        "189"
+      ],
+      "source_prs": [],
+      "status": "provisional",
+      "title": "Structured Tradeoff Matrices, Non-Empirical Evidence Prefixes, Operating Envelopes, and Decision Lineage on DEC-*.md"
     }
   ],
   "nodes": [
