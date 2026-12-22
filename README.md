@@ -4,7 +4,7 @@
 
 Standalone, harness-agnostic **mechanical guardrails for AI coding agents** — pure-stdlib AST/diff/test/hook enforcement first (Level 1), with opt-in living specs, experiment ledgers, and multi-worker SDLC tooling (Levels 2–3).
 
-## Why This Repo Exists
+## Why This Project Exists
 
 Projects using AI coding agents rapidly accumulate duplicated governance rules, AST guards, PR merge-train tooling, and session checklists that drift apart across repositories. `rule0` gives you a standalone, zero-dependency enforcement layer (`rule0 guard`, `rule0 test-audit`, Git hooks, CI) while keeping each consumer repo's domain layer thin via `.agents/rule0.json` and an optional `scripts/rule0_repo_checks.py` plugin.
 
