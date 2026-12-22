@@ -2,6 +2,21 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
+## 0.24.0 (2026-12-22)
+
+- **Structured Tradeoff Matrices, Non-Empirical Evidence Prefixes, Operating Envelopes & Decision Lineage on `DEC-*.md` (`DEC-019`, `CAP-003`: `rule0/_spec_decision_meta.py`, `rule0/_spec_yaml.py`, `rule0/spec.py`, `rule0/_spec_pending.py`, `rule0/_spec_analysis.py`, `rule0/_review_pillars.py`, `spec/decisions/DEC-019.md`, `spec/capabilities/CAP-003.md`, `spec/schemas/spec_graph.schema.json`, `spec/contracts/CONTRACT-005-sdid-frontmatter-and-defrag.md`, `standards/SDID.md`, `tests/test_spec_dec_019.py` — PR #192, PR #193, PR #194, PR #195, closes #189):**
+  - Added optional `alternatives_considered` (`{option, status, tradeoffs, rejected_reason?}`, unique `option`, `status` in `{"selected", "rejected", "deferred", "superseded"}`, requiring `rejected_reason` when `status == "rejected"`).
+  - Extended `evidence_refs` validation in `rule0/spec.py` (`validate_decision_evidence_refs`) and `rule0/_spec_pending.py` with non-empirical provenance prefixes `datasheet:`, `estimate:`, and `assumption:`, while failing closed when a `status: accepted` ADR relies solely on non-empirical refs without at least one concrete traceability/verification ref (`run:`, `test:`, `doc:`, `audit:`, `pr:`, `issue:`, `commit:`, or legacy `run_id`).
+  - Added opt-in 1-level `flat_mapping_keys` support in `parse_yaml_subset_frontmatter()` (`rule0/_spec_yaml.py`) for `DEC-*.md` `operating_envelope:` numeric/unit constraint budgets (preserving fail-closed rejection of arbitrary nested YAML blocks elsewhere) and threaded `DEC_FLAT_MAPPING_KEYS` across `spec.py`, `_spec_pending.py`, `_spec_analysis.py`, and `_review_pillars.py`.
+  - Added optional `extends` and `supersedes` `DEC-*` lineage edges with fail-closed unknown-ID, self-reference, and cycle detection across `extends`, `supersedes`, and the combined `extends | supersedes` graph.
+  - Surfaced optional `alternatives_considered`, `operating_envelope`, `extends`, and `supersedes` in `spec_graph.json`, `SPEC_INDEX.md` (`### Decision Lineage & Operating Envelopes`, `### Decision Alternatives & Tradeoffs`), and `rule0 spec --context-for`, omitting new keys and sections when unused for 100% backward compatibility.
+- **Documentation & Packaging Alignment (`README.md`, `HARNESS_INTEGRATION.md`, `docs/DISTRIBUTION.md` — PR #190, PR #191, closes #187, #188):**
+  - Renamed the `README.md` `## Why This Repo Exists` heading to `## Why This Project Exists` (#187).
+  - Documented bundled `CHANGELOG.md` and `adapters/antigravity/quota_audit.py` in `HARNESS_INTEGRATION.md` and `docs/DISTRIBUTION.md`, along with the isolated wheel smoke checks for `rule0 upgrade-notes --from-version 0.18.0` and `rule0 quota-audit --json` (#188).
+
+### Upgrade Notes
+- **100% backwards-compatible minor release (`0.23.1` → `0.24.0`):** All new `DEC-*.md` frontmatter keys (`alternatives_considered`, `operating_envelope`, `extends`, `supersedes`) and `datasheet:`/`estimate:`/`assumption:` prefixes are strictly optional; existing `DEC-*.md` files and compiled `SPEC_INDEX.md`/`spec_graph.json` outputs remain unchanged unless those fields are used. Upgrade via `pip install -U "rule0==0.24.0"` followed by `rule0 sync --repo-root . --show-upgrade-notes` (or `git -C .rule0 fetch --tags && git -C .rule0 checkout v0.24.0`).
+
 ## 0.23.1 (2026-12-21)
 
 - **PyPI Wheel Asset Bundling for `CHANGELOG.md` & `rule0 quota-audit` (`CAP-008`: `setup.py`, `MANIFEST.in`, `rule0/cli.py`, `skills/session-shutdown-check/SKILL.md`, `adapters/antigravity/skills/start-sdlc-session/SKILL.md`, `README.md`, `.github/workflows/release.yml`, `spec/capabilities/CAP-008.md`, `tests/test_cli.py`, `tests/test_cli_verify.py` — PR #185, closes #184):**
