@@ -67,7 +67,7 @@
 | `DEC-016` | Watermarked PreInvocation Session-Rollover (/compact Fallback) & Cold-Reload Advisory Hints via injectSteps | `accepted` | CAP-001, CAP-002 | doc:spec/capabilities/CAP-001.md, doc:spec/capabilities/CAP-002.md, doc:spec/contracts/CONTRACT-004-hook-protocols.md, doc:spec/decisions/DEC-002.md, doc:spec/decisions/DEC-003.md, doc:spec/decisions/DEC-010.md, issue:151, test:tests/test_guard.py, test:tests/test_guard_context_advisory.py, test:tests/test_guard_hooks.py | Antigravity introduces native host-level context-ceiling rollover prompts or alters the PreInvocation injectSteps.systemMessage JSON wire contract; Prompt-caching economics or frontier-model context degradation curves shift significantly away from the 200k-token rollover baseline |
 | `DEC-017` | Two-Tier Worker-vs-Train Test Selection, Fast spec_first Diff Pre-Filter & Parity Cache, Configurable Stop Cold-Audit Scope, and Session Context-Budget Preflight | `accepted` | CAP-001, CAP-002, CAP-003, CAP-006, CAP-008 | doc:spec/capabilities/CAP-002.md, doc:spec/capabilities/CAP-003.md, doc:spec/capabilities/CAP-006.md, doc:spec/capabilities/CAP-008.md, doc:spec/contracts/CONTRACT-004-hook-protocols.md, doc:standards/SDID.md, doc:standards/WORK_QUEUE_AND_TRAIN.md, issue:168, pr:178, pr:180, test:tests/test_level3_two_tier_verify.py | Non-Python polyglot repositories adopt reverse-import test selection and require declarative test-impact manifests or language-plugin dependency graphs beyond Python AST import resolution; Frontier LLM prompt-caching windows or per-subagent cold-boot overhead drop by >= 10x, eliminating the cost trade-off between per-worker and batch-boundary cold adversarial diff audits |
 | `DEC-018` | Brownfield spec_first One-Way Unspec'd-Node Ratchet, --advise Readiness Probe, and Provisional Capability Scaffolder | `accepted` | CAP-001, CAP-002, CAP-003 | doc:spec/capabilities/CAP-001.md, doc:spec/capabilities/CAP-002.md, doc:spec/capabilities/CAP-003.md, doc:spec/contracts/CONTRACT-005-sdid-frontmatter-and-defrag.md, doc:standards/SDID.md, issue:169, pr:178, pr:179, test:tests/test_spec_brownfield_ratchet.py | Repositories with hundreds of fine-grained microservice nodes require per-team or per-directory unspecd_node_cap budgets rather than a repository-wide cap plus explicit spec_first_legacy_nodes allowlist; Polyglot non-Python test runners standardize a cross-language AST test-discovery manifest that --scaffold-missing-caps can consume alongside Python tests/test_*.py import matching |
-| `DEC-019` | Structured Tradeoff Matrices, Non-Empirical Evidence Prefixes, Operating Envelopes, and Decision Lineage on DEC-*.md | `provisional` | CAP-003 | doc:spec/capabilities/CAP-003.md, doc:spec/contracts/CONTRACT-005-sdid-frontmatter-and-defrag.md, doc:spec/schemas/spec_graph.schema.json, doc:standards/SDID.md, issue:189 | Multi-option hardware/architecture evaluations require numeric scoring weights or multi-dimensional Pareto tables beyond flat {option, status, tradeoffs, rejected_reason} mappings; Downstream audit tooling requires automated cross-node or cross-decision budget-sum aggregation on operating_envelope beyond per-decision flat numeric/unit bounds |
+| `DEC-019` | Structured Tradeoff Matrices, Non-Empirical Evidence Prefixes, Operating Envelopes, and Decision Lineage on DEC-*.md | `accepted` | CAP-003 | doc:spec/capabilities/CAP-003.md, doc:spec/contracts/CONTRACT-005-sdid-frontmatter-and-defrag.md, doc:spec/schemas/spec_graph.schema.json, doc:standards/SDID.md, issue:189, pr:192, pr:193, test:tests/test_spec_dec_019.py | Multi-option hardware/architecture evaluations require numeric scoring weights or multi-dimensional Pareto tables beyond flat {option, status, tradeoffs, rejected_reason} mappings; Downstream audit tooling requires automated cross-node or cross-decision budget-sum aggregation on operating_envelope beyond per-decision flat numeric/unit bounds |
 
 ## Pending Decisions & Open Questions
 
@@ -137,9 +137,9 @@
 | `DEC-018` | `accepted` | Never allow adding a new unspec'd node or increasing the count of capabilities: [] nodes above spec.unspecd_node_cap without failing closed with [SpecUnspecdNodeCap] |
 | `DEC-018` | `accepted` | Never exempt a system_graph.json node that already owns >= 1 CAP-*, DEC-*, or CONTRACT-* spec from spec_first enforcement under spec.unspecd_node_cap or spec.spec_first_legacy_nodes |
 | `DEC-018` | `accepted` | Never overwrite existing CAP-*.md files or emit status: active (instead of status: provisional) stubs from rule0 spec --scaffold-missing-caps |
-| `DEC-019` | `provisional` | Never allow arbitrary nested YAML mappings outside explicit flat_mapping_keys or permit cycles/self-references in extends or supersedes decision lineage |
-| `DEC-019` | `provisional` | Never allow status: accepted DEC-*.md records backed solely by datasheet:, estimate:, or assumption: evidence_refs without at least one concrete verification or traceability reference |
-| `DEC-019` | `provisional` | Never break backwards compatibility for existing DEC-*.md files lacking alternatives_considered, operating_envelope, extends, or supersedes |
+| `DEC-019` | `accepted` | Never allow arbitrary nested YAML mappings outside explicit flat_mapping_keys or permit cycles/self-references in extends or supersedes decision lineage |
+| `DEC-019` | `accepted` | Never allow status: accepted DEC-*.md records backed solely by datasheet:, estimate:, or assumption: evidence_refs without at least one concrete verification or traceability reference |
+| `DEC-019` | `accepted` | Never break backwards compatibility for existing DEC-*.md files lacking alternatives_considered, operating_envelope, extends, or supersedes |
 
 ## Historical PR / Issue Reconstruction Traceability
 
@@ -187,6 +187,8 @@
 | `pr` | `179` | - | DEC-018 |
 | `pr` | `180` | - | DEC-017 |
 | `pr` | `19` | CAP-002, CAP-003 | DEC-002, DEC-006 |
+| `pr` | `192` | - | DEC-019 |
+| `pr` | `193` | - | DEC-019 |
 | `pr` | `20` | CAP-001, CAP-002, CAP-007 | DEC-002, DEC-003, DEC-004, DEC-006 |
 | `pr` | `5` | CAP-001, CAP-002, CAP-003 | DEC-004 |
 | `pr` | `7` | CAP-003 | - |
