@@ -9,6 +9,26 @@ Run this modular workflow when attaching `rule0` to a new repository or an exist
 
 **Core Principle:** Never weaken Rule 0 for new code and never paper over legacy debt with `# rule0-ok: legacy`. Lock every clean module at `0` immediately, block `100%` of new violations on Day 1 via `--check-diff`, and burn down existing debt systematically using one-way ratchets.
 
+## Level-1 Token-Lean Fast Path (`<= 5` Commands, `0` Subagents — Default)
+
+Unless the user explicitly asks for Level 2 (`spec/` + `DOMAIN_PROBES.md`) or Level 3 (`queue` + `train`), execute **only** this 4-command Level-1 fast path in-process:
+
+```bash
+# 1. Install rule0 (or attach .rule0 submodule at v0.21.0) & materialize Level-1 config, hooks, and harness rules:
+pip install "git+https://github.com/rwalsh849/rule0.git@v0.21.0"
+rule0 init --repo-root . --level 1 --harness auto
+
+# 2. Inspect brownfield baseline (rule0 init already writes suggested locked_clean_paths & ratchet_caps):
+rule0 guard --repo-root . --baseline-report --json
+
+# 3. Exclude .agents/ (and .rule0/ if using submodule) from .dockerignore / deploy bundles if applicable.
+
+# 4. Verify in 1 line (VERIFY [OK]: guard=0, diff=..., spec=n/a, tests=...):
+rule0 verify --repo-root . --no-cache
+```
+
+> **Hard Level-1 Stop Rule:** When onboarding at **Level 1**, **STOP** and present the baseline summary once `rule0 verify --repo-root .` passes. Do **NOT** read Level 2/3 standards (`SDID.md`, `WORK_QUEUE_AND_TRAIN.md`, `EXPERIMENT_LEDGER.md`), do **NOT** spawn subagents, and do **NOT** generate `spec/` or `docs/agents/DOMAIN_PROBES.md`.
+
 ---
 
 ## Step 0 — Choose Adoption Scope

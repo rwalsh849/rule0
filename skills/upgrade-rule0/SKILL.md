@@ -1,41 +1,54 @@
 ---
 name: upgrade-rule0
-description: Guided upgrade workflow when bumping a consumer repository's pinned `.rule0` submodule tag: reads `CHANGELOG.md` Upgrade Notes across every intermediate version, prunes bloated `AGENTS.md` prose into Thin-Router pointers, and surfaces opt-in `--advise` recommendations without auto-enabling new gates.
+description: Token-lean guided upgrade workflow when bumping a consumer repository's `rule0` package or `.rule0` submodule tag: extracts ONLY `### Upgrade Notes` sections via `rule0 upgrade-notes`, forbids unsolicited `spec_first`/`DEC-009`/Cold-Subagent retrofits, prunes bloated `AGENTS.md` prose, and verifies in one line with `rule0 verify`.
 ---
 
-# Upgrading `.rule0` Safely (`upgrade-rule0`)
+# Upgrading `rule0` Safely (`upgrade-rule0`)
 
-Run this 4-step workflow whenever bumping a consumer repository's `.rule0` submodule from an older pinned tag `<OLD_TAG>` to `<NEW_TAG>`.
+Run this token-lean 4-step workflow whenever bumping a consumer repository's `rule0` version from `<OLD_TAG>` to `<NEW_TAG>`.
 
-> **Option A (`pip` / `uv` — No Submodule):** Upgrade the package and refresh materialized `.agents/rule0/` assets, managed Git hooks, and recorded harness adapters in place:
+> **Option A (`pip` / `uv` — No Submodule):** Upgrade the package, refresh materialized `.agents/rule0/` assets, managed Git hooks, and recorded harness adapters, and stream intermediate `### Upgrade Notes` in one step:
 > ```bash
-> pip install -U rule0 && rule0 sync --repo-root .
+> pip install -U rule0 && rule0 sync --repo-root . --show-upgrade-notes
 > # or with uv:
-> uv tool upgrade rule0 && rule0 sync --repo-root .
+> uv tool upgrade rule0 && rule0 sync --repo-root . --show-upgrade-notes
 > ```
-> Then follow Steps 1–4 below (reviewing `CHANGELOG.md` `### Upgrade Notes`, running `rule0 guard --repo-root . --advise --json`, and verifying with `rule0 guard --repo-root . --check --no-cache`).
+> Then follow Steps 2–4 below (applying any required migrations, running `rule0 guard --repo-root . --advise --json`, and verifying in one line with `rule0 verify --repo-root . --no-cache`).
+
+## Hard Zero-Bloat Guardrails (Mandatory)
+
+1. **NEVER Read Full `CHANGELOG.md` (`>110 KB`):** Reading all of `CHANGELOG.md` dumps `>30k` historical tokens into context. Always extract **only** intermediate `## <ver>` + `### Upgrade Notes` sections via `rule0 upgrade-notes --from-version <OLD_VER>` (or `rule0 sync --show-upgrade-notes`).
+2. **NEVER Auto-Enable Heavy Gates or Spawn Subagents During Routine Upgrades:** Do **not** auto-enable `spec.workflow_mode: "spec_first"`, do **not** backfill `DEC-009` AST `verification_tests` / `negative_verification_tests` across historical specs, and do **not** spawn Cold Clean-Room Rebuild subagents during a routine `rule0` bump unless the human operator explicitly asks for those migrations.
 
 ---
 
-## Step 1 — Read Every Intermediate `### Upgrade Notes` Section
+## Step 1 — Extract Intermediate `### Upgrade Notes` Only (`< 60` Lines)
 
-Never jump across tags blindly. After checking out `<NEW_TAG>` in `.rule0/`:
+Never jump across tags blindly, and **never** read the full `CHANGELOG.md` file:
 
-1. Read `.rule0/CHANGELOG.md` for **every** version between `<OLD_TAG>` and `<NEW_TAG>` (inclusive).
+1. Extract only the `### Upgrade Notes` subsections between `<OLD_VER>` and `<NEW_VER>`:
+   ```bash
+   # Option A (pip / uv):
+   rule0 upgrade-notes --repo-root . --from-version <OLD_VER> --to-version <NEW_VER>
+   # Option B (.rule0 Git submodule after checking out <NEW_TAG> in .rule0/):
+   python3 .rule0/rule0/cli.py upgrade-notes --repo-root . --from-version <OLD_VER> --to-version <NEW_VER>
+   ```
 2. List any breaking renames, moved adapter rules (e.g., `v0.11.1`'s lean 3-rule `adapters/antigravity/rules/AGENTS.md` + optional `examples/agents-md/level3-sdlc.md`), or changed defaults before touching consumer files. <!-- rule0-version-exempt -->
 
 ---
 
 ## Step 2 — Apply Required Migrations & Thin-Router `AGENTS.md` Audit
 
-1. Apply every required migration noted in `### Upgrade Notes` across the consumer repo (config keys, SDID strings, compiled indexes, adapter snippets).
-2. Check root `AGENTS.md`: replace any duplicated prose summarizing `.rule0/standards/*.md` with 1-line `<trigger> → <pointer>` rows so upgrading `.rule0` **shrinks** always-on context instead of bloating it.
+1. Apply **only** the required migrations noted in `### Upgrade Notes` for the consumer repo's currently adopted Level (config keys, compiled indexes if `spec/` is already present, adapter snippets). Do not escalate a Level-1 repo into Level-2/3 (`spec/`, `spec_first`, `DEC-009` test backfills) unprompted.
+2. Check root `AGENTS.md`: replace any duplicated prose summarizing `standards/*.md` with 1-line `<trigger> → <pointer>` rows so upgrading `rule0` **shrinks** always-on context instead of bloating it.
 
 ---
 
 ## Step 3 — Run the Non-Intrusive Capability Advisor (`--advise`)
 
 ```bash
+rule0 guard --repo-root . --advise --json
+# or with a .rule0 submodule:
 python3 .rule0/rule0/guard.py --repo-root . --advise --json
 ```
 
@@ -43,10 +56,12 @@ Present at most **3 high-signal, repo-specific** opt-in recommendations (e.g., t
 
 ---
 
-## Step 4 — Verify & Stop for Review
+## Step 4 — Verify in One Command & Stop for Review
 
-Run:
+Run the single token-lean verification command (auto-detecting `guard`, `diff`, `spec/` if present, and static `test-audit`):
 ```bash
-python3 .rule0/rule0/guard.py --repo-root . --check --no-cache
+rule0 verify --repo-root . --no-cache
+# or with a .rule0 submodule:
+python3 .rule0/rule0/cli.py verify --repo-root . --no-cache
 ```
-Plus `python3 .rule0/rule0/spec.py --repo-root . --check --check-index-fresh` if the repository uses SDID (`spec/`). Present the migration diff, any `--advise` options, and verification output for human review before committing.
+Present the migration diff, at most 3 `--advise` options, and the 1-line `VERIFY [OK]: ...` summary for human review before committing.
