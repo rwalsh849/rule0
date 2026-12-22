@@ -371,26 +371,12 @@ def _is_claude_rule0_hook_entry(entry: Any) -> bool:
     return isinstance(hooks, list) and any(_is_claude_rule0_hook_item(item) for item in hooks)
 
 
-def _build_claude_hook_entries() -> Dict[str, Dict[str, Any]]:
-    return {
-        "PreToolUse": {
-            "matcher": "Bash",
-            "hooks": [
-                {
-                    "type": "command",
-                    "command": CLAUDE_GUARD_HOOK_COMMAND,
-                }
-            ],
-        },
-        "Stop": {
-            "hooks": [
-                {
-                    "type": "command",
-                    "command": CLAUDE_GUARD_HOOK_COMMAND,
-                }
-            ],
-        },
-    }
+def _build_claude_hook_entries(*, include_pre_edit: bool = False) -> Dict[str, List[Dict[str, Any]]]:
+    cmd_hook = [{"type": "command", "command": CLAUDE_GUARD_HOOK_COMMAND}]
+    pre_entries: List[Dict[str, Any]] = [{"matcher": "Bash", "hooks": list(cmd_hook)}]
+    if include_pre_edit:
+        pre_entries.append({"matcher": "Edit|Write|MultiEdit|NotebookEdit", "hooks": list(cmd_hook)})
+    return {"PreToolUse": pre_entries, "Stop": [{"hooks": list(cmd_hook)}]}
 
 
 def _parse_and_validate_claude_settings(settings_path: Path) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
@@ -418,13 +404,13 @@ def _parse_and_validate_claude_settings(settings_path: Path) -> Tuple[Optional[D
     return data, None
 
 
-def _merge_claude_settings(existing: Dict[str, Any]) -> Dict[str, Any]:
+def _merge_claude_settings(existing: Dict[str, Any], *, include_pre_edit: bool = False) -> Dict[str, Any]:
     merged: Dict[str, Any] = dict(existing)
     existing_hooks = existing.get("hooks")
     hooks_obj: Dict[str, Any] = dict(existing_hooks) if isinstance(existing_hooks, dict) else {}
-    desired_entries = _build_claude_hook_entries()
+    desired_entries = _build_claude_hook_entries(include_pre_edit=include_pre_edit)
 
-    for event_name, desired_entry in desired_entries.items():
+    for event_name, desired_list in desired_entries.items():
         current_list = list(hooks_obj.get(event_name, []))
         new_list: List[Any] = []
         replaced = False
@@ -434,12 +420,12 @@ def _merge_claude_settings(existing: Dict[str, Any]) -> Dict[str, Any]:
                 if other_items:
                     new_list.append({**entry, "hooks": other_items})
                 if not replaced:
-                    new_list.append(desired_entry)
+                    new_list.extend(desired_list)
                     replaced = True
             else:
                 new_list.append(entry)
         if not replaced:
-            new_list.append(desired_entry)
+            new_list.extend(desired_list)
         hooks_obj[event_name] = new_list
 
     merged["hooks"] = hooks_obj
@@ -576,11 +562,14 @@ def _apply_harnesses(
     notes: List[str] = []
 
     if "claude" in harnesses:
+        from rule0._guard_assets import is_pre_edit_context_enforced
+
         settings_path = repo_root / CLAUDE_SETTINGS_RELPATH
         existing, err = _parse_and_validate_claude_settings(settings_path)
         if err is not None or existing is None:
             raise ValueError(err or f"Failed parsing {CLAUDE_SETTINGS_RELPATH}")
-        merged = _merge_claude_settings(existing)
+        include_pre_edit = is_pre_edit_context_enforced(load_config(repo_root))
+        merged = _merge_claude_settings(existing, include_pre_edit=include_pre_edit)
         _atomic_write_text(settings_path, json.dumps(merged, indent=2) + "\n")
         written.append(CLAUDE_SETTINGS_RELPATH)
 

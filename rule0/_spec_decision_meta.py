@@ -5,9 +5,14 @@ Pure Python standard library; depends only on `rule0._spec_yaml`.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
+import os
+from pathlib import Path
 import re
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple, Union
+import sys
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
 from rule0._spec_yaml import (
     SpecGuardError,
@@ -461,3 +466,235 @@ def render_decision_lineage_and_alternatives_index_lines(
                     f"{md_cell_fn(alt['tradeoffs'])} | {md_cell_fn(alt.get('rejected_reason') or '-')} |"
                 )
     return lines
+
+
+_INACTIVE_DECISION_STATUSES: frozenset[str] = frozenset({"superseded", "rejected"})
+_HAZARD_SEVERITY_ORDER: Dict[str, int] = {"critical": 0, "high": 1, "medium": 2, "low": 3}
+
+
+def compute_spec_fingerprint(
+    root: Path,
+    spec_dir: str = "spec",
+    hazards_dir: Optional[str] = None,
+) -> str:
+    """Compute a fast deterministic SHA-256 fingerprint over `spec/` source definitions."""
+    root_res = Path(root).resolve()
+    hasher = hashlib.sha256()
+    try:
+        spec_path = resolve_inside_root(spec_dir, root_res, field="spec_dir", source="SpecFingerprint")
+    except SpecGuardError:
+        return "invalid-spec-dir"
+    roots_to_scan: List[Path] = [spec_path]
+    if hazards_dir:
+        try:
+            haz_path = resolve_inside_root(hazards_dir, root_res, field="hazards_dir", source="SpecFingerprint")
+            if haz_path != spec_path and not haz_path.is_relative_to(spec_path):
+                roots_to_scan.append(haz_path)
+        except SpecGuardError:
+            pass
+    entries: List[str] = []
+    for base_dir in roots_to_scan:
+        if base_dir.is_symlink() or not base_dir.is_dir():
+            continue
+        for sub_name in ("architecture", "schemas", "capabilities", "decisions", "contracts", "hazards"):
+            sub_dir = base_dir / sub_name
+            if sub_dir.is_symlink() or not sub_dir.is_dir():
+                continue
+            for fp in sorted(sub_dir.rglob("*")):
+                if fp.is_symlink() or not fp.is_file():
+                    continue
+                try:
+                    rel = fp.resolve().relative_to(root_res).as_posix()
+                    st = fp.stat()
+                except (OSError, ValueError):
+                    continue
+                entries.append(f"{rel}:{st.st_size}:{st.st_mtime_ns}")
+    hasher.update("\n".join(sorted(entries)).encode("utf-8"))
+    return hasher.hexdigest()
+
+
+def build_reopen_triggers_from_validated(
+    root: Path,
+    validated: Mapping[str, Any],
+    *,
+    targets: Sequence[str] = (),
+    context_builder: Optional[Callable[..., Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """Extract active `DEC-*` and Layer-6 `HAZ-*` `reopen_triggers` from a validated spec (or `--context-for` slice)."""
+    if not validated.get("ok"):
+        return {
+            "ok": False,
+            "errors": list(validated.get("errors") or ()),
+            "spec_dir": validated.get("spec_dir", ""),
+            "targets": [],
+            "count": 0,
+            "trigger_count": 0,
+            "items": [],
+        }
+
+    resolved_targets: List[Dict[str, Any]] = []
+    if targets:
+        if context_builder is None:
+            raise ValueError("context_builder is required when targets are supplied")
+        ctx = context_builder(root, targets, validated, include_bodies=False)
+        if not ctx["ok"]:
+            return {
+                "ok": False,
+                "errors": list(ctx["errors"]),
+                "spec_dir": ctx["spec_dir"],
+                "targets": list(ctx.get("targets") or ()),
+                "count": 0,
+                "trigger_count": 0,
+                "items": [],
+            }
+        resolved_targets = list(ctx.get("targets") or ())
+        dec_source = list(ctx.get("decisions") or ())
+        haz_source = list(ctx.get("hazards") or ())
+    else:
+        dec_source = [dict(v) for _, v in sorted((validated.get("decisions") or {}).items())]
+        haz_source = sorted(
+            (dict(v) for v in (validated.get("hazards") or {}).values()),
+            key=lambda h: (_HAZARD_SEVERITY_ORDER.get(str(h.get("severity") or ""), 99), str(h.get("id") or "")),
+        )
+
+    items: List[Dict[str, Any]] = []
+    for dec in sorted(dec_source, key=lambda d: str(d.get("id") or "")):
+        status = str(dec.get("status") or "").strip()
+        triggers = [str(t) for t in (dec.get("reopen_triggers") or ()) if str(t).strip()]
+        if status in _INACTIVE_DECISION_STATUSES or not triggers:
+            continue
+        items.append(
+            {
+                "kind": "decision",
+                "id": str(dec.get("id") or ""),
+                "title": str(dec.get("title") or ""),
+                "status": status,
+                "path": str(dec.get("path") or ""),
+                "capabilities": list(dec.get("capabilities") or ()),
+                "reopen_triggers": triggers,
+            }
+        )
+
+    for haz in sorted(
+        haz_source,
+        key=lambda h: (_HAZARD_SEVERITY_ORDER.get(str(h.get("severity") or ""), 99), str(h.get("id") or "")),
+    ):
+        triggers = [str(t) for t in (haz.get("reopen_triggers") or ()) if str(t).strip()]
+        if not triggers:
+            continue
+        items.append(
+            {
+                "kind": "hazard",
+                "id": str(haz.get("id") or ""),
+                "title": str(haz.get("title") or ""),
+                "severity": str(haz.get("severity") or ""),
+                "status": str(haz.get("status") or ""),
+                "path": str(haz.get("path") or ""),
+                "affected_nodes": list(haz.get("affected_nodes") or ()),
+                "capabilities": list(haz.get("capabilities") or ()),
+                "reopen_triggers": triggers,
+            }
+        )
+
+    return {
+        "ok": True,
+        "errors": [],
+        "spec_dir": validated["spec_dir"],
+        "targets": resolved_targets,
+        "count": len(items),
+        "trigger_count": sum(len(item["reopen_triggers"]) for item in items),
+        "items": items,
+    }
+
+
+def render_reopen_triggers_markdown(rt_res: Mapping[str, Any]) -> str:
+    """Render a deterministic Markdown summary of active `DEC-*` and `HAZ-*` `reopen_triggers`."""
+    targets = list(rt_res.get("targets") or ())
+    scope_suffix = f" ({', '.join(t['target'] for t in targets)})" if targets else ""
+    lines: List[str] = [f"# Active Reopen Triggers{scope_suffix}", ""]
+    items = list(rt_res.get("items") or ())
+    if not items:
+        lines.append("- None")
+        return "\n".join(lines)
+    for item in items:
+        if item.get("kind") == "hazard":
+            lines.append(
+                f"- `{item['id']}` (`hazard`, `{item['severity']}`, `{item['status']}`) — {item['title']} (`{item['path']}`)"
+            )
+        else:
+            lines.append(
+                f"- `{item['id']}` (`decision`, `{item['status']}`) — {item['title']} (`{item['path']}`)"
+            )
+        for trig in item.get("reopen_triggers") or ():
+            lines.append(f"  - reopen_trigger: {trig}")
+    return "\n".join(lines)
+
+
+def record_cli_context_receipts(
+    repo_root: Path,
+    ctx: Mapping[str, Any],
+    *,
+    spec_dir: str,
+    hazards_dir: Optional[str],
+) -> None:
+    """Best-effort CLI receipt cache inside `<common_gitdir>` when `rule0 spec --context-for` succeeds."""
+    if not ctx.get("ok"):
+        return
+    root = Path(repo_root).resolve()
+    git_entry = root / ".git"
+    if git_entry.is_symlink() or not git_entry.exists():
+        return
+    git_dir: Optional[Path] = None
+    if git_entry.is_dir():
+        git_dir = git_entry.resolve()
+    elif git_entry.is_file():
+        try:
+            lines = git_entry.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            return
+        if lines and lines[0].strip().lower().startswith("gitdir:"):
+            raw_dir = lines[0].split(":", 1)[1].strip()
+            if raw_dir:
+                cand = Path(raw_dir)
+                resolved_cand = cand.resolve() if cand.is_absolute() else (root / cand).resolve()
+                if resolved_cand.is_dir():
+                    git_dir = resolved_cand
+    if git_dir is None:
+        return
+    common_dir = git_dir
+    commondir_file = git_dir / "commondir"
+    if commondir_file.is_file() and not commondir_file.is_symlink():
+        try:
+            raw_common = commondir_file.read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
+            raw_common = ""
+        if raw_common:
+            common_cand = Path(raw_common)
+            resolved_common = common_cand.resolve() if common_cand.is_absolute() else (git_dir / common_cand).resolve()
+            if resolved_common.is_dir():
+                common_dir = resolved_common
+
+    receipt_path = common_dir / "rule0_context_receipts_cli.json"
+    if receipt_path.is_symlink():
+        return
+    fingerprint = compute_spec_fingerprint(root, spec_dir=spec_dir, hazards_dir=hazards_dir)
+    doc: Dict[str, Any] = {"schema_version": 1, "spec_fingerprint": fingerprint, "paths": {}}
+    if receipt_path.is_file():
+        try:
+            loaded = json.loads(receipt_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict) and loaded.get("spec_fingerprint") == fingerprint and isinstance(loaded.get("paths"), dict):
+                doc["paths"] = {str(k): str(v) for k, v in loaded["paths"].items() if isinstance(k, str) and isinstance(v, str)}
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            sys.stderr.write(f"WARNING: resetting corrupt CLI context receipt {receipt_path}: {exc}\n")
+    for entry in ctx.get("targets") or ():
+        if isinstance(entry, Mapping):
+            norm = entry.get("normalized") or entry.get("target")
+            if isinstance(norm, str) and norm.strip():
+                doc["paths"][norm.strip().replace("\\", "/")] = fingerprint
+    try:
+        tmp = receipt_path.with_name(f"{receipt_path.name}.tmp.{os.getpid()}")
+        tmp.write_text(json.dumps(doc, separators=(",", ":"), allow_nan=False), encoding="utf-8")
+        os.replace(tmp, receipt_path)
+    except OSError as exc:
+        sys.stderr.write(f"WARNING: failed saving CLI context receipt {receipt_path}: {exc}\n")
+

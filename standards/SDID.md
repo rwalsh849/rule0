@@ -135,10 +135,11 @@ Before editing a module or resuming work after context compaction, agents can pu
 
 ```bash
 python3 <rule0>/rule0/spec.py --repo-root . --context-for <path_or_id> [--include-bodies] [--json]
+python3 <rule0>/rule0/spec.py --repo-root . --reopen-triggers [--context-for <path_or_id>] [--json]
 ```
 
 - Accepts file paths (matched against node `module_globs` even before a new file exists on disk, or exact `CAP-*` / `DEC-*` / `schema` / `contract` paths) as well as exact node, `CAP-*`, or `DEC-*` IDs (repeatable).
-- Returns only the owning node(s), direct `depends_on` / `dependent_nodes`, `forbidden_deps` (with their `module_globs`) / `forbidden_by`, relevant `CAP-*`, `DEC-*`, `anti_specs`, `pending_decisions` / `open_questions`, and referenced schemas/contracts. Fails closed on unknown targets, path escapes, or invalid spec state.
+- Returns only the owning node(s), direct `depends_on` / `dependent_nodes`, `forbidden_deps` (with their `module_globs`) / `forbidden_by`, relevant `CAP-*`, `DEC-*`, `anti_specs`, `pending_decisions` / `open_questions`, and referenced schemas/contracts. `--reopen-triggers` exports active `DEC-*` and `HAZ-*` falsifiable `reopen_triggers` (repo-wide or scoped to `--context-for`). Fails closed on unknown targets, path escapes, or invalid spec state.
 
 ---
 
@@ -199,7 +200,7 @@ Repositories default to two-stroke exploratory SDID (`spec.workflow_mode: "itera
 - **`"iterative"` (default):** Exploratory two-stroke SDID (explore/measure first, distill and synchronize specs in the same PR or via `spec/pending/` + `--defrag` before promotion). `--check-spec-first` is a clean no-op unless explicitly forced.
 - **`"spec_first"` (opt-in):** Production capabilities must land their design spec (`CAP-*`, `DEC-*`, `CONTRACT-*`, including `status: provisional`) on the base branch **before** implementation begins:
   - `spec.spec_first_tiers` *(optional list of `system_graph.json` tiers, e.g. `["core", "runtime"]`; default `[]` = all tiers)* scopes Spec-First enforcement to high-assurance tiers while leaving exploratory scripts outside `rule0.strict_src_dirs` and exempt tiers unblocked.
-  - `rule0/spec.py --repo-root . --check-spec-first --base-ref <ref>` fails closed with `[SpecFirstMissingSpec]` if the diff against `git merge-base <ref> HEAD` adds new `strict_src_dirs` modules or newly added public top-level functions/classes inside enforced tiers whose owning `CAP-*`/`DEC-*`/`CONTRACT-*` did not already exist at `merge-base` (or attempts to land a brand-new `CAP-*` and its production code in the same diff). Pre-existing `provisional` specs, exempt tiers, and non-`strict_src_dirs` research paths pass cleanly.
+  - `spec.enforce_pre_edit_context` *(optional boolean or `null`; default `null` auto-enables in `spec_first` mode and disables in `iterative` mode)* enforces session-cached `PreToolUse` `--context-for` surfacing (and `[SpecUnmappedTarget]` blocking on unmapped `strict_src_dirs` modules) on file-editing tools and `queue create` / local `gh issue create`, while `rule0/queue.py create` injects `## SDID Context` for all issue types (`feat`, `bug`, `fix`, `ops`) when target files are declared (`DEC-020`).
 
 ### Tighter AST Drift Detection (`--check-api-drift --base-ref <ref>`)
 In addition to newly added top-level public functions/classes and modified `UPPER_SNAKE_CASE` constants, `--check-api-drift` detects inside owned `module_globs`:

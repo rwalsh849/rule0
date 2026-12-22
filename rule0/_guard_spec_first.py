@@ -40,11 +40,11 @@ _FEATURE_ISSUE_LABELS = frozenset(
     {"enhancement", "feature", "type:enhancement", "type:feature", "kind:enhancement", "kind:feature"}
 )
 _NON_FEATURE_ISSUE_LABELS = frozenset(
-    {"bug", "bugfix", "hotfix", "fix", "docs", "documentation", "chore", "dependencies", "test", "tests", "ci"}
+    {"bug", "bugfix", "hotfix", "fix", "ops", "docs", "documentation", "chore", "dependencies", "test", "tests", "ci"}
 )
 _FEATURE_TITLE_RE = re.compile(r"^\s*feat(?:\([^)\n]+\))?!?:\s+", re.IGNORECASE)
 _NON_FEATURE_TITLE_RE = re.compile(
-    r"^\s*(?:fix|bugfix|hotfix|docs|chore|ci|build|test)(?:\([^)\n]+\))?!?:\s+",
+    r"^\s*(?:fix|bugfix|hotfix|ops|docs|chore|ci|build|test)(?:\([^)\n]+\))?!?:\s+",
     re.IGNORECASE,
 )
 

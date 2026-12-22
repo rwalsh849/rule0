@@ -1929,3 +1929,169 @@ def check_cross_repo_gh_leak_guard(
             )
 
     return None
+
+
+_ISSUE_TARGET_PATH_RE = re.compile(r"`([^`\n]+)`")
+
+
+def _extract_issue_body_targets(body: str) -> List[str]:
+    found: List[str] = []
+    in_section = False
+    for line in str(body or "").splitlines():
+        stripped = line.strip()
+        if re.match(r"^#{1,3}\s+target\s+files\b", stripped, re.IGNORECASE):
+            in_section = True
+            continue
+        if in_section and re.match(r"^#{1,3}\s+", stripped):
+            in_section = False
+            continue
+        if in_section or re.match(r"^[-*]\s+\*\*Files:\*\*", stripped, re.IGNORECASE):
+            for match in _ISSUE_TARGET_PATH_RE.findall(stripped):
+                cand = match.strip().strip("`'\"").replace("\\", "/")
+                while cand.startswith("./"):
+                    cand = cand[2:]
+                cand = cand.rstrip("/")
+                if cand and ("/" in cand or "." in cand) and " " not in cand and cand not in found:
+                    found.append(cand)
+            if in_section and stripped.startswith(("-", "*")) and "`" not in stripped:
+                raw_tok = stripped.lstrip("-* ").split()[0] if stripped.lstrip("-* ").strip() else ""
+                cand = raw_tok.strip().strip("`'\"").replace("\\", "/")
+                while cand.startswith("./"):
+                    cand = cand[2:]
+                cand = cand.rstrip("/")
+                if cand and ("/" in cand or "." in cand) and cand not in found:
+                    found.append(cand)
+    return found
+
+
+def _parse_queue_create_targets(tokens: Sequence[str], cur_dir: Path) -> Optional[Tuple[List[str], List[str]]]:
+    """Return ``(direct_files, body_files_or_inline)`` if ``tokens`` invokes ``queue create``, else ``None``."""
+    if not tokens:
+        return None
+    exe = _exe_stem(tokens[0])
+    sub_args: Optional[Sequence[str]] = None
+
+    if exe in ("rule0-queue",):
+        if len(tokens) >= 2 and tokens[1] == "create":
+            sub_args = tokens[2:]
+    elif exe == "rule0":
+        if len(tokens) >= 3 and tokens[1] == "queue" and tokens[2] == "create":
+            sub_args = tokens[3:]
+    elif exe.startswith("python"):
+        idx = 1
+        while idx < len(tokens) and tokens[idx].startswith("-") and tokens[idx] != "-m":
+            idx += 1
+        if idx + 1 < len(tokens) and tokens[idx] == "-m":
+            mod = tokens[idx + 1]
+            rem = tokens[idx + 2 :]
+            if mod == "rule0.queue" and rem and rem[0] == "create":
+                sub_args = rem[1:]
+            elif mod == "rule0.cli" and len(rem) >= 2 and rem[0] == "queue" and rem[1] == "create":
+                sub_args = rem[2:]
+        elif idx < len(tokens) and _exe_stem(tokens[idx]) == "queue" and tokens[idx].replace("\\", "/").endswith("rule0/queue.py"):
+            rem = tokens[idx + 1 :]
+            if rem and rem[0] == "create":
+                sub_args = rem[1:]
+
+    if sub_args is None:
+        return None
+
+    direct_files: List[str] = []
+    inline_bodies: List[str] = []
+    i = 0
+    while i < len(sub_args):
+        tok = sub_args[i]
+        if tok in ("--files", "-f") and i + 1 < len(sub_args):
+            for part in sub_args[i + 1].split(","):
+                p = part.strip()
+                if p:
+                    direct_files.append(p)
+            i += 2
+            continue
+        val_files = _extract_flag_inline_value(tok, ("--files",))
+        if val_files is not None:
+            for part in val_files.split(","):
+                p = part.strip()
+                if p:
+                    direct_files.append(p)
+            i += 1
+            continue
+        if tok in ("--body", "-b") and i + 1 < len(sub_args):
+            inline_bodies.append(sub_args[i + 1])
+            i += 2
+            continue
+        val_body = _extract_flag_inline_value(tok, ("--body", "-b"))
+        if val_body is not None:
+            inline_bodies.append(val_body)
+            i += 1
+            continue
+        i += 1
+
+    extracted = list(direct_files)
+    for text in inline_bodies:
+        for t in _extract_issue_body_targets(text):
+            if t not in extracted:
+                extracted.append(t)
+    return extracted, []
+
+
+def extract_issue_create_targets(
+    cmd_line: str,
+    worktree_dir: Path,
+    *,
+    config: Optional[ProjectConfig] = None,
+    source_root: Optional[Path] = None,
+) -> List[str]:
+    """Extract target file paths from `rule0 queue create` or local `gh issue create` commands."""
+    base_dir = Path(os.path.abspath(str(worktree_dir)))
+    if base_dir.exists():
+        base_dir = base_dir.resolve()
+    source_base = Path(os.path.abspath(str(source_root))).resolve() if source_root is not None and Path(os.path.abspath(str(source_root))).exists() else base_dir
+    cfg = config if config is not None else load_config(source_base)
+    configured_source = _normalize_github_repo_slug(cfg.github_repo) if cfg.github_repo else None
+    local_origin = _resolve_origin_github_repo(source_base)
+    local_slug = configured_source or local_origin
+
+    found: List[str] = []
+    cur_dir = base_dir
+    for _seg_env, tokens, tok_substs in _split_shell_commands_with_env(cmd_line):
+        if not tokens:
+            continue
+        next_dir = _advance_shell_cwd(tokens, cur_dir)
+        if next_dir is not None:
+            cur_dir = next_dir
+            continue
+
+        q_parsed = _parse_queue_create_targets(tokens, cur_dir)
+        if q_parsed is not None:
+            for item in q_parsed[0]:
+                if item not in found:
+                    found.append(item)
+            continue
+
+        if _exe_stem(tokens[0]) == "gh":
+            gh_parsed = _parse_gh_write_cmd(tokens, tok_substs, cur_dir=cur_dir)
+            if gh_parsed is not None and gh_parsed.command_label == "gh issue create":
+                if (
+                    gh_parsed.target_slug is not None
+                    and local_slug is not None
+                    and gh_parsed.target_slug.lower() != local_slug.lower()
+                ):
+                    continue
+                texts = list(gh_parsed.inline_texts)
+                for raw_bf in gh_parsed.body_files:
+                    bf_clean = raw_bf.strip()
+                    if not bf_clean or bf_clean == "-":
+                        continue
+                    bf_path = _resolve_cmd_dir(cur_dir, bf_clean)
+                    if bf_path.is_file():
+                        try:
+                            texts.append(bf_path.read_text(encoding="utf-8", errors="replace"))
+                        except OSError:
+                            pass
+                for text in texts:
+                    for item in _extract_issue_body_targets(text):
+                        if item not in found:
+                            found.append(item)
+    return found
+

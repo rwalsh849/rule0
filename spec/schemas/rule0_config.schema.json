@@ -215,7 +215,8 @@
         "workflow_mode": { "type": "string", "enum": ["iterative", "spec_first"], "default": "iterative" },
         "spec_first_tiers": { "type": "array", "items": { "type": "string" }, "default": [] },
         "unspecd_node_cap": { "type": ["integer", "null"], "minimum": 0, "default": null },
-        "spec_first_legacy_nodes": { "type": "array", "items": { "type": "string", "minLength": 1 }, "default": [] }
+        "spec_first_legacy_nodes": { "type": "array", "items": { "type": "string", "minLength": 1 }, "default": [] },
+        "enforce_pre_edit_context": { "type": ["boolean", "null"], "default": null }
       }
     },
     "test_audit": {

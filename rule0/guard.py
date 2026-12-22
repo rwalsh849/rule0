@@ -40,9 +40,11 @@ if __package__ in (None, ""):
 from rule0._guard_assets import (
     advise_leaf_spec_doc_bloat,
     check_materialized_asset_version_drift,
+    evaluate_pre_edit_context_gate,
     filter_unmapped_new_strict_modules,
     format_claude_hook_response,
     is_claude_hook_payload,
+    is_pre_edit_context_enforced,
     load_turn_baseline,
     normalize_claude_hook_payload,
     resolve_stamp_paths,
@@ -1861,6 +1863,16 @@ def handle_hook_payload(
         )
         if leak_violation:
             return {"decision": "deny", "reason": record_hook_block(hook_root, source="pre_tool_use", reason=leak_violation, config=hook_cfg)}
+
+        pre_edit_violation = evaluate_pre_edit_context_gate(
+            payload,
+            repo_root=root,
+            hook_root=hook_root,
+            config=hook_cfg,
+            cmd_worktree=cmd_worktree,
+        )
+        if pre_edit_violation:
+            return {"decision": "deny", "reason": record_hook_block(hook_root, source="pre_tool_use", reason=pre_edit_violation, config=hook_cfg)}
 
         if is_mutating_release:
             audit_cfg = cfg if audit_root == root else load_config(audit_root)
