@@ -45,9 +45,12 @@ git log --oneline origin/main..HEAD
   Surface any unresolved `pending_decision` ADRs or `open_questions` (active `default_in_code`, `blocking_for`, `options`, and `tracking_issue`) under `Unresolved decisions / pending approvals`, and flag any `strict_src_dirs` modules added since the last `spec/` commit (read-only: `git log -n 1 --format=%H -- <spec_dir>` followed by `git diff --name-only --diff-filter=A <last_spec_commit>..HEAD -- <strict_src_dirs>` plus untracked files).
 - **Antigravity quota & cache efficiency (optional, Antigravity only):** Run:
   ```bash
-  python3 <rule0>/adapters/antigravity/quota_audit.py --hours 5
+  # Option A (pip / uv):
+  rule0 quota-audit --hours 5
+  # Option B (.rule0 Git submodule):
+  python3 <rule0>/rule0/cli.py quota-audit --hours 5
   ```
-  (and optionally `python3 <rule0>/adapters/antigravity/quota_audit.py --include-children` after `/swarm` or subagent waves). Skips cleanly (`exit 0`, `skipped`) on non-Antigravity harnesses. Surface any current context rollover advisory (`>200k` tokens) or high `cache=0` cold-reload share (`>40%` of uncached input, flagging likely two-model Plan–Execute Orchestrator handoffs or short-TTL cache evictions), recommending a fresh-tab rollover with the `Next-Session Handoff Prompt` by default instead of `/compact` (reserve `/compact` strictly for an active mid-wave `/swarm`).
+  (and optionally `rule0 quota-audit --include-children` / `python3 <rule0>/rule0/cli.py quota-audit --include-children` after `/swarm` or subagent waves). Skips cleanly (`exit 0`, `skipped`) on non-Antigravity harnesses. Surface any current context rollover advisory (`>200k` tokens) or high `cache=0` cold-reload share (`>40%` of uncached input, flagging likely two-model Plan–Execute Orchestrator handoffs or short-TTL cache evictions), recommending a fresh-tab rollover with the `Next-Session Handoff Prompt` by default instead of `/compact` (reserve `/compact` strictly for an active mid-wave `/swarm`).
 - Check lingering background tasks, dev servers, simulators, or temporary indices started during the session.
 
 ---

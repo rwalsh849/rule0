@@ -215,6 +215,8 @@ jobs:
             "$RUNNER_TEMP/wheel-smoke-venv/bin/rule0" --version
             "$RUNNER_TEMP/wheel-smoke-venv/bin/rule0" init --level 1 --harness claude,cursor,codex,antigravity
             "$RUNNER_TEMP/wheel-smoke-venv/bin/rule0" check --no-cache
+            "$RUNNER_TEMP/wheel-smoke-venv/bin/rule0" upgrade-notes --from-version 0.18.0
+            "$RUNNER_TEMP/wheel-smoke-venv/bin/rule0" quota-audit --json
           )
 
       - name: Upload attested Python distributions for downstream PyPI job
