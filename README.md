@@ -43,7 +43,7 @@ If your team already uses **OpenSpec**, **GitHub Spec Kit**, or **BMAD** to auth
 
 | Level | Module | Purpose |
 | :--- | :--- | :--- |
-| **Level 1** | `cli.py` | Unified `rule0` CLI entrypoint (`init`, `sync`, 1-line `verify`, `upgrade-notes`, `guard`/`check`, and subcommand dispatch) |
+| **Level 1** | `cli.py` | Unified `rule0` CLI entrypoint (`init`, `sync`, 1-line `verify`, `upgrade-notes`, `quota-audit`, `guard`/`check`, and subcommand dispatch) |
 | **Level 1** | `config.py` | Fail-closed `.agents/rule0.json` loader & schema contract |
 | **Level 1** | `hook_python.py` | Python 3.9 → 3.12 re-exec bootstrap for hook environments |
 | **Level 1** | `guard.py` | AST/diff Rule 0 guard, air-gap, brownfield ratchets, `--baseline-report`, `--advise` |
@@ -64,7 +64,7 @@ If your team already uses **OpenSpec**, **GitHub Spec Kit**, or **BMAD** to auth
 
 ### Option A — Install via `pip` / `uvx` (Recommended — Zero Submodule, 60 Seconds)
 
-Install the unified `rule0` CLI (plus all standalone `rule0-*` console scripts) directly from PyPI — wheels bundle `standards/`, `skills/`, `enforcement/git-hooks/`, and `examples/` for materialized Level-1/2/3 onboarding:
+Install the unified `rule0` CLI (plus all standalone `rule0-*` console scripts) directly from PyPI — wheels bundle `standards/`, `skills/`, `enforcement/git-hooks/`, `examples/`, `CHANGELOG.md`, and `adapters/antigravity/quota_audit.py` for materialized Level-1/2/3 onboarding, `rule0 upgrade-notes`, and `rule0 quota-audit`:
 
 ```bash
 pip install "rule0==0.23.0"

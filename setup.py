@@ -1,8 +1,8 @@
 """Minimal setuptools build hook bundling Option A assets into the wheel without duplicating files in Git.
 
-Copies `standards/`, `skills/`, `enforcement/git-hooks/`, and `examples/` into
-`rule0/_bundled_assets/` inside `build_lib` during wheel/package builds.
-Source distributions include the same directories via `MANIFEST.in`.
+Copies `standards/`, `skills/`, `enforcement/git-hooks/`, `examples/`, `CHANGELOG.md`, and
+`adapters/antigravity/quota_audit.py` into `rule0/_bundled_assets/` inside `build_lib` during
+wheel/package builds. Source distributions include the same paths via `MANIFEST.in`.
 """
 
 from __future__ import annotations
@@ -21,13 +21,17 @@ BUNDLED_ASSET_DIRS: Tuple[str, ...] = (
     "enforcement/git-hooks",
     "examples",
 )
+BUNDLED_ASSET_FILES: Tuple[str, ...] = (
+    "CHANGELOG.md",
+    "adapters/antigravity/quota_audit.py",
+)
 _SKIP_DIR_NAMES = frozenset({"__pycache__", ".git", ".pytest_cache", ".mypy_cache"})
 _SKIP_FILE_NAMES = frozenset({".DS_Store"})
 _SKIP_FILE_SUFFIXES = frozenset({".pyc", ".pyo"})
 
 
 def _iter_asset_files(repo_root: Path) -> List[Path]:
-    """Return sorted relative file paths under all required bundled asset directories."""
+    """Return sorted relative file paths under all required bundled asset directories and files."""
     files: List[Path] = []
     for rel_dir in BUNDLED_ASSET_DIRS:
         src_dir = repo_root / rel_dir
@@ -42,6 +46,13 @@ def _iter_asset_files(repo_root: Path) -> List[Path]:
                 if fname in _SKIP_FILE_NAMES or Path(fname).suffix.lower() in _SKIP_FILE_SUFFIXES:
                     continue
                 files.append((cur_path / fname).relative_to(repo_root))
+    for rel_file in BUNDLED_ASSET_FILES:
+        src_file = repo_root / rel_file
+        if not src_file.is_file():
+            raise FileNotFoundError(
+                f"Required rule0 asset file missing during package build: {rel_file}"
+            )
+        files.append(Path(rel_file))
     return sorted(files)
 
 

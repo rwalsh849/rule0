@@ -6,7 +6,7 @@ Provides:
   - `rule0 upgrade-notes` and `rule0 sync --show-upgrade-notes` surgical `### Upgrade Notes` extraction
   - Zero-duplication subcommand dispatch to all `rule0` CLIs (`guard`/`check`, `stats`, `spec`,
     `test-audit`, `review-pack`/`pr-receipt`, `ledger`, `split-audit`, `queue`, `train`,
-    `worktree`, `bootstrap`)
+    `worktree`, `bootstrap`, `quota-audit`)
   - `rule0 init --level 1|2|3` and `rule0 sync` implementing Option A materialized,
     version-stamped `.agents/rule0/` assets loaded via `importlib.resources.files("rule0")`
     (falling back cleanly to a source/submodule checkout).
@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import importlib.resources
+import importlib.util
 import io
 import json
 import os
@@ -109,6 +110,7 @@ _DELEGATED_DESCRIPTIONS: Tuple[Tuple[str, str], ...] = (
     ("train", "Run rolling `--no-ff` integration train sweeps and promotion gates"),
     ("worktree", "Audit and safely clean merged Git worktrees"),
     ("bootstrap", "Run `SessionStart` worktree status and opt-in safe sync"),
+    ("quota-audit", "Audit Antigravity transcript token quota, context size, and prompt-cache efficiency"),
 )
 _DELEGATED_NAMES: frozenset[str] = frozenset(name for name, _ in _DELEGATED_DESCRIPTIONS)
 
@@ -1101,6 +1103,10 @@ def _resolve_changelog_path(repo_root: Path, explicit_path: Optional[str] = None
     except FileNotFoundError:
         pass
 
+    pkg_changelog = importlib.resources.files("rule0").joinpath("_bundled_assets", "CHANGELOG.md")
+    if pkg_changelog.is_file():
+        return Path(str(pkg_changelog)).resolve()
+
     for fallback in (submodule_changelog, repo_root / "CHANGELOG.md"):
         if fallback.is_file():
             return fallback.resolve()
@@ -1944,6 +1950,19 @@ def _run_sync(args: argparse.Namespace) -> int:
     return 0
 
 
+def _resolve_quota_audit_path() -> Path:
+    rel = Path("adapters") / "antigravity" / "quota_audit.py"
+    pkg_cand = importlib.resources.files("rule0").joinpath("_bundled_assets", *rel.parts)
+    if pkg_cand.is_file():
+        return Path(str(pkg_cand)).resolve()
+    checkout_cand = Path(__file__).resolve().parent.parent / rel
+    if checkout_cand.is_file():
+        return checkout_cand.resolve()
+    raise FileNotFoundError(
+        "Antigravity quota_audit.py not found in packaged _bundled_assets or source checkout."
+    )
+
+
 def _dispatch_delegated(command: str, rest: Sequence[str]) -> int:
     argv_list = list(rest)
     if command == "guard":
@@ -1996,6 +2015,22 @@ def _dispatch_delegated(command: str, rest: Sequence[str]) -> int:
         from rule0 import bootstrap
 
         return bootstrap.main(argv_list)
+    if command == "quota-audit":
+        try:
+            script_path = _resolve_quota_audit_path()
+            mod_name = "rule0_antigravity_quota_audit"
+            mod = sys.modules.get(mod_name)
+            if mod is None or getattr(mod, "__file__", None) != str(script_path):
+                spec_obj = importlib.util.spec_from_file_location(mod_name, script_path)
+                if spec_obj is None or spec_obj.loader is None:
+                    raise ImportError(f"Unable to load quota_audit module from {script_path}")
+                mod = importlib.util.module_from_spec(spec_obj)
+                sys.modules[mod_name] = mod
+                spec_obj.loader.exec_module(mod)
+        except (FileNotFoundError, ImportError, OSError) as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
+        return int(mod.main(argv_list))
     raise ValueError(f"Unknown delegated subcommand: {command!r}")
 
 

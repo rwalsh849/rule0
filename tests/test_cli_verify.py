@@ -10,6 +10,7 @@ import re
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from rule0 import __version__, cli, spec
 
@@ -734,6 +735,44 @@ class TestSurgicalUpgradeNotes(unittest.TestCase):
         self.assertNotIn("## 0.19.0", out)
         self.assertLess(len(out.splitlines()), 60)
         self.assertTrue(re.search(r"^### Upgrade Notes$", out, re.MULTILINE))
+
+    def test_upgrade_notes_resolves_bundled_changelog_when_repo_has_none(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            consumer = root / "consumer"
+            consumer.mkdir()
+            fake_pkg = root / "site_pkg" / "rule0"
+            bundled = fake_pkg / "_bundled_assets"
+            for rel in ("standards", "skills", "enforcement/git-hooks", "examples"):
+                (bundled / rel).mkdir(parents=True)
+            bundled_cl = bundled / "CHANGELOG.md"
+            self._write_sample_changelog(bundled_cl)
+            fake_cli_file = root / "no_checkout" / "rule0" / "cli.py"
+            fake_cli_file.parent.mkdir(parents=True)
+
+            with (
+                patch.object(cli.importlib.resources, "files", return_value=fake_pkg),
+                patch.object(cli, "__file__", str(fake_cli_file)),
+            ):
+                rc, out, err = _run_cli(
+                    ["upgrade-notes", "--repo-root", str(consumer), "--from-version", "1.1.0", "--json"]
+                )
+            self.assertEqual(rc, 0, err)
+            payload = json.loads(out)
+            self.assertEqual(payload["versions"], ["1.3.0", "1.2.0"])
+            self.assertEqual(Path(payload["changelog_path"]).resolve(), bundled_cl.resolve())
+
+            # Fails closed when CHANGELOG.md is missing from both packaged _bundled_assets and consumer repo.
+            bundled_cl.unlink()
+            with (
+                patch.object(cli.importlib.resources, "files", return_value=fake_pkg),
+                patch.object(cli, "__file__", str(fake_cli_file)),
+            ):
+                rc_fail, _out_f, err_fail = _run_cli(
+                    ["upgrade-notes", "--repo-root", str(consumer), "--from-version", "1.1.0"]
+                )
+            self.assertEqual(rc_fail, 1)
+            self.assertIn("ERROR:", err_fail)
 
 
 if __name__ == "__main__":

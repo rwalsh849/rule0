@@ -565,6 +565,7 @@
         "147",
         "167",
         "168",
+        "184",
         "68",
         "72"
       ],
@@ -620,7 +621,7 @@
     "spec/contracts/CONTRACT-005-sdid-frontmatter-and-defrag.md"
   ],
   "coverage": {
-    "issue_count": 32,
+    "issue_count": 33,
     "issues": {
       "111": {
         "capabilities": [
@@ -786,6 +787,12 @@
         "decisions": [
           "DEC-004"
         ]
+      },
+      "184": {
+        "capabilities": [
+          "CAP-008"
+        ],
+        "decisions": []
       },
       "30": {
         "capabilities": [
@@ -988,6 +995,7 @@
       "17",
       "170",
       "18",
+      "184",
       "30",
       "34",
       "35",

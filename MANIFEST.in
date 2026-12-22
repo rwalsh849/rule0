@@ -1,4 +1,5 @@
 include LICENSE NOTICE README.md CHANGELOG.md
+include adapters/antigravity/quota_audit.py
 recursive-include standards *
 recursive-include skills *
 recursive-include enforcement/git-hooks *
