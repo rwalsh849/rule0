@@ -640,7 +640,29 @@ def _check_domain_probes_present(root: Path, violations: List[str]) -> None:
         violations.append(f"[SelfCheckDomainProbes] {DOMAIN_PROBES_RELPATH} must not be empty")
 
 
-def _check_pyproject_cli_scripts(root: Path, violations: List[str]) -> None:
+_ParsedRule0Mod = Tuple[Path, Optional[str], Optional[ast.Module], Optional[Exception]]
+
+
+def _load_rule0_py_modules(root: Path) -> List[_ParsedRule0Mod]:
+    rule0_dir = root / "rule0"
+    if not rule0_dir.is_dir():
+        return []
+    loaded: List[_ParsedRule0Mod] = []
+    for py_file in sorted(rule0_dir.glob("*.py")):
+        try:
+            source = py_file.read_text(encoding="utf-8")
+            tree = ast.parse(source, filename=py_file.name)
+            loaded.append((py_file, source, tree, None))
+        except (OSError, UnicodeDecodeError, SyntaxError) as exc:
+            loaded.append((py_file, None, None, exc))
+    return loaded
+
+
+def _check_pyproject_cli_scripts(
+    root: Path,
+    violations: List[str],
+    parsed_mods: Optional[List[_ParsedRule0Mod]] = None,
+) -> None:
     pyproject_path = root / PYPROJECT_RELPATH
     rule0_dir = root / "rule0"
     if not pyproject_path.is_file() or not rule0_dir.is_dir():
@@ -657,13 +679,12 @@ def _check_pyproject_cli_scripts(root: Path, violations: List[str]) -> None:
         if isinstance(scripts, dict)
         else set()
     )
-    for py_file in sorted(rule0_dir.glob("*.py")):
+    mods = parsed_mods if parsed_mods is not None else _load_rule0_py_modules(root)
+    for py_file, _source, tree, err in mods:
         if py_file.name == "__init__.py" or py_file.name.startswith("_"):
             continue
-        try:
-            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=py_file.name)
-        except (OSError, UnicodeDecodeError, SyntaxError) as exc:
-            violations.append(f"[SelfCheckCLIScripts] Failed parsing rule0/{py_file.name}: {exc}")
+        if err is not None or tree is None:
+            violations.append(f"[SelfCheckCLIScripts] Failed parsing rule0/{py_file.name}: {err}")
             continue
         has_main = any(isinstance(node, ast.FunctionDef) and node.name == "main" for node in tree.body)
         if not has_main:
@@ -676,18 +697,20 @@ def _check_pyproject_cli_scripts(root: Path, violations: List[str]) -> None:
             )
 
 
-def _check_cli_script_sys_path_bootstrap(root: Path, violations: List[str]) -> None:
+def _check_cli_script_sys_path_bootstrap(
+    root: Path,
+    violations: List[str],
+    parsed_mods: Optional[List[_ParsedRule0Mod]] = None,
+) -> None:
     rule0_dir = root / "rule0"
     if not rule0_dir.is_dir():
         return
-    for py_file in sorted(rule0_dir.glob("*.py")):
+    mods = parsed_mods if parsed_mods is not None else _load_rule0_py_modules(root)
+    for py_file, source, tree, err in mods:
         if py_file.name == "__init__.py" or py_file.name.startswith("_"):
             continue
-        try:
-            source = py_file.read_text(encoding="utf-8")
-            tree = ast.parse(source, filename=py_file.name)
-        except (OSError, UnicodeDecodeError, SyntaxError) as exc:
-            violations.append(f"[SelfCheckCLIBootstrap] Failed parsing rule0/{py_file.name}: {exc}")
+        if err is not None or tree is None or source is None:
+            violations.append(f"[SelfCheckCLIBootstrap] Failed parsing rule0/{py_file.name}: {err}")
             continue
         has_main = any(isinstance(node, ast.FunctionDef) and node.name == "main" for node in tree.body)
         if not has_main:
@@ -707,18 +730,20 @@ def _check_cli_script_sys_path_bootstrap(root: Path, violations: List[str]) -> N
 DEFAULT_BRANCH_FALLBACK_MARKER = "rule0-default-branch-fallback"
 
 
-def _check_cli_uses_argparse(root: Path, violations: List[str]) -> None:
+def _check_cli_uses_argparse(
+    root: Path,
+    violations: List[str],
+    parsed_mods: Optional[List[_ParsedRule0Mod]] = None,
+) -> None:
     rule0_dir = root / "rule0"
     if not rule0_dir.is_dir():
         return
-    for py_file in sorted(rule0_dir.glob("*.py")):
+    mods = parsed_mods if parsed_mods is not None else _load_rule0_py_modules(root)
+    for py_file, _source, tree, err in mods:
         if py_file.name == "__init__.py" or py_file.name.startswith("_"):
             continue
-        try:
-            source = py_file.read_text(encoding="utf-8")
-            tree = ast.parse(source, filename=py_file.name)
-        except (OSError, UnicodeDecodeError, SyntaxError) as exc:
-            violations.append(f"[SelfCheckCLIHelp] Failed parsing rule0/{py_file.name}: {exc}")
+        if err is not None or tree is None:
+            violations.append(f"[SelfCheckCLIHelp] Failed parsing rule0/{py_file.name}: {err}")
             continue
         has_main = any(isinstance(node, ast.FunctionDef) and node.name == "main" for node in tree.body)
         if not has_main:
@@ -746,18 +771,19 @@ def _check_cli_uses_argparse(root: Path, violations: List[str]) -> None:
             )
 
 
-def _check_mocked_cli_seam_tests(root: Path, violations: List[str]) -> None:
+def _check_mocked_cli_seam_tests(
+    root: Path,
+    violations: List[str],
+    parsed_mods: Optional[List[_ParsedRule0Mod]] = None,
+) -> None:
     rule0_dir = root / "rule0"
     tests_dir = root / "tests"
     if not rule0_dir.is_dir() or not tests_dir.is_dir():
         return
+    mods = parsed_mods if parsed_mods is not None else _load_rule0_py_modules(root)
     cli_filenames: set[str] = set()
-    for py_file in sorted(rule0_dir.glob("*.py")):
-        if py_file.name == "__init__.py" or py_file.name.startswith("_"):
-            continue
-        try:
-            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=py_file.name)
-        except (OSError, UnicodeDecodeError, SyntaxError):
+    for py_file, _source, tree, err in mods:
+        if py_file.name == "__init__.py" or py_file.name.startswith("_") or err is not None or tree is None:
             continue
         if any(isinstance(node, ast.FunctionDef) and node.name == "main" for node in tree.body):
             cli_filenames.add(py_file.name)
@@ -769,13 +795,16 @@ def _check_mocked_cli_seam_tests(root: Path, violations: List[str]) -> None:
         rel = test_file.relative_to(root).as_posix()
         try:
             source = test_file.read_text(encoding="utf-8")
-            tree = ast.parse(source, filename=rel)
-        except (OSError, UnicodeDecodeError, SyntaxError):
+        except (OSError, UnicodeDecodeError):
             continue
         has_mock_runner = any(m in source for m in mock_markers) or bool(
             re.search(r"patch\([^)]*subprocess", source)
         )
         if not has_mock_runner:
+            continue
+        try:
+            tree = ast.parse(source, filename=rel)
+        except SyntaxError:
             continue
         refs_cli_script = any(
             isinstance(node, ast.Constant)
@@ -805,16 +834,20 @@ def _collect_docstring_node_ids(tree: ast.AST) -> set:
     return ids
 
 
-def _check_no_hardcoded_origin_main(root: Path, violations: List[str]) -> None:
+def _check_no_hardcoded_origin_main(
+    root: Path,
+    violations: List[str],
+    parsed_mods: Optional[List[_ParsedRule0Mod]] = None,
+) -> None:
     rule0_dir = root / "rule0"
     if not rule0_dir.is_dir():
         return
-    for py_file in sorted(rule0_dir.glob("*.py")):
-        try:
-            source = py_file.read_text(encoding="utf-8")
-            tree = ast.parse(source, filename=py_file.name)
-        except (OSError, UnicodeDecodeError, SyntaxError) as exc:
-            violations.append(f"[SelfCheckDefaultBranch] Failed parsing rule0/{py_file.name}: {exc}")
+    mods = parsed_mods if parsed_mods is not None else _load_rule0_py_modules(root)
+    for py_file, source, tree, err in mods:
+        if err is not None or tree is None or source is None:
+            violations.append(f"[SelfCheckDefaultBranch] Failed parsing rule0/{py_file.name}: {err}")
+            continue
+        if "origin/main" not in source:
             continue
         lines = source.splitlines()
         docstring_ids = _collect_docstring_node_ids(tree)
@@ -859,25 +892,33 @@ _CONFIG_SECTION_CLASSES: Tuple[str, ...] = (
 )
 
 
-def _check_config_fields_consumed(root: Path, violations: List[str]) -> None:
+def _check_config_fields_consumed(
+    root: Path,
+    violations: List[str],
+    parsed_mods: Optional[List[_ParsedRule0Mod]] = None,
+) -> None:
     rule0_dir = root / "rule0"
     cfg_path = rule0_dir / "config.py"
     if not cfg_path.is_file():
         return
-    try:
-        cfg_tree = ast.parse(cfg_path.read_text(encoding="utf-8"), filename="config.py")
-    except (OSError, UnicodeDecodeError, SyntaxError) as exc:
-        violations.append(f"[SelfCheckUnusedConfigField] Failed parsing rule0/config.py: {exc}")
+    mods = parsed_mods if parsed_mods is not None else _load_rule0_py_modules(root)
+    cfg_tree: Optional[ast.Module] = None
+    for py_file, _source, tree, err in mods:
+        if py_file.name == "config.py":
+            if err is not None or tree is None:
+                violations.append(f"[SelfCheckUnusedConfigField] Failed parsing rule0/config.py: {err}")
+                return
+            cfg_tree = tree
+            break
+    if cfg_tree is None:
         return
     referenced_attrs: set[str] = set()
     parsed_other = False
-    for py_file in sorted(rule0_dir.glob("*.py")):
+    for py_file, _source, other_tree, err in mods:
         if py_file.name == "config.py":
             continue
-        try:
-            other_tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=py_file.name)
-        except (OSError, UnicodeDecodeError, SyntaxError) as exc:
-            violations.append(f"[SelfCheckUnusedConfigField] Failed parsing rule0/{py_file.name}: {exc}")
+        if err is not None or other_tree is None:
+            violations.append(f"[SelfCheckUnusedConfigField] Failed parsing rule0/{py_file.name}: {err}")
             continue
         parsed_other = True
         for sub in ast.walk(other_tree):
@@ -902,18 +943,22 @@ def _check_config_fields_consumed(root: Path, violations: List[str]) -> None:
                 )
 
 
-def _check_no_unannotated_git_dir(root: Path, violations: List[str]) -> None:
+def _check_no_unannotated_git_dir(
+    root: Path,
+    violations: List[str],
+    parsed_mods: Optional[List[_ParsedRule0Mod]] = None,
+) -> None:
     rule0_dir = root / "rule0"
     if not rule0_dir.is_dir():
         return
-    for py_file in sorted(rule0_dir.glob("*.py")):
+    mods = parsed_mods if parsed_mods is not None else _load_rule0_py_modules(root)
+    for py_file, source, tree, err in mods:
         if py_file.name == "_guard_hooks.py":
             continue
-        try:
-            source = py_file.read_text(encoding="utf-8")
-            tree = ast.parse(source, filename=py_file.name)
-        except (OSError, UnicodeDecodeError, SyntaxError) as exc:
-            violations.append(f"[SelfCheckGitCommonDir] Failed parsing rule0/{py_file.name}: {exc}")
+        if err is not None or tree is None or source is None:
+            violations.append(f"[SelfCheckGitCommonDir] Failed parsing rule0/{py_file.name}: {err}")
+            continue
+        if "--git-dir" not in source:
             continue
         lines = source.splitlines()
         docstring_ids = _collect_docstring_node_ids(tree)
@@ -973,16 +1018,17 @@ def audit_repo(repo_root: Path, config: Any) -> List[str]:
         _check_repo_wide_version_pins(root, expected_tag, violations)
         _check_git_release_tags(root, expected_tag, ver_tuple, violations)
 
+    parsed_mods = _load_rule0_py_modules(root)
     _check_layout_parity(root, violations)
     _check_config_schema_parity(root, violations)
     _check_spec_graph_schemas(root, violations)
     _check_ci_workflow_hygiene_and_parity(root, violations)
     _check_domain_probes_present(root, violations)
-    _check_pyproject_cli_scripts(root, violations)
-    _check_cli_script_sys_path_bootstrap(root, violations)
-    _check_cli_uses_argparse(root, violations)
-    _check_mocked_cli_seam_tests(root, violations)
-    _check_config_fields_consumed(root, violations)
-    _check_no_hardcoded_origin_main(root, violations)
-    _check_no_unannotated_git_dir(root, violations)
+    _check_pyproject_cli_scripts(root, violations, parsed_mods)
+    _check_cli_script_sys_path_bootstrap(root, violations, parsed_mods)
+    _check_cli_uses_argparse(root, violations, parsed_mods)
+    _check_mocked_cli_seam_tests(root, violations, parsed_mods)
+    _check_config_fields_consumed(root, violations, parsed_mods)
+    _check_no_hardcoded_origin_main(root, violations, parsed_mods)
+    _check_no_unannotated_git_dir(root, violations, parsed_mods)
     return violations

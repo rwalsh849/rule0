@@ -37,6 +37,10 @@ def _git_env() -> dict[str, str]:
     env = dict(os.environ)
     env["GIT_TERMINAL_PROMPT"] = "0"
     env["GCM_INTERACTIVE"] = "never"
+    env.setdefault("GIT_AUTHOR_NAME", "Test")
+    env.setdefault("GIT_AUTHOR_EMAIL", "t@example.com")
+    env.setdefault("GIT_COMMITTER_NAME", "Test")
+    env.setdefault("GIT_COMMITTER_EMAIL", "t@example.com")
     return env
 
 
@@ -604,8 +608,10 @@ def _seed_guard_backstop_repo(
         labels=["enhancement", "greenlit:cloud"],
     )
     _git(root, "init", "-b", "main")
+    _git(root, "config", "user.name", "Test")
+    _git(root, "config", "user.email", "t@example.com")
     _git(root, "add", ".")
-    _git(root, "-c", "user.name=Test", "-c", "user.email=t@example.com", "commit", "-m", "chore: baseline repo")
+    _git(root, "commit", "-m", "chore: baseline repo")
 
 
 class TestGuardSpecFirstPrBackstop(unittest.TestCase):
