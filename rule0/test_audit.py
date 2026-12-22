@@ -150,6 +150,31 @@ def _build_summary(
     }
 
 
+def _collect_isolated_target_top_names(
+    sr_res: Path,
+    test_dirs: Sequence[Path],
+    selected_files: Optional[Sequence[Path]],
+    extra_sys_paths: Sequence[Path],
+) -> set[str]:
+    names: set[str] = set()
+    scan_roots: List[Path] = [sr_res, *[Path(p).resolve() for p in extra_sys_paths], *[Path(d).resolve() for d in test_dirs]]
+    if selected_files is not None:
+        scan_roots.extend(Path(sf).resolve().parent for sf in selected_files)
+    for base in scan_roots:
+        if not base.is_dir():
+            continue
+        try:
+            entries = list(base.iterdir())
+        except OSError:
+            continue
+        for ent in entries:
+            if ent.is_file() and ent.suffix == ".py" and ent.stem != "__init__":
+                names.add(ent.stem)
+            elif ent.is_dir() and (ent / "__init__.py").is_file():
+                names.add(ent.name)
+    return names
+
+
 def run_unittest_timed(
     test_dirs: Sequence[Path],
     *,
@@ -160,11 +185,30 @@ def run_unittest_timed(
 ) -> Tuple[List[TestTiming], Dict[str, Any]]:
     """Discover and execute `unittest` suites while recording per-test durations."""
     saved_sys_path = list(sys.path)
+    sr_res_opt = start_root.resolve() if start_root is not None else None
+    isolate_modules = sr_res_opt is not None and sr_res_opt != Path(__file__).resolve().parent.parent
+    evicted_modules: Dict[str, Any] = {}
+    if isolate_modules and sr_res_opt is not None:
+        target_tops = _collect_isolated_target_top_names(sr_res_opt, test_dirs, selected_files, extra_sys_paths)
+        for mod_key in list(sys.modules.keys()):
+            top_k = mod_key.split(".", 1)[0]
+            if top_k not in target_tops or top_k in sys.stdlib_module_names:
+                continue
+            mod_obj = sys.modules.get(mod_key)
+            mod_file = getattr(mod_obj, "__file__", None) if mod_obj is not None else None
+            if isinstance(mod_file, str) and mod_file:
+                try:
+                    if Path(mod_file).resolve().is_relative_to(sr_res_opt):
+                        continue
+                except OSError:
+                    pass
+            evicted_modules[mod_key] = sys.modules.pop(mod_key)
+
     for extra_p in reversed(list(extra_sys_paths)):
         ep_str = str(Path(extra_p).resolve())
         if ep_str not in sys.path:
             sys.path.insert(0, ep_str)
-    root_str = str(start_root.resolve()) if start_root is not None else None
+    root_str = str(sr_res_opt) if sr_res_opt is not None else None
     if root_str is not None and root_str not in sys.path:
         sys.path.insert(0, root_str)
 
@@ -179,16 +223,15 @@ def run_unittest_timed(
                 if not sf_res.is_file():
                     raise FileNotFoundError(f"Selected test file does not exist: {sf_res}")
                 top_level_sf: Optional[str] = None
-                if start_root is not None:
-                    sr_res = start_root.resolve()
+                if sr_res_opt is not None:
                     cur_parent = sf_res.parent
                     has_pkg = False
-                    while cur_parent != sr_res and cur_parent.is_relative_to(sr_res):
+                    while cur_parent != sr_res_opt and cur_parent.is_relative_to(sr_res_opt):
                         if (cur_parent / "__init__.py").is_file():
                             has_pkg = True
                         cur_parent = cur_parent.parent
-                    if has_pkg and sf_res.is_relative_to(sr_res):
-                        top_level_sf = str(sr_res)
+                    if has_pkg and sf_res.is_relative_to(sr_res_opt):
+                        top_level_sf = str(sr_res_opt)
                 discovered_sf = loader.discover(
                     start_dir=str(sf_res.parent),
                     pattern=sf_res.name,
@@ -201,11 +244,10 @@ def run_unittest_timed(
                 if not td_res.is_dir():
                     raise FileNotFoundError(f"Test directory does not exist: {td_res}")
                 top_level: Optional[str] = None
-                if start_root is not None and (td_res / "__init__.py").is_file():
-                    sr_res = start_root.resolve()
+                if sr_res_opt is not None and (td_res / "__init__.py").is_file():
                     try:
-                        td_res.relative_to(sr_res)
-                        top_level = str(sr_res)
+                        td_res.relative_to(sr_res_opt)
+                        top_level = str(sr_res_opt)
                     except ValueError:
                         top_level = None
                 discovered = loader.discover(start_dir=str(td_res), pattern=pattern, top_level_dir=top_level)
@@ -213,6 +255,16 @@ def run_unittest_timed(
         master_suite.run(result)
     finally:
         sys.path[:] = saved_sys_path
+        if isolate_modules and sr_res_opt is not None:
+            for mod_key, mod_obj in list(sys.modules.items()):
+                mod_file = getattr(mod_obj, "__file__", None) if mod_obj is not None else None
+                if isinstance(mod_file, str) and mod_file:
+                    try:
+                        if Path(mod_file).resolve().is_relative_to(sr_res_opt):
+                            sys.modules.pop(mod_key, None)
+                    except OSError:
+                        pass
+            sys.modules.update(evicted_modules)
 
     elapsed = max(0.0, time.perf_counter() - t0)
     failure_messages: List[str] = []

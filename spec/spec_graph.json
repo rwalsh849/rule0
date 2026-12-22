@@ -268,32 +268,32 @@
     {
       "anti_spec": "Never allow rule0.cold_audit_scope='default_branch_and_train' to suppress deterministic AST, diff, or spec_first checks on Stop — it governs only the post-gate LLM cold-review bounce prompt",
       "decision_id": "DEC-017",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never allow the spec_first diff pre-filter or rule0_spec_parity_cache.json to bypass validation when spec/** files changed, when new strict_src_dirs modules or top-level public symbols were added, or when --no-cache / use_cache=False is requested",
       "decision_id": "DEC-017",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never allow train.worker_verify_mode='targeted' to skip or weaken full-suite and cold --no-cache validation inside rule0/train.py batch sweeps or --promote-main promotion gates",
       "decision_id": "DEC-017",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never allow adding a new unspec'd node or increasing the count of capabilities: [] nodes above spec.unspecd_node_cap without failing closed with [SpecUnspecdNodeCap]",
       "decision_id": "DEC-018",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never exempt a system_graph.json node that already owns >= 1 CAP-*, DEC-*, or CONTRACT-* spec from spec_first enforcement under spec.unspecd_node_cap or spec.spec_first_legacy_nodes",
       "decision_id": "DEC-018",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never overwrite existing CAP-*.md files or emit status: active (instead of status: provisional) stubs from rule0 spec --scaffold-missing-caps",
       "decision_id": "DEC-018",
-      "status": "provisional"
+      "status": "accepted"
     }
   ],
   "capabilities": [
@@ -858,7 +858,7 @@
         "decisions": []
       }
     },
-    "pr_count": 10,
+    "pr_count": 13,
     "prs": {
       "1": {
         "capabilities": [
@@ -892,6 +892,25 @@
           "DEC-004",
           "DEC-005",
           "DEC-006"
+        ]
+      },
+      "178": {
+        "capabilities": [],
+        "decisions": [
+          "DEC-017",
+          "DEC-018"
+        ]
+      },
+      "179": {
+        "capabilities": [],
+        "decisions": [
+          "DEC-018"
+        ]
+      },
+      "180": {
+        "capabilities": [],
+        "decisions": [
+          "DEC-017"
         ]
       },
       "19": {
@@ -986,6 +1005,9 @@
       "10",
       "14",
       "15",
+      "178",
+      "179",
+      "180",
       "19",
       "20",
       "5",
@@ -1682,9 +1704,17 @@
         "doc:spec/contracts/CONTRACT-004-hook-protocols.md",
         "doc:standards/SDID.md",
         "doc:standards/WORK_QUEUE_AND_TRAIN.md",
-        "issue:168"
+        "issue:168",
+        "pr:178",
+        "pr:180",
+        "test:tests/test_level3_two_tier_verify.py"
       ],
       "id": "DEC-017",
+      "negative_verification_tests": [
+        "tests/test_level3_two_tier_verify.py::TestAffectedByDiffAndWorkerVerifyTier::test_shared_helper_change_and_missing_base_ref_fail_closed",
+        "tests/test_level3_two_tier_verify.py::TestDec017ConfigValidation::test_invalid_dec017_config_fields_fail_closed",
+        "tests/test_level3_two_tier_verify.py::TestSpecFirstPrefilterParityCacheStopScopeAndSessionBudget::test_spec_first_prefilter_skips_validate_spec_on_internal_edit_and_populates_parity_cache"
+      ],
       "path": "spec/decisions/DEC-017.md",
       "reopen_triggers": [
         "Non-Python polyglot repositories adopt reverse-import test selection and require declarative test-impact manifests or language-plugin dependency graphs beyond Python AST import resolution",
@@ -1693,9 +1723,18 @@
       "source_issues": [
         "168"
       ],
-      "source_prs": [],
-      "status": "provisional",
-      "title": "Two-Tier Worker-vs-Train Test Selection, Fast spec_first Diff Pre-Filter & Parity Cache, Configurable Stop Cold-Audit Scope, and Session Context-Budget Preflight"
+      "source_prs": [
+        "178",
+        "180"
+      ],
+      "status": "accepted",
+      "title": "Two-Tier Worker-vs-Train Test Selection, Fast spec_first Diff Pre-Filter & Parity Cache, Configurable Stop Cold-Audit Scope, and Session Context-Budget Preflight",
+      "verification_tests": [
+        "tests/test_level3_two_tier_verify.py::TestAffectedByDiffAndWorkerVerifyTier::test_transitive_reverse_import_selection_and_targeted_worker_verify",
+        "tests/test_level3_two_tier_verify.py::TestDec017ConfigValidation::test_valid_dec017_config_fields_load_cleanly",
+        "tests/test_level3_two_tier_verify.py::TestSpecFirstPrefilterParityCacheStopScopeAndSessionBudget::test_spec_first_prefilter_skips_validate_spec_on_internal_edit_and_populates_parity_cache",
+        "tests/test_level3_two_tier_verify.py::TestSpecFirstPrefilterParityCacheStopScopeAndSessionBudget::test_stop_cold_audit_scope_and_session_budget_preflight"
+      ]
     },
     {
       "anti_specs": [
@@ -1714,9 +1753,17 @@
         "doc:spec/capabilities/CAP-003.md",
         "doc:spec/contracts/CONTRACT-005-sdid-frontmatter-and-defrag.md",
         "doc:standards/SDID.md",
-        "issue:169"
+        "issue:169",
+        "pr:178",
+        "pr:179",
+        "test:tests/test_spec_brownfield_ratchet.py"
       ],
       "id": "DEC-018",
+      "negative_verification_tests": [
+        "tests/test_spec_brownfield_ratchet.py::TestBrownfieldSpecFirstConfig::test_config_rejects_boolean_or_negative_unspecd_node_cap_fail_closed",
+        "tests/test_spec_brownfield_ratchet.py::TestBrownfieldSpecFirstRatchetAndScaffolder::test_cap_exceeded_invalid_legacy_node_and_already_specd_legacy_node_fail_closed",
+        "tests/test_spec_brownfield_ratchet.py::TestBrownfieldSpecFirstRatchetAndScaffolder::test_profile_b_monorepo_advise_and_scaffold_missing_caps_end_to_end"
+      ],
       "path": "spec/decisions/DEC-018.md",
       "reopen_triggers": [
         "Repositories with hundreds of fine-grained microservice nodes require per-team or per-directory unspecd_node_cap budgets rather than a repository-wide cap plus explicit spec_first_legacy_nodes allowlist",
@@ -1725,9 +1772,17 @@
       "source_issues": [
         "169"
       ],
-      "source_prs": [],
-      "status": "provisional",
-      "title": "Brownfield spec_first One-Way Unspec'd-Node Ratchet, --advise Readiness Probe, and Provisional Capability Scaffolder"
+      "source_prs": [
+        "178",
+        "179"
+      ],
+      "status": "accepted",
+      "title": "Brownfield spec_first One-Way Unspec'd-Node Ratchet, --advise Readiness Probe, and Provisional Capability Scaffolder",
+      "verification_tests": [
+        "tests/test_spec_brownfield_ratchet.py::TestBrownfieldSpecFirstConfig::test_config_loads_valid_ratchet_fields_and_deduplicates_legacy_nodes",
+        "tests/test_spec_brownfield_ratchet.py::TestBrownfieldSpecFirstRatchetAndScaffolder::test_profile_a_ratchet_exempts_legacy_node_while_enforcing_specd_sibling_and_new_node_block",
+        "tests/test_spec_brownfield_ratchet.py::TestBrownfieldSpecFirstRatchetAndScaffolder::test_profile_b_monorepo_advise_and_scaffold_missing_caps_end_to_end"
+      ]
     }
   ],
   "nodes": [

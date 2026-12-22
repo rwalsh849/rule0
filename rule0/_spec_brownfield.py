@@ -234,6 +234,15 @@ def build_spec_first_unspecd_advice(
         spec_path = resolve_inside_root(cfg.spec.spec_dir, root, field="spec_dir", source="advise")
     except SpecGuardError:
         return None
+    caps_dir = spec_path / "capabilities"
+    is_spec_first_or_full_sdid = (
+        cfg.spec.workflow_mode == "spec_first"
+        or cfg.spec.unspecd_node_cap is not None
+        or bool(cfg.spec.spec_first_legacy_nodes)
+        or (caps_dir.is_dir() and not caps_dir.is_symlink())
+    )
+    if not is_spec_first_or_full_sdid:
+        return None
     graph_file = spec_path / "architecture" / "system_graph.json"
     if not graph_file.is_file():
         return None
@@ -246,7 +255,6 @@ def build_spec_first_unspecd_advice(
         return None
 
     owner_caps_by_node: Dict[str, Set[str]] = {}
-    caps_dir = spec_path / "capabilities"
     if caps_dir.is_dir() and not caps_dir.is_symlink():
         for cap_fp in sorted(caps_dir.glob("CAP-*.md")):
             if cap_fp.is_symlink() or not cap_fp.is_file():
