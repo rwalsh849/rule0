@@ -27,7 +27,7 @@ from rule0._spec_pending import (
     compute_merge_base_diff_sha256,
     resolve_pending_dir,
 )
-from rule0._spec_yaml import SpecGuardError, parse_yaml_subset_frontmatter
+from rule0._spec_yaml import DEC_FLAT_MAPPING_KEYS, SpecGuardError, parse_yaml_subset_frontmatter
 from rule0.config import ProjectConfig
 from rule0.spec import (
     audit_accepted_spec_amendments,
@@ -594,7 +594,11 @@ def _detect_anti_spec_and_hazard_tampering(
         if old_text is None:
             continue
         try:
-            old_parsed = parse_yaml_subset_frontmatter(old_text, source=f"{merge_base_sha[:12]}:{lookup_old}")
+            old_parsed = parse_yaml_subset_frontmatter(
+                old_text,
+                source=f"{merge_base_sha[:12]}:{lookup_old}",
+                flat_mapping_keys=DEC_FLAT_MAPPING_KEYS if is_dec else (),
+            )
         except SpecGuardError:
             continue
         old_anti = list(old_parsed.frontmatter.get("anti_specs") or ())
@@ -624,7 +628,11 @@ def _detect_anti_spec_and_hazard_tampering(
         if new_text is None:
             continue
         try:
-            new_parsed = parse_yaml_subset_frontmatter(new_text, source=new_p)
+            new_parsed = parse_yaml_subset_frontmatter(
+                new_text,
+                source=new_p,
+                flat_mapping_keys=DEC_FLAT_MAPPING_KEYS if is_dec else (),
+            )
         except SpecGuardError:
             continue
 

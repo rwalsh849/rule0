@@ -15,6 +15,7 @@ import tempfile
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from rule0._spec_yaml import (
+    DEC_FLAT_MAPPING_KEYS,
     SpecGuardError,
     ensure_path_inside_root,
     normalize_ref_list,
@@ -86,6 +87,9 @@ _PENDING_TYPED_EVIDENCE_PREFIXES: Tuple[str, ...] = (
     "doc:",
     "test:",
     "audit:",
+    "datasheet:",
+    "estimate:",
+    "assumption:",
 )
 _PENDING_ISSUE_OR_PR_RE = re.compile(r"^(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#?([1-9][0-9]*)$")
 _PENDING_TICKET_KEY_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*-[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*$")
@@ -259,6 +263,10 @@ def _validate_pending_evidence_refs(refs: Sequence[str], *, root: Path, source: 
                 errs.append(
                     f"[SpecPendingFragment] {source}: invalid commit evidence_ref {ref!r} (expected 7-40 hex chars)"
                 )
+        elif ref.startswith(("datasheet:", "estimate:", "assumption:")):
+            prefix, raw_val = ref.split(":", 1)
+            if not raw_val.strip():
+                errs.append(f"[SpecPendingFragment] {source}: empty reference in {prefix} evidence_ref {ref!r}")
         else:
             prefix, rel_target = ref.split(":", 1)
             rel_target = rel_target.strip()
@@ -414,7 +422,11 @@ def _simulate_merge_order_target_mutations(
         try:
             t_path = resolve_inside_root(t_rel, root, field="target", source="pending_fragments")
             orig_text = t_path.read_text(encoding="utf-8")
-            parsed = parse_yaml_subset_frontmatter(orig_text, source=t_rel)
+            parsed = parse_yaml_subset_frontmatter(
+                orig_text,
+                source=t_rel,
+                flat_mapping_keys=DEC_FLAT_MAPPING_KEYS if t_kind == "decision" else (),
+            )
             init_map: Dict[str, List[str]] = {}
             cur_map: Dict[str, List[str]] = {}
             for field_name in _TARGET_KIND_SUPPORTED_FIELDS[t_kind]:
@@ -770,7 +782,8 @@ def _rewrite_yaml_frontmatter_lists(
 ) -> Tuple[str, bool]:
     """Surgically rewrite modified YAML-subset frontmatter list fields (0/2-indented block & inline `[...]`)."""
     cleaned = text[1:] if text.startswith("\ufeff") else text
-    parse_yaml_subset_frontmatter(cleaned, source=source)
+    flat_keys = DEC_FLAT_MAPPING_KEYS if Path(source).name.startswith("DEC-") else ()
+    parse_yaml_subset_frontmatter(cleaned, source=source, flat_mapping_keys=flat_keys)
     lines = cleaned.splitlines()
     close_idx = next(i for i in range(1, len(lines)) if lines[i].rstrip() == "---")
     fm_lines = list(lines[1:close_idx])
@@ -835,7 +848,7 @@ def _rewrite_yaml_frontmatter_lists(
     if not changed:
         return text, False
     new_text = "\n".join(["---", *fm_lines, "---", *body_lines]) + ("\n" if had_trailing_nl else "")
-    parse_yaml_subset_frontmatter(new_text, source=source)
+    parse_yaml_subset_frontmatter(new_text, source=source, flat_mapping_keys=flat_keys)
     return new_text, True
 
 

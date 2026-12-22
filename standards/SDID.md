@@ -39,7 +39,7 @@ spec/
 
 ## 3. Layer Contracts & YAML-Subset Frontmatter
 
-`rule0/spec.py` parses frontmatter using a strict, fail-closed pure-stdlib YAML-subset parser (flat `key: value` pairs, quoted/unquoted scalars, `[a, b]` inline lists, and `- item` block lists; no nested mappings, no tabs, no unclosed fences).
+`rule0/spec.py` parses frontmatter using a strict, fail-closed pure-stdlib YAML-subset parser (flat `key: value` pairs, quoted/unquoted scalars, `[a, b]` inline lists, `- item` block lists, lists of flat mappings, and opt-in 1-level `flat_mapping_keys` such as `operating_envelope` on `DEC-*.md`; no arbitrary nested mappings, no tabs, no unclosed fences).
 
 ### Layer 1 — `spec/architecture/system_graph.json`
 - JSON object containing a non-empty `nodes` list.
@@ -73,10 +73,12 @@ spec/
     - `issue:<ref>`: positive integer, `owner/repo#N`, or alphanumeric ticket key (e.g., `ENG-142`, `LOCAL-1`, `bd-a1b2`).
     - `commit:<sha>`: 7–40 hex characters.
     - `doc:<rel_path>`, `test:<rel_path>`, `audit:<rel_path>`: must resolve strictly inside `--repo-root` and exist on disk.
+    - `datasheet:<ref>`, `estimate:<ref>`, `assumption:<ref>`: non-empirical external specs, estimates, or assumptions (non-empty after `:`). `status: accepted` ADRs MUST carry at least one concrete traceability/verification ref (`run:`, `test:`, `doc:`, `audit:`, `pr:`, `issue:`, `commit:`, or legacy `run_id`) and cannot rely solely on non-empirical refs.
   - `reopen_triggers` (non-empty list of concrete, falsifiable conditions that invalidate the decision)
   - `anti_specs` (list of explicitly rejected approaches/parameters that must NOT be rebuilt)
   - `capabilities` (list of `CAP-*` IDs, symmetric with `CAP.decisions`)
   - `source_issues`, `source_prs` (lists of issue/PR numbers/IDs)
+  - Optional tradeoff, envelope & lineage metadata (`DEC-019`): `alternatives_considered` (list of `{option, status, tradeoffs, rejected_reason?}`), `operating_envelope` (1-level flat mapping of constraint keys to finite numbers or non-empty strings), and `extends` / `supersedes` (acyclic `DEC-*` ID lists surfaced in `spec_graph.json`, `SPEC_INDEX.md`, and `--context-for`).
   - Optional `verification_tests` (list of repo-relative existing test paths or Python AST node IDs `file.py::...::test_fn`, validated for path confinement and on-disk/AST existence with `[SpecMissingVerificationTest]`; required non-empty when transitioning `status: provisional -> accepted` across `--base-ref`) and `negative_verification_tests` (node IDs verified via Python AST to contain negative/rejection assertions; required non-empty on `provisional -> accepted` transitions for `DEC-*` with non-empty `anti_specs`, while preserving backwards compatibility with already-`accepted` legacy ADRs).
 - **Pending decisions & open questions (fail-closed anti-bloat fields):**
   - Use `status: pending_decision` for an entire unresolved ADR, or add optional `open_questions` (list of flat mapping entries) on any `DEC-*.md` (e.g., an `accepted` ADR carrying 1–2 unresolved `ASK_USER` choices).
