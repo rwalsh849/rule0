@@ -10,7 +10,7 @@
 
 ### Option A — `pip` / `uvx` CLI Setup (Recommended — Zero Submodule, 60 Seconds)
 
-Install the unified pure-stdlib `rule0` CLI (plus standalone `rule0-guard`, `rule0-test-audit`, `rule0-spec`, `rule0-review-pack`, `rule0-ledger`, `rule0-split-audit`, `rule0-queue`, `rule0-train`, `rule0-worktree`, and `rule0-bootstrap` console scripts) directly from PyPI — wheels bundle `standards/`, `skills/`, `enforcement/git-hooks/`, and `examples/` for Option A materialized onboarding:
+Install the unified pure-stdlib `rule0` CLI (plus standalone `rule0-guard`, `rule0-test-audit`, `rule0-spec`, `rule0-review-pack`, `rule0-ledger`, `rule0-split-audit`, `rule0-queue`, `rule0-train`, `rule0-worktree`, and `rule0-bootstrap` console scripts) directly from PyPI — wheels bundle `standards/`, `skills/`, `enforcement/git-hooks/`, `examples/`, `CHANGELOG.md`, and `adapters/antigravity/quota_audit.py` for Option A materialized onboarding, `rule0 upgrade-notes`, and `rule0 quota-audit`:
 
 ```bash
 pip install "rule0==0.23.1"
