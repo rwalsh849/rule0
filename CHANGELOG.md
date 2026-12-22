@@ -2,6 +2,16 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
+## 0.23.1 (2026-12-21)
+
+- **PyPI Wheel Asset Bundling for `CHANGELOG.md` & `rule0 quota-audit` (`CAP-008`: `setup.py`, `MANIFEST.in`, `rule0/cli.py`, `skills/session-shutdown-check/SKILL.md`, `adapters/antigravity/skills/start-sdlc-session/SKILL.md`, `README.md`, `.github/workflows/release.yml`, `spec/capabilities/CAP-008.md`, `tests/test_cli.py`, `tests/test_cli_verify.py` — PR #185, closes #184):**
+  - Bundled `CHANGELOG.md` and `adapters/antigravity/quota_audit.py` into `rule0/_bundled_assets/` in `setup.py` (and `MANIFEST.in` for source distributions) so wheel-only Option A consumers resolve `rule0 upgrade-notes` and `rule0 sync --show-upgrade-notes` without a `.rule0` submodule or local `CHANGELOG.md`.
+  - Added `rule0 quota-audit` to `rule0/cli.py` (resolving `adapters/antigravity/quota_audit.py` from `_bundled_assets` or source checkout, failing closed when absent) and updated `skills/session-shutdown-check/SKILL.md` and `adapters/antigravity/skills/start-sdlc-session/SKILL.md` to invoke `rule0 quota-audit`.
+  - Added isolated wheel smoke checks for `rule0 upgrade-notes --from-version 0.18.0` and `rule0 quota-audit --json` in `.github/workflows/release.yml`.
+
+### Upgrade Notes
+- **Drop-in compatible patch release (`0.23.0` → `0.23.1`):** Zero config, hook, or breaking CLI changes. Upgrade via `pip install -U "rule0==0.23.1"` (or `uv tool upgrade rule0`) followed by `rule0 sync --repo-root . --show-upgrade-notes` to refresh materialized `.agents/rule0/skills/session-shutdown-check/SKILL.md` with the new `rule0 quota-audit` command (or bump `.rule0` submodules to `v0.23.1`).
+
 ## 0.23.0 (2026-12-21)
 
 - **Level-3 Two-Tier Worker-vs-Train Test Selection, Fast `spec_first` Diff Pre-Filter & Multi-Worktree Parity Cache, Configurable `Stop` Cold-Audit Scope & Session Context-Budget Preflight (`DEC-017`: `rule0/_guard_test_selection.py`, `rule0/test_audit.py`, `rule0/_spec_analysis.py`, `rule0/_guard_spec_first.py`, `rule0/_spec_parity.py`, `rule0/_guard_context.py`, `rule0/guard.py`, `rule0/cli.py`, `rule0/config.py`, `rule0/train.py`, `adapters/antigravity/skills/start-sdlc-session/SKILL.md`, `standards/WORK_QUEUE_AND_TRAIN.md`, `spec/decisions/DEC-017.md`, `tests/test_level3_two_tier_verify.py` — PR #178, PR #180, PR #181, PR #182, closes #168):**
