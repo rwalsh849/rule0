@@ -494,6 +494,27 @@ def audit_spec_first_pr_backstop(
     if mb_err is not None or merge_base is None:
         return [f"[SpecFirstMissingSpec] {mb_err}"]
 
+    source_exts = {str(ext).lower() for ext in (cfg.spec.source_extensions or DEFAULT_SPEC_SOURCE_EXTENSIONS)}
+    ignore_globs = cfg.spec.module_coverage_ignore_globs or DEFAULT_MODULE_COVERAGE_IGNORE_GLOBS
+    skip_dirs = set(cfg.rule0.skip_dirs)
+    exempt_prefixes = (spec_rel, hazards_rel, pending_rel, *cfg.test_audit.test_dirs)
+
+    # Fast pre-filter (DEC-017): if working-tree diff against merge_base touches only spec/docs/tests, skip validate_spec()
+    quick_entries, quick_err = _collect_diff_entries_against_base(root, merge_base, cfg)
+    if quick_err is not None:
+        return [f"[SpecFirstMissingSpec] {quick_err}"]
+    has_non_exempt_touch = any(
+        st != "D"
+        and bool(np)
+        and not any(part in skip_dirs for part in Path(np).parts)
+        and not _is_under_any_prefix(np, exempt_prefixes)
+        and not (Path(np).suffix.lower() == ".md" and ".md" not in source_exts)
+        and not any(match_module_glob(np, pat) for pat in ignore_globs)
+        for st, _op, np in quick_entries
+    )
+    if not has_non_exempt_touch:
+        return []
+
     validated = validate_spec(root, spec_dir=cfg.spec.spec_dir, config=cfg)
     if not validated["ok"]:
         return []
@@ -504,10 +525,6 @@ def audit_spec_first_pr_backstop(
 
     nodes_by_id, caps_by_id, decs_by_id = validated["nodes"], validated["capabilities"], validated["decisions"]
     enforced_tiers = set(cfg.spec.spec_first_tiers)
-    source_exts = {str(ext).lower() for ext in (cfg.spec.source_extensions or DEFAULT_SPEC_SOURCE_EXTENSIONS)}
-    ignore_globs = cfg.spec.module_coverage_ignore_globs or DEFAULT_MODULE_COVERAGE_IGNORE_GLOBS
-    skip_dirs = set(cfg.rule0.skip_dirs)
-    exempt_prefixes = (spec_rel, hazards_rel, pending_rel, *cfg.test_audit.test_dirs)
     strict_dirs = tuple(cfg.rule0.strict_src_dirs)
     scan_dirs = tuple(cfg.rule0.scan_dirs)
     governed_code_dirs = (*strict_dirs, *scan_dirs)

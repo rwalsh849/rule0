@@ -1470,7 +1470,9 @@ def run_verify(
         if spec_path is not None:
             verify_ledger = bool(cfg.spec.ledger_paths) or (root / cfg.ledger.default_ledger_relpath).is_file()
             spec_checks_run.append("check")
-            res = spec.validate_spec(root, spec_dir=cfg.spec.spec_dir, verify_ledger=verify_ledger, config=cfg)
+            res = spec.validate_spec(
+                root, spec_dir=cfg.spec.spec_dir, verify_ledger=verify_ledger, config=cfg, use_cache=use_cache
+            )
             if not res["ok"]:
                 spec_violations.extend(res["errors"])
             else:
@@ -1600,19 +1602,50 @@ def run_verify(
                     ]
 
         if with_tests:
+            from rule0._guard_test_selection import (
+                determine_active_git_branch,
+                discover_source_roots_for_imports,
+                is_default_or_integration_branch,
+                select_affected_test_files,
+            )
+
             timings: List[Any] = []
             summaries: List[Dict[str, Any]] = []
             if existing_test_dirs:
                 ut_paths = [Path(d).resolve() if Path(d).is_absolute() else (root / d).resolve() for d in existing_test_dirs]
+                extra_sys_p = [root / sr for sr in discover_source_roots_for_imports(root, cfg)]
+                sel_test_paths: Optional[List[Path]] = None
+                if (
+                    use_cache
+                    and cfg.train.worker_verify_mode == "targeted"
+                    and resolved_base_ref is not None
+                    and not is_default_or_integration_branch(determine_active_git_branch(root), cfg)
+                ):
+                    aff = select_affected_test_files(
+                        root,
+                        base_ref=resolved_base_ref,
+                        test_dirs=existing_test_dirs,
+                        pattern=tcfg.unittest_pattern,
+                        config=cfg,
+                    )
+                    sel_test_paths = [root / rel for rel in aff["selected_test_files"]]
                 if capture_test_output:
                     cap_out, cap_err = io.StringIO(), io.StringIO()
                     with contextlib.redirect_stdout(cap_out), contextlib.redirect_stderr(cap_err):
                         ut_timings, ut_summary = test_audit.run_unittest_timed(
-                            ut_paths, pattern=tcfg.unittest_pattern, start_root=root
+                            ut_paths,
+                            pattern=tcfg.unittest_pattern,
+                            start_root=root,
+                            selected_files=sel_test_paths,
+                            extra_sys_paths=extra_sys_p,
                         )
                 else:
                     ut_timings, ut_summary = test_audit.run_unittest_timed(
-                        ut_paths, pattern=tcfg.unittest_pattern, start_root=root
+                        ut_paths,
+                        pattern=tcfg.unittest_pattern,
+                        start_root=root,
+                        selected_files=sel_test_paths,
+                        extra_sys_paths=extra_sys_p,
                     )
                 timings.extend(ut_timings)
                 summaries.append(ut_summary)

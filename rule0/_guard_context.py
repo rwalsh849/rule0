@@ -11,11 +11,16 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 from typing import Any, Dict, List, Mapping, Optional, Set, Tuple
 
 from rule0._guard_assets import is_claude_hook_payload
-from rule0.config import ProjectConfig
+from rule0._guard_test_selection import determine_active_git_branch, is_default_or_integration_branch
+from rule0.config import ProjectConfig, load_config
+
+DEFAULT_MAX_SESSION_TRANSCRIPT_BYTES: int = 2_097_152
+DEFAULT_MAX_SESSION_PROMPT_TOKENS: int = 200_000
 
 TAIL_READ_BYTES: int = 65_536
 COLD_RELOAD_MIN_INPUT_TOKENS: int = 50_000
@@ -504,3 +509,193 @@ def evaluate_preinvocation_context_advisory(
             }
         ]
     }
+
+
+def _count_changed_lines_against_base(repo_root: Path, cfg: ProjectConfig) -> Optional[int]:
+    """Return total added+deleted lines in working tree vs base branch (None if unresolvable)."""
+    candidates: List[str] = []
+    for raw_b in (cfg.train.base_branch, cfg.queue.integration_branch, cfg.worktree.default_branch or ""):
+        clean = str(raw_b or "").strip().removeprefix("refs/remotes/").removeprefix("origin/").removeprefix("refs/heads/").strip()
+        if clean:
+            for c in (f"origin/{clean}", clean):
+                if c not in candidates:
+                    candidates.append(c)
+    for fb in ("origin/main", "origin/master", "main", "master"):  # rule0-default-branch-fallback
+        if fb not in candidates:
+            candidates.append(fb)
+
+    base_sha: Optional[str] = None
+    for cand in candidates:
+        try:
+            mb = subprocess.run(
+                ["git", "-C", str(repo_root), "merge-base", cand, "HEAD"],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=5.0,
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if mb.returncode == 0 and mb.stdout.strip():
+            base_sha = mb.stdout.strip()
+            break
+    if base_sha is None:
+        return None
+    try:
+        ns = subprocess.run(
+            ["git", "-C", str(repo_root), "diff", "--numstat", base_sha],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=10.0,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if ns.returncode != 0:
+        return None
+    total = 0
+    for ln in ns.stdout.splitlines():
+        parts = ln.split("\t")
+        if len(parts) >= 2:
+            if parts[0].isdigit():
+                total += int(parts[0])
+            if parts[1].isdigit():
+                total += int(parts[1])
+    return total
+
+
+def should_run_stop_cold_audit(repo_root: Path, cfg: ProjectConfig) -> bool:
+    """Return True when the post-gate `Stop` LLM cold-diff-audit bounce prompt should fire (`DEC-017`)."""
+    scope = cfg.rule0.cold_audit_scope
+    min_lines = cfg.rule0.cold_audit_min_changed_lines
+    if scope == "every_diff" and min_lines <= 0:
+        return True
+
+    if scope == "default_branch_and_train":
+        active_branch = determine_active_git_branch(repo_root)
+        if is_default_or_integration_branch(active_branch, cfg):
+            return True
+        if min_lines > 0:
+            changed = _count_changed_lines_against_base(repo_root, cfg)
+            return True if changed is None else (changed >= min_lines)
+        return False
+
+    # scope == "every_diff" with min_lines > 0
+    changed = _count_changed_lines_against_base(repo_root, cfg)
+    return True if changed is None else (changed >= min_lines)
+
+
+def check_session_context_budget(
+    repo_root: Path,
+    *,
+    config: Optional[ProjectConfig] = None,
+    transcript_path: Optional[str | Path] = None,
+    max_transcript_bytes: int = DEFAULT_MAX_SESSION_TRANSCRIPT_BYTES,
+    max_prompt_tokens: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Evaluate active conversation transcript size and tail prompt-token budget (`DEC-017`)."""
+    root = Path(repo_root).resolve()
+    cfg = config if config is not None else load_config(root)
+    if max_transcript_bytes <= 0:
+        raise ValueError("--max-transcript-bytes must be > 0")
+    eff_max_tokens = (
+        int(max_prompt_tokens)
+        if max_prompt_tokens is not None
+        else (cfg.rule0.context_compact_hint_tokens if cfg.rule0.context_compact_hint_tokens > 0 else DEFAULT_MAX_SESSION_PROMPT_TOKENS)
+    )
+    if eff_max_tokens <= 0:
+        raise ValueError("--max-prompt-tokens must be > 0")
+
+    raw_tp = (
+        str(transcript_path).strip()
+        if transcript_path is not None and str(transcript_path).strip()
+        else (os.environ.get("RULE0_TRANSCRIPT_PATH", "").strip() or os.environ.get("ANTIGRAVITY_TRANSCRIPT_PATH", "").strip())
+    )
+    if not raw_tp:
+        return {
+            "ok": True,
+            "status": "no_transcript",
+            "transcript_path": None,
+            "transcript_bytes": None,
+            "latest_prompt_tokens": None,
+            "max_transcript_bytes": max_transcript_bytes,
+            "max_prompt_tokens": eff_max_tokens,
+            "reasons": [],
+            "recommendation": None,
+        }
+
+    tp = Path(raw_tp)
+    if _is_symlink_or_junction(tp) or not tp.is_file():
+        return {
+            "ok": True,
+            "status": "no_transcript",
+            "transcript_path": str(tp),
+            "transcript_bytes": None,
+            "latest_prompt_tokens": None,
+            "max_transcript_bytes": max_transcript_bytes,
+            "max_prompt_tokens": eff_max_tokens,
+            "reasons": [],
+            "recommendation": None,
+        }
+
+    size_bytes = int(tp.stat().st_size)
+    tail = inspect_transcript_tail(tp)
+    latest_tokens = tail.latest_prompt_tokens if tail is not None else None
+    reasons: List[str] = []
+    if size_bytes > max_transcript_bytes:
+        reasons.append(
+            f"transcript size {size_bytes} bytes exceeds budget {max_transcript_bytes} bytes"
+        )
+    if latest_tokens is not None and latest_tokens >= eff_max_tokens:
+        reasons.append(
+            f"latest prompt context {latest_tokens} tokens >= ceiling {eff_max_tokens} tokens"
+        )
+
+    exceeded = bool(reasons)
+    recommendation = (
+        "Run `ssc` (`session-shutdown-check`) to emit a concise handoff prompt and boot the SDLC rolling train in a fresh tab (or run `/compact` first) so wave wakeups do not re-bill oversized uncached context."
+        if exceeded
+        else None
+    )
+    return {
+        "ok": not exceeded,
+        "status": "exceeded" if exceeded else "within_budget",
+        "transcript_path": str(tp),
+        "transcript_bytes": size_bytes,
+        "latest_prompt_tokens": latest_tokens,
+        "max_transcript_bytes": max_transcript_bytes,
+        "max_prompt_tokens": eff_max_tokens,
+        "reasons": reasons,
+        "recommendation": recommendation,
+    }
+
+
+def run_session_budget_cli(
+    repo_root: Path,
+    *,
+    config: ProjectConfig,
+    transcript_path: Optional[str],
+    max_transcript_bytes: int,
+    max_prompt_tokens: Optional[int],
+    as_json: bool,
+) -> int:
+    """CLI handler for `rule0 guard --check-session-budget` (`DEC-017`)."""
+    report = check_session_context_budget(
+        repo_root,
+        config=config,
+        transcript_path=transcript_path,
+        max_transcript_bytes=max_transcript_bytes,
+        max_prompt_tokens=max_prompt_tokens,
+    )
+    if as_json:
+        print(json.dumps(report, indent=2, allow_nan=False))
+    elif report["ok"]:
+        tok_str = f"{report['latest_prompt_tokens']} tokens" if report["latest_prompt_tokens"] is not None else "n/a"
+        print(f"SESSION BUDGET [OK]: status={report['status']}, latest_prompt_tokens={tok_str}")
+    else:
+        print(f"SESSION BUDGET [EXCEEDED]: {'; '.join(report['reasons'])}")
+        print(f"RECOMMENDATION: {report['recommendation']}")
+    return 0 if report["ok"] else 1
+

@@ -50,7 +50,12 @@ from rule0._guard_assets import (
     transcript_is_read_only,
 )
 from rule0._guard_ast import RULE0_OK_RE, scan_python_file
-from rule0._guard_context import evaluate_preinvocation_context_advisory
+from rule0._guard_context import (
+    DEFAULT_MAX_SESSION_TRANSCRIPT_BYTES,
+    evaluate_preinvocation_context_advisory,
+    run_session_budget_cli,
+    should_run_stop_cold_audit,
+)
 from rule0._guard_friction import main as _stats_main, record_hook_block, run_friction_report_cli
 from rule0._guard_hooks import (
     check_cross_repo_gh_leak_guard,
@@ -1913,6 +1918,9 @@ def handle_hook_payload(
             reason = "[Rule 0 Diff AST Gate] Fix diff-introduced Rule 0 violations before ending turn:\n- " + "\n- ".join(diff_violations[:10])
             return {"decision": "continue", "reason": record_hook_block(root, source="stop", reason=reason, config=cfg, violations=diff_violations)}
 
+        if not should_run_stop_cold_audit(root, cfg):
+            return {"decision": "stop"}
+
         stamp_paths = resolve_stamp_paths(root, artifact_dir)
         for p in stamp_paths:
             if not p.is_file():
@@ -1961,6 +1969,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--advise", action="store_true", help="Emit read-only, non-intrusive suggestions for newly applicable rule0 capabilities")
     parser.add_argument("--friction-report", action="store_true", help="Emit read-only local friction telemetry report (DEC-010)")
     parser.add_argument("--since", type=float, default=None, metavar="DAYS", help="Filter --friction-report to last DAYS days")
+    parser.add_argument("--check-session-budget", action="store_true", help="Evaluate session transcript size & tail prompt-token budget before spawning rolling trains (DEC-017)")
+    parser.add_argument("--transcript-path", type=str, default=None, help="Explicit transcript.jsonl path for --check-session-budget")
+    parser.add_argument("--max-transcript-bytes", type=int, default=DEFAULT_MAX_SESSION_TRANSCRIPT_BYTES, help="Max transcript byte ceiling for --check-session-budget")
+    parser.add_argument("--max-prompt-tokens", type=int, default=None, help="Max latest prompt token ceiling for --check-session-budget")
     parser.add_argument("--json", action="store_true", help="Emit JSON output for --list-* / --baseline-report / --advise / --friction-report")
     parser.add_argument("--fail-on-swallowers", action="store_true", help="Exit non-zero if --list-* finds items")
     parser.add_argument("--repo-root", type=str, default=None, help="Target repository root")
@@ -1996,6 +2008,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             args.baseline_report,
             args.advise,
             args.friction_report,
+            args.check_session_budget,
         ]
     )
 
@@ -2144,6 +2157,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         fr_rc = run_friction_report_cli(root, config=cfg, as_json=args.json, since_days=args.since)
         if fr_rc:
             exit_code = fr_rc
+
+    if args.check_session_budget:
+        sb_rc = run_session_budget_cli(
+            root, config=cfg, transcript_path=args.transcript_path,
+            max_transcript_bytes=args.max_transcript_bytes, max_prompt_tokens=args.max_prompt_tokens, as_json=args.json,
+        )
+        if sb_rc:
+            exit_code = sb_rc
 
     return exit_code
 

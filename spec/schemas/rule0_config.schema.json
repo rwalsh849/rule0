@@ -94,7 +94,9 @@
         "friction_thrash_threshold": { "type": "integer", "minimum": 1, "default": 5 },
         "friction_thrash_window_minutes": { "type": "integer", "minimum": 1, "default": 15 },
         "context_compact_hint_tokens": { "type": "integer", "minimum": 0, "default": 200000 },
-        "context_cold_reload_hint_min_count": { "type": "integer", "minimum": 0, "default": 3 }
+        "context_cold_reload_hint_min_count": { "type": "integer", "minimum": 0, "default": 3 },
+        "cold_audit_scope": { "type": "string", "enum": ["every_diff", "default_branch_and_train"], "default": "every_diff" },
+        "cold_audit_min_changed_lines": { "type": "integer", "minimum": 0, "default": 0 }
       }
     },
     "queue": {
@@ -143,7 +145,8 @@
         "queue_script": { "type": ["string", "null"], "default": null },
         "test_command": { "type": ["array", "null"], "items": { "type": "string" }, "default": null },
         "extra_validation_commands": { "type": "array", "items": { "type": ["array", "string"] }, "default": [] },
-        "pr_refspec_template": { "type": "string", "default": "pull/{pr}/head" }
+        "pr_refspec_template": { "type": "string", "default": "pull/{pr}/head" },
+        "worker_verify_mode": { "type": "string", "enum": ["full", "targeted"], "default": "full" }
       }
     },
     "worktree": {
