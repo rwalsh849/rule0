@@ -67,17 +67,17 @@ If your team already uses **OpenSpec**, **GitHub Spec Kit**, or **BMAD** to auth
 Install the unified `rule0` CLI (plus all standalone `rule0-*` console scripts) directly from PyPI — wheels bundle `standards/`, `skills/`, `enforcement/git-hooks/`, and `examples/` for materialized Level-1/2/3 onboarding:
 
 ```bash
-pip install "rule0==0.22.1"
+pip install "rule0==0.23.0"
 rule0 init --repo-root . --level 1 --harness auto   # writes .agents/rule0.json, .agents/rule0/, Git hooks, and detected harness adapters
 # or target specific harness(es) explicitly:
 # rule0 init --repo-root . --level 1 --harness claude,cursor
 rule0 verify --repo-root .                          # 1-line check: VERIFY [OK]: guard=0, diff=0, spec=n/a, tests=static-ok
 rule0 sync --repo-root . --show-upgrade-notes       # refreshes .agents/rule0/ & prints only intermediate ### Upgrade Notes
 # or run ephemerally without installing:
-uvx --from "rule0==0.22.1" rule0 verify --repo-root .
+uvx --from "rule0==0.23.0" rule0 verify --repo-root .
 ```
 
-*(Note: `rule0 init --level 1|2|3 [--harness auto|claude|cursor|codex|antigravity|none]` materializes only the chosen Level's `standards/` and `skills/` into a version-stamped `.agents/rule0/` directory, computes one-way brownfield ratchets automatically, installs non-clobbering Git hooks, and records selected harnesses in `.agents/rule0/MANIFEST.json` for `rule0 sync`. To call the hosted CI workflow without a submodule, pass `rule0_path: ""` and `rule0_ref: v0.22.1`.)*
+*(Note: `rule0 init --level 1|2|3 [--harness auto|claude|cursor|codex|antigravity|none]` materializes only the chosen Level's `standards/` and `skills/` into a version-stamped `.agents/rule0/` directory, computes one-way brownfield ratchets automatically, installs non-clobbering Git hooks, and records selected harnesses in `.agents/rule0/MANIFEST.json` for `rule0 sync`. To call the hosted CI workflow without a submodule, pass `rule0_path: ""` and `rule0_ref: v0.23.0`.)*
 
 ### Option B — Zero-Install Git Submodule (`.rule0`)
 
@@ -85,7 +85,7 @@ If you prefer zero Python package installation inside consumer environments, mou
 
 ```bash
 git submodule add https://github.com/rwalsh849/rule0.git .rule0
-git -C .rule0 checkout v0.22.1
+git -C .rule0 checkout v0.23.0
 python3 .rule0/rule0/guard.py --repo-root . --baseline-report --json
 sh .rule0/enforcement/git-hooks/install_hooks.sh
 python3 .rule0/rule0/cli.py verify --repo-root .
@@ -96,8 +96,8 @@ python3 .rule0/rule0/cli.py verify --repo-root .
 Paste this prompt into your AI coding agent inside any new or existing ("brownfield") repository (defaults to the token-lean Level 1 fast path unless you ask for Level 2 or Level 3):
 
 ```markdown
-Install `rule0` via `pip install "rule0==0.22.1"` (or attach
-`https://github.com/rwalsh849/rule0.git` as a `.rule0` submodule at `v0.22.1`), then follow
+Install `rule0` via `pip install "rule0==0.23.0"` (or attach
+`https://github.com/rwalsh849/rule0.git` as a `.rule0` submodule at `v0.23.0`), then follow
 `adopt-rule0` at **Level 1** (`<= 5` commands, `0` subagents — or specify Level 2 / Level 3):
 1. Run `rule0 init --repo-root . --level 1 --harness auto` and `rule0 guard --repo-root . --baseline-report --json`,
    locking clean directories in `locked_clean_paths` and decreasing-only `ratchet_caps` for any legacy debt
@@ -106,30 +106,30 @@ Install `rule0` via `pip install "rule0==0.22.1"` (or attach
 3. Run `rule0 verify --repo-root . --no-cache` and stop for review before committing or merging to `main`.
 ```
 
-> **Language Scope & Clean-Room Polyglot Ports:** Built-in AST enforcement (`guard.py`, `spec.py --check-graph-imports`, `--check-api-drift`, `test_audit.py`) defaults to **Python** (pure stdlib), while SDID (`spec/` + `spec.source_extensions`), experiment ledgers, Git/harness hooks, `queue`/`train`, `rule0-test-audit --junit-xml`, and `rule0.extra_check_commands` (`tsc`/`eslint`/`golangci-lint`/`clippy`) already work across any language. Teams wanting native AST/CLI enforcement in another language (TypeScript, Rust, Go, etc.) can build native language plugins or a full clean-room port directly from `rule0`'s own SDID specification ([`spec/SPEC_INDEX.md`](https://github.com/rwalsh849/rule0/blob/v0.22.1/spec/SPEC_INDEX.md), [`spec/decisions/DEC-005.md`](https://github.com/rwalsh849/rule0/blob/v0.22.1/spec/decisions/DEC-005.md), [`spec/decisions/DEC-008.md`](https://github.com/rwalsh849/rule0/blob/v0.22.1/spec/decisions/DEC-008.md)).
+> **Language Scope & Clean-Room Polyglot Ports:** Built-in AST enforcement (`guard.py`, `spec.py --check-graph-imports`, `--check-api-drift`, `test_audit.py`) defaults to **Python** (pure stdlib), while SDID (`spec/` + `spec.source_extensions`), experiment ledgers, Git/harness hooks, `queue`/`train`, `rule0-test-audit --junit-xml`, and `rule0.extra_check_commands` (`tsc`/`eslint`/`golangci-lint`/`clippy`) already work across any language. Teams wanting native AST/CLI enforcement in another language (TypeScript, Rust, Go, etc.) can build native language plugins or a full clean-room port directly from `rule0`'s own SDID specification ([`spec/SPEC_INDEX.md`](https://github.com/rwalsh849/rule0/blob/v0.23.0/spec/SPEC_INDEX.md), [`spec/decisions/DEC-005.md`](https://github.com/rwalsh849/rule0/blob/v0.23.0/spec/decisions/DEC-005.md), [`spec/decisions/DEC-008.md`](https://github.com/rwalsh849/rule0/blob/v0.23.0/spec/decisions/DEC-008.md)).
 
 *(In Antigravity, the optional `Stop` hook is a single-bounce nudge to avoid infinite loops — portable Git hooks and CI remain the airtight gates.)*
 
-See [`HARNESS_INTEGRATION.md`](https://github.com/rwalsh849/rule0/blob/v0.22.1/HARNESS_INTEGRATION.md) for harness-specific wiring (Antigravity, Devin, Codex, Claude Code, Cursor, GitHub Actions CI) and [`examples/`](https://github.com/rwalsh849/rule0/tree/v0.22.1/examples) for starter `.agents/rule0.json` manifests.
+See [`HARNESS_INTEGRATION.md`](https://github.com/rwalsh849/rule0/blob/v0.23.0/HARNESS_INTEGRATION.md) for harness-specific wiring (Antigravity, Devin, Codex, Claude Code, Cursor, GitHub Actions CI) and [`examples/`](https://github.com/rwalsh849/rule0/tree/v0.23.0/examples) for starter `.agents/rule0.json` manifests.
 
 ### Day-2 Daily Workflows
 
 | When You Want To… | Skill / Command |
 | :--- | :--- |
 | Run 1-line token-lean verification across active layers | `rule0 verify --repo-root . [--with-tests]` |
-| Onboard a new or brownfield repo | [`skills/adopt-rule0/SKILL.md`](https://github.com/rwalsh849/rule0/blob/v0.22.1/skills/adopt-rule0/SKILL.md) + `rule0 init --level 1 --harness auto` |
-| Upgrade `rule0` & extract surgical `### Upgrade Notes` | [`skills/upgrade-rule0/SKILL.md`](https://github.com/rwalsh849/rule0/blob/v0.22.1/skills/upgrade-rule0/SKILL.md) + `rule0 upgrade-notes --from-version <X.Y.Z>` + `rule0 guard --advise` |
-| Cold-audit your diff before committing/merging | [`skills/rule0-diff-audit/SKILL.md`](https://github.com/rwalsh849/rule0/blob/v0.22.1/skills/rule0-diff-audit/SKILL.md) + `rule0 verify --repo-root .` |
-| Run a proactive codebase / live-system audit | [`skills/looking-for-trouble/SKILL.md`](https://github.com/rwalsh849/rule0/blob/v0.22.1/skills/looking-for-trouble/SKILL.md) |
-| Distill proven prototypes & ledger runs into `spec/` (SDID) | [`skills/spec-distill-and-audit/SKILL.md`](https://github.com/rwalsh849/rule0/blob/v0.22.1/skills/spec-distill-and-audit/SKILL.md) + `rule0/spec.py --check --verify-ledger` |
-| Run a pre-close audit (`ssc`) or tear down a worktree (`ctw`) | [`skills/session-shutdown-check/SKILL.md`](https://github.com/rwalsh849/rule0/blob/v0.22.1/skills/session-shutdown-check/SKILL.md) / [`skills/close-the-worktree/SKILL.md`](https://github.com/rwalsh849/rule0/blob/v0.22.1/skills/close-the-worktree/SKILL.md) |
-| Prepare an audience-calibrated technical deck or visuals | [`skills/presentation-prep/SKILL.md`](https://github.com/rwalsh849/rule0/blob/v0.22.1/skills/presentation-prep/SKILL.md) |
+| Onboard a new or brownfield repo | [`skills/adopt-rule0/SKILL.md`](https://github.com/rwalsh849/rule0/blob/v0.23.0/skills/adopt-rule0/SKILL.md) + `rule0 init --level 1 --harness auto` |
+| Upgrade `rule0` & extract surgical `### Upgrade Notes` | [`skills/upgrade-rule0/SKILL.md`](https://github.com/rwalsh849/rule0/blob/v0.23.0/skills/upgrade-rule0/SKILL.md) + `rule0 upgrade-notes --from-version <X.Y.Z>` + `rule0 guard --advise` |
+| Cold-audit your diff before committing/merging | [`skills/rule0-diff-audit/SKILL.md`](https://github.com/rwalsh849/rule0/blob/v0.23.0/skills/rule0-diff-audit/SKILL.md) + `rule0 verify --repo-root .` |
+| Run a proactive codebase / live-system audit | [`skills/looking-for-trouble/SKILL.md`](https://github.com/rwalsh849/rule0/blob/v0.23.0/skills/looking-for-trouble/SKILL.md) |
+| Distill proven prototypes & ledger runs into `spec/` (SDID) | [`skills/spec-distill-and-audit/SKILL.md`](https://github.com/rwalsh849/rule0/blob/v0.23.0/skills/spec-distill-and-audit/SKILL.md) + `rule0/spec.py --check --verify-ledger` |
+| Run a pre-close audit (`ssc`) or tear down a worktree (`ctw`) | [`skills/session-shutdown-check/SKILL.md`](https://github.com/rwalsh849/rule0/blob/v0.23.0/skills/session-shutdown-check/SKILL.md) / [`skills/close-the-worktree/SKILL.md`](https://github.com/rwalsh849/rule0/blob/v0.23.0/skills/close-the-worktree/SKILL.md) |
+| Prepare an audience-calibrated technical deck or visuals | [`skills/presentation-prep/SKILL.md`](https://github.com/rwalsh849/rule0/blob/v0.23.0/skills/presentation-prep/SKILL.md) |
 
 ## Engineering Philosophy: Spec-Driven Iterative Development (SDID)
 
 Traditional Spec-Driven Development (SDD) assumes you can write a perfect specification up front before writing code (`write spec -> generate code`). That assumption breaks down in empirical R&D, machine learning, robotics, and exploratory product work—where physical constraints, latency budgets, thresholds, and operator ergonomics only emerge through trial and error against real data and real hardware. Yet the opposite extreme—leaving hard-won discoveries buried inside throwaway prototypes, glue scripts, and PR threads—erodes institutional memory and invites agents to repeat failed experiments.
 
-**Spec-Driven Iterative Development (SDID)** ([`standards/SDID.md`](https://github.com/rwalsh849/rule0/blob/v0.22.1/standards/SDID.md)) resolves both failure modes with a two-stroke iterative loop:
+**Spec-Driven Iterative Development (SDID)** ([`standards/SDID.md`](https://github.com/rwalsh849/rule0/blob/v0.23.0/standards/SDID.md)) resolves both failure modes with a two-stroke iterative loop:
 
 1. **Stroke 1 — Explore & Measure First:** Spike prototypes against real data and record every baseline, ablation, Pareto trade-off, and rejected dead end in the append-only experiment ledger (`rule0/ledger.py`).
 2. **Stroke 2 — Distill & Lock into Clean-Room `spec/`:** Distill verified behavior into a 5-layer, stack-independent, UI-agnostic `spec/` tree enforced mechanically by `rule0/spec.py`:
@@ -139,7 +139,7 @@ Traditional Spec-Driven Development (SDD) assumes you can write a perfect specif
    - `spec/decisions/DEC-*.md`: evidence-anchored `DEC-*` records tied to ledger `evidence_refs`, falsifiable `reopen_triggers`, and explicit `anti_specs` (`## Anti-Specs (Do Not Rebuild)`).
    - `spec/contracts/CONTRACT-*.md` + deterministic `spec/spec_graph.json` & `spec/SPEC_INDEX.md`: stack-independent `CONTRACT-*` boundaries and compiled traceability indexes.
    - *(Optional Layer 6)* `spec/hazards/HAZ-*.md`: structured Hazard / FMEA registry with `--hazards` safety-case readouts and automatic `--context-for` injection before editing affected nodes.
-   - **Cold Clean-Room Rebuild Audit** ([`skills/spec-distill-and-audit/SKILL.md`](https://github.com/rwalsh849/rule0/blob/v0.22.1/skills/spec-distill-and-audit/SKILL.md)): dispatch a fresh subagent with read access *only* to `spec/` (never `src/` or UI code) to expose unstated invariants or framework leaks before locking the spec.
+   - **Cold Clean-Room Rebuild Audit** ([`skills/spec-distill-and-audit/SKILL.md`](https://github.com/rwalsh849/rule0/blob/v0.23.0/skills/spec-distill-and-audit/SKILL.md)): dispatch a fresh subagent with read access *only* to `spec/` (never `src/` or UI code) to expose unstated invariants or framework leaks before locking the spec.
 
 ## Layout
 
@@ -161,14 +161,14 @@ python3 rule0/cli.py verify --repo-root . --with-tests --no-cache
 python3 rule0/spec.py --repo-root . --context-for rule0/guard.py
 ```
 
-See [`HARNESS_INTEGRATION.md`](https://github.com/rwalsh849/rule0/blob/v0.22.1/HARNESS_INTEGRATION.md) for mounting `rule0` in Antigravity, Devin, Codex, Claude Code, Cursor, or CI.
+See [`HARNESS_INTEGRATION.md`](https://github.com/rwalsh849/rule0/blob/v0.23.0/HARNESS_INTEGRATION.md) for mounting `rule0` in Antigravity, Devin, Codex, Claude Code, Cursor, or CI.
 
 ## Contributing & Upstreaming
 
-PRs and issues from both humans and coding agents are welcome! If a failure mode, guard, skill, or tracker adapter discovered in a consumer repository is domain-neutral and pure Python stdlib, see [`CONTRIBUTING.md`](https://github.com/rwalsh849/rule0/blob/v0.22.1/CONTRIBUTING.md) for the upstreaming bar and release upgrade-note rules.
+PRs and issues from both humans and coding agents are welcome! If a failure mode, guard, skill, or tracker adapter discovered in a consumer repository is domain-neutral and pure Python stdlib, see [`CONTRIBUTING.md`](https://github.com/rwalsh849/rule0/blob/v0.23.0/CONTRIBUTING.md) for the upstreaming bar and release upgrade-note rules.
 
 ## License
 
-Licensed under the [Apache License, Version 2.0](https://github.com/rwalsh849/rule0/blob/v0.22.1/LICENSE) (see also [`NOTICE`](https://github.com/rwalsh849/rule0/blob/v0.22.1/NOTICE)).
+Licensed under the [Apache License, Version 2.0](https://github.com/rwalsh849/rule0/blob/v0.23.0/LICENSE) (see also [`NOTICE`](https://github.com/rwalsh849/rule0/blob/v0.23.0/NOTICE)).
 
 `rule0` is a general developer workflow and static-check toolkit provided on an **"AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND**, either express or implied. Users remain solely responsible for independently verifying any code, configurations, or systems in which it is used.
