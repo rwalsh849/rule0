@@ -952,6 +952,166 @@ class TestReviewPackVerificationAndTamperRejection(unittest.TestCase):
             self.assertNotEqual(rc_stale, 0)
             self.assertIn("[ReceiptStaleHead]", err_st)
 
+    def test_verify_receipt_recomputes_live_state_and_rejects_full_forgeries_across_tiers_and_pillars(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as out_td:
+            root = Path(td).resolve()
+            ext_dir = Path(out_td).resolve()
+            _setup_profile_a_repo(root)
+
+            # 1. Forged Tier 2 -> Tier 0 where attacker strips attention_hotspots AND added_rule0_ok_count=0
+            #    and recomputes canonical receipt_sha256 (defeating pure JSON-only tier consistency checks!)
+            _git(root, "checkout", "-b", "forged/tier2-wipe")
+            (root / "src" / "service.py").write_text(
+                (root / "src" / "service.py").read_text(encoding="utf-8")
+                + "\n# rule0-ok: hidden exemption in diff\n",
+                encoding="utf-8",
+            )
+            _commit_all(root, "chore: add rule0-ok exemption")
+
+            auth_t2 = review_pack.build_review_receipt(root, base_ref="main")
+            self.assertEqual(auth_t2["risk_tier"], 2)
+            wiped_t2 = json.loads(json.dumps(auth_t2))
+            wiped_t2["risk_tier"] = 0
+            wiped_t2["risk_reasons"] = ["Tier 0 (Fast-Track / Internal): forged clean claim"]
+            wiped_t2["attention_hotspots"] = []
+            wiped_t2["pillar_testing"]["added_rule0_ok_count"] = 0
+            wiped_t2["receipt_sha256"] = review_pack.compute_receipt_sha256(wiped_t2)
+            self.assertEqual(review_pack.validate_review_receipt_schema(wiped_t2, schema=CANONICAL_SCHEMA), [])
+
+            wiped_t2_path = ext_dir / "forged_t2_to_t0.json"
+            wiped_t2_path.write_text(json.dumps(wiped_t2, indent=2), encoding="utf-8")
+            rc_t2, _out_t2, err_t2 = _run_review_cli(
+                ["--repo-root", str(root), "--verify-receipt", str(wiped_t2_path)]
+            )
+            self.assertEqual(rc_t2, 1)
+            self.assertIn("[ReceiptTierTampered]", err_t2)
+            self.assertIn("[ReceiptTampered]", err_t2)
+
+            # 2. Forged Tier 1 -> Tier 0 on a spec-touching diff (touched_any_spec=True, 0 symbol drift)
+            _git(root, "checkout", "main")
+            _git(root, "checkout", "-b", "forged/tier1-spec-touch")
+            cap_p = root / "spec" / "capabilities" / "CAP-001.md"
+            cap_p.write_text(
+                cap_p.read_text(encoding="utf-8") + "\n- Clarified quota invariant note.\n",
+                encoding="utf-8",
+            )
+            self.assertTrue(spec.compile_index(root)["ok"])
+            _commit_all(root, "docs(spec): clarify CAP-001 note")
+
+            auth_t1 = review_pack.build_review_receipt(root, base_ref="main")
+            self.assertEqual(auth_t1["risk_tier"], 1)
+            forged_t1 = json.loads(json.dumps(auth_t1))
+            forged_t1["risk_tier"] = 0
+            forged_t1["risk_reasons"] = ["Tier 0: forged downgrade on spec diff"]
+            forged_t1["receipt_sha256"] = review_pack.compute_receipt_sha256(forged_t1)
+            forged_t1_path = ext_dir / "forged_t1_to_t0.json"
+            forged_t1_path.write_text(json.dumps(forged_t1, indent=2), encoding="utf-8")
+
+            res_t1 = review_pack.verify_review_receipt(root, forged_t1_path)
+            self.assertFalse(res_t1["ok"])
+            self.assertTrue(any("[ReceiptTierTampered]" in e for e in res_t1["errors"]), res_t1["errors"])
+
+            # 3. Forged Pillar 2 ok=False -> ok=True (hiding a 0-assertion test failure) + Pillar 3 ledger CLI forwarding
+            _git(root, "checkout", "main")
+            _git(root, "checkout", "-b", "forged/pillar2-flip")
+            (root / "tests" / "test_service.py").write_text(
+                (root / "tests" / "test_service.py").read_text(encoding="utf-8")
+                + "\n    def test_zero_assertion_smoke(self) -> None:\n"
+                + "        compute_quota(10)\n",
+                encoding="utf-8",
+            )
+            head_p2 = _commit_all(root, "test: add broken zero-assertion test")
+
+            auth_fail_p2 = review_pack.build_review_receipt(root, base_ref="main")
+            self.assertFalse(auth_fail_p2["pillar_testing"]["ok"])
+            forged_p2 = json.loads(json.dumps(auth_fail_p2))
+            forged_p2["risk_tier"] = 0
+            forged_p2["pillar_testing"]["ok"] = True
+            forged_p2["pillar_testing"]["violations"] = []
+            if isinstance(forged_p2["pillar_testing"]["static_audit"], dict):
+                forged_p2["pillar_testing"]["static_audit"]["ok"] = True
+                forged_p2["pillar_testing"]["static_audit"]["no_assertion_count"] = 0
+                forged_p2["pillar_testing"]["static_audit"]["counts_by_rule"] = {}
+            forged_p2["receipt_sha256"] = review_pack.compute_receipt_sha256(forged_p2)
+            forged_p2_path = ext_dir / "forged_p2_ok.json"
+            forged_p2_path.write_text(json.dumps(forged_p2, indent=2), encoding="utf-8")
+
+            res_p2 = review_pack.verify_review_receipt(root, forged_p2_path)
+            self.assertFalse(res_p2["ok"])
+            self.assertTrue(any("pillar_testing.ok=true" in e for e in res_p2["errors"]), res_p2["errors"])
+
+            # 4. Forwarding --ledger-path, --baseline-run, --candidate-run on --verify-receipt catches forged Pillar 3 ok=True
+            _git(root, "checkout", "main")
+            _git(root, "checkout", "-b", "forged/pillar3-eval")
+            (root / "scripts" / "helper.py").write_text(
+                "def format_banner(name: str) -> str:\n    return f'*** {name} ***'\n",
+                encoding="utf-8",
+            )
+            head_p3 = _commit_all(root, "chore: update helper banner")
+            ledger_file = ext_dir / "eval_ledger.jsonl"
+            clean_sa = _make_clean_split_audit()
+            upsert_experiment_run(
+                {
+                    "run_id": "b1",
+                    "status": "baseline",
+                    "git_commit_sha": head_p3,
+                    "git_tree_dirty": False,
+                    "metrics": {"precision": 0.8, "recall": 0.8, "f1": 0.8},
+                    "split_audit": clean_sa,
+                    "env_provenance": _make_env_prov(world_sha="a" * 64, head_sha=head_p3),
+                },
+                ledger_path=ledger_file,
+            )
+            upsert_experiment_run(
+                {
+                    "run_id": "c-drift",
+                    "status": "ablation",
+                    "git_commit_sha": head_p3,
+                    "git_tree_dirty": False,
+                    "metrics": {"precision": 0.85, "recall": 0.85, "f1": 0.85},
+                    "split_audit": clean_sa,
+                    "env_provenance": _make_env_prov(world_sha="b" * 64, head_sha=head_p3),
+                },
+                ledger_path=ledger_file,
+            )
+            auth_p3 = review_pack.build_review_receipt(
+                root,
+                base_ref="main",
+                ledger_path=str(ledger_file),
+                baseline_run_id="b1",
+                candidate_run_id="c-drift",
+            )
+            self.assertFalse(auth_p3["pillar_evaluation"]["ok"])
+            forged_p3 = json.loads(json.dumps(auth_p3))
+            forged_p3["risk_tier"] = 0
+            forged_p3["pillar_evaluation"]["ok"] = True
+            forged_p3["pillar_evaluation"]["status"] = "MATCH"
+            forged_p3["pillar_evaluation"]["env_world_sha256_match"] = True
+            forged_p3["pillar_evaluation"]["violations"] = []
+            forged_p3["receipt_sha256"] = review_pack.compute_receipt_sha256(forged_p3)
+            forged_p3_path = ext_dir / "forged_p3.json"
+            forged_p3_path.write_text(json.dumps(forged_p3, indent=2), encoding="utf-8")
+
+            rc_p3, _out_p3, err_p3 = _run_review_cli(
+                [
+                    "--repo-root",
+                    str(root),
+                    "--verify-receipt",
+                    str(forged_p3_path),
+                    "--ledger-path",
+                    str(ledger_file),
+                    "--baseline-run",
+                    "b1",
+                    "--candidate-run",
+                    "c-drift",
+                ]
+            )
+            self.assertEqual(rc_p3, 1)
+            self.assertIn("pillar_evaluation.ok=true", err_p3)
+            self.assertNotEqual(head_p2, head_p3)
+
 
 class TestReviewPackMonorepoMutationEvalAndCli(unittest.TestCase):
     def test_profile_b_monorepo_with_mutation_and_cli_aliases(self) -> None:

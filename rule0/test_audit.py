@@ -706,7 +706,20 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--min-regression-delta-s", type=float, default=None, help="Override minimum regression delta (s)")
     parser.add_argument("--fail-on-budget", action="store_true", help="Exit 1 when timing budget or regression checks fail")
     parser.add_argument("--fail-on-static", action="store_true", help="Exit 1 when static test anti-patterns are found")
-    parser.add_argument("--fail-on-diff", action="store_true", help="Exit 1 when diff test-weakening violations are found")
+    parser.add_argument(
+        "--fail-on-diff",
+        dest="fail_on_diff",
+        action="store_true",
+        default=True,
+        help="Exit 1 when diff test-weakening violations are found (enabled by default under --check-diff)",
+    )
+    parser.add_argument(
+        "--no-fail-on-diff",
+        "--report-only",
+        dest="fail_on_diff",
+        action="store_false",
+        help="Report --check-diff test-weakening findings without exiting non-zero",
+    )
     parser.add_argument("--json", action="store_true", help="Emit structured JSON output")
     return parser
 

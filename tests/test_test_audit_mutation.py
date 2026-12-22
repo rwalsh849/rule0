@@ -631,6 +631,151 @@ class TestEndToEndSubprocessOverlayDualProfiles(unittest.TestCase):
             self.assertIn("timeout_killed", statuses)
             self.assertEqual(_git(root, "status", "--porcelain").strip(), "")
 
+    def test_pep517_src_pkg_and_monorepo_backend_src_pkg_strict_src_dirs_kill_mutants(self) -> None:
+        # 1. PEP 517 `src/mypkg` layout where `strict_src_dirs=["src/mypkg"]` points directly to a package dir
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            (root / ".agents").mkdir()
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "repo_name": "pep517-src-mypkg",
+                        "rule0": {
+                            "scan_dirs": ["src/mypkg"],
+                            "strict_src_dirs": ["src/mypkg"],
+                        },
+                        "test_audit": {"test_dirs": ["tests"]},
+                    },
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            (root / "src" / "mypkg").mkdir(parents=True)
+            (root / "tests").mkdir()
+            (root / "src" / "mypkg" / "__init__.py").write_text("__all__ = ['limits']\n", encoding="utf-8")
+            (root / "src" / "mypkg" / "limits.py").write_text(
+                "def allow_request(count: int) -> bool:\n    return True\n",
+                encoding="utf-8",
+            )
+            (root / "tests" / "test_limits.py").write_text(
+                "import unittest\n"
+                "from mypkg.limits import allow_request\n\n"
+                "class TestLimits(unittest.TestCase):\n"
+                "    def test_allow_request_bounds(self) -> None:\n"
+                "        self.assertFalse(allow_request(-1))\n"
+                "        self.assertTrue(allow_request(10))\n"
+                "        self.assertFalse(allow_request(11))\n",
+                encoding="utf-8",
+            )
+            _init_git_repo(root)
+            _commit_all(root, "base pep517 layout")
+            _git(root, "checkout", "-b", "feat/limit-guard")
+
+            (root / "src" / "mypkg" / "limits.py").write_text(
+                "def allow_request(count: int) -> bool:\n"
+                "    if count < 0:\n"
+                "        return False\n"
+                "    return count <= 10\n",
+                encoding="utf-8",
+            )
+            _commit_all(root, "enforce 0 <= count <= 10")
+
+            rc_ok, out_ok, err_ok = _run_cli(
+                [
+                    "--repo-root",
+                    str(root),
+                    "--mutate-diff",
+                    "--base-ref",
+                    "main",
+                    "--min-mutation-score",
+                    "1.0",
+                    "--json",
+                ]
+            )
+            self.assertEqual(rc_ok, 0, err_ok or out_ok)
+            ms_ok = json.loads(out_ok)["mutation_summary"]
+            self.assertGreaterEqual(ms_ok["killed"], 4)
+            self.assertEqual(ms_ok["survived"], 0)
+            self.assertEqual(ms_ok["score"], 1.0)
+
+            # Negative: omitting negative-bound test lets `if count < 0` -> `if False` survive and fail closed!
+            (root / "tests" / "test_limits.py").write_text(
+                "import unittest\n"
+                "from mypkg.limits import allow_request\n\n"
+                "class TestLimits(unittest.TestCase):\n"
+                "    def test_allow_request_bounds(self) -> None:\n"
+                "        self.assertTrue(allow_request(10))\n"
+                "        self.assertFalse(allow_request(11))\n",
+                encoding="utf-8",
+            )
+            rc_surv, out_surv, _err_s = _run_cli(
+                [
+                    "--repo-root",
+                    str(root),
+                    "--mutate-diff",
+                    "--base-ref",
+                    "main",
+                    "--min-mutation-score",
+                    "1.0",
+                    "--json",
+                ]
+            )
+            self.assertEqual(rc_surv, 1)
+            ms_surv = json.loads(out_surv)["mutation_summary"]
+            self.assertGreaterEqual(ms_surv["survived"], 1)
+
+        # 2. Profile B Monorepo PEP 517 `backend/src/mypkg` (`strict_src_dirs=["backend/src/mypkg"]`)
+        with tempfile.TemporaryDirectory() as td2:
+            root2 = Path(td2).resolve()
+            (root2 / ".agents").mkdir()
+            (root2 / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "repo_name": "monorepo-pep517",
+                        "rule0": {
+                            "scan_dirs": ["backend/src/mypkg"],
+                            "strict_src_dirs": ["backend/src/mypkg"],
+                        },
+                        "test_audit": {"test_dirs": ["backend/tests"]},
+                    },
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            (root2 / "backend" / "src" / "mypkg").mkdir(parents=True)
+            (root2 / "backend" / "tests").mkdir(parents=True)
+            (root2 / "backend" / "src" / "mypkg" / "__init__.py").write_text("", encoding="utf-8")
+            (root2 / "backend" / "src" / "mypkg" / "auth.py").write_text(
+                "def can_publish(role: str) -> bool:\n    return False\n",
+                encoding="utf-8",
+            )
+            (root2 / "backend" / "tests" / "test_auth.py").write_text(
+                "import unittest\n"
+                "from mypkg.auth import can_publish\n\n"
+                "class TestAuth(unittest.TestCase):\n"
+                "    def test_can_publish(self) -> None:\n"
+                "        self.assertTrue(can_publish('admin'))\n"
+                "        self.assertFalse(can_publish('viewer'))\n",
+                encoding="utf-8",
+            )
+            _init_git_repo(root2)
+            _commit_all(root2, "base monorepo pep517")
+            _git(root2, "checkout", "-b", "feat/admin-publish")
+            (root2 / "backend" / "src" / "mypkg" / "auth.py").write_text(
+                "def can_publish(role: str) -> bool:\n    return role == 'admin'\n",
+                encoding="utf-8",
+            )
+            _commit_all(root2, "implement role == admin")
+
+            rep2 = audit_diff_mutations(root2, base_ref="main", min_mutation_score=1.0)
+            self.assertTrue(rep2["ok"], rep2["violations"])
+            self.assertGreaterEqual(rep2["killed"], 1)
+            self.assertEqual(rep2["survived"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()
