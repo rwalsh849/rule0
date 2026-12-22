@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 from rule0.config import DEFAULT_MODULE_COVERAGE_IGNORE_GLOBS, DEFAULT_SPEC_SOURCE_EXTENSIONS, ProjectConfig
@@ -33,11 +34,11 @@ _FEATURE_ISSUE_LABELS = frozenset(
     {"enhancement", "feature", "type:enhancement", "type:feature", "kind:enhancement", "kind:feature"}
 )
 _NON_FEATURE_ISSUE_LABELS = frozenset(
-    {"bug", "bugfix", "hotfix", "fix", "docs", "documentation", "chore", "dependencies", "test", "tests", "ci"}
+    {"bug", "bugfix", "hotfix", "fix", "ops", "docs", "documentation", "chore", "dependencies", "test", "tests", "ci"}
 )
 _FEATURE_TITLE_RE = re.compile(r"^\s*feat(?:\([^)\n]+\))?!?:\s+", re.IGNORECASE)
 _NON_FEATURE_TITLE_RE = re.compile(
-    r"^\s*(?:fix|bugfix|hotfix|docs|chore|ci|build|test)(?:\([^)\n]+\))?!?:\s+",
+    r"^\s*(?:fix|bugfix|hotfix|ops|docs|chore|ci|build|test)(?:\([^)\n]+\))?!?:\s+",
     re.IGNORECASE,
 )
 _DOC_EXEMPT_EXTENSIONS = frozenset({".md"})
@@ -687,3 +688,333 @@ def validate_spec_first_issue_ref(
         workflow_mode=workflow_mode,
         spec_first_tiers=spec_first_tiers,
     )
+
+
+def _invoke_spec_context_cli(
+    repo_root: Path,
+    targets: Sequence[str],
+    *,
+    cfg: ProjectConfig,
+) -> Tuple[Optional[Dict[str, Any]], List[str]]:
+    spec_script = Path(__file__).resolve().with_name("spec.py")
+    cmd: List[str] = [
+        sys.executable,
+        str(spec_script),
+        "--repo-root",
+        str(repo_root),
+        "--spec-dir",
+        str(getattr(cfg.spec, "spec_dir", "spec") or "spec"),
+    ]
+    haz_dir = getattr(cfg.spec, "hazards_dir", None)
+    if haz_dir:
+        cmd.extend(["--hazards-dir", str(haz_dir)])
+    if cfg.config_path is not None and Path(cfg.config_path).is_file():
+        cmd.extend(["--config", str(cfg.config_path)])
+    for target in targets:
+        cmd.extend(["--context-for", target])
+    cmd.append("--json")
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            env=non_interactive_git_env(),
+            timeout=15.0,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, [f"[SpecContextQuery] Failed invoking spec.py --context-for: {exc}"]
+
+    raw_out = (proc.stdout or "").strip()
+    if not raw_out:
+        err_msg = (proc.stderr or "").strip() or f"spec.py exited {proc.returncode} with empty output"
+        return None, [f"[SpecContextQuery] {err_msg}"]
+    try:
+        payload = json.loads(raw_out)
+    except json.JSONDecodeError as exc:
+        err_msg = f"[SpecContextQuery] Invalid JSON from spec.py --context-for: {exc}"
+        return None, [err_msg]
+    ctx = payload.get("context_for") if isinstance(payload, Mapping) else None
+    if not isinstance(ctx, Mapping):
+        return None, ["[SpecContextQuery] Missing 'context_for' object in spec.py JSON output"]
+    if not ctx.get("ok"):
+        errs = [str(e) for e in (ctx.get("errors") or ()) if str(e).strip()]
+        return None, errs or [f"[SpecContextQuery] spec.py exited {proc.returncode}"]
+    return dict(ctx), []
+
+
+def _merge_spec_context_dicts(contexts: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
+    nodes_by_id: Dict[str, Dict[str, Any]] = {}
+    forbidden_by_id: Dict[str, Dict[str, Any]] = {}
+    caps_by_id: Dict[str, Dict[str, Any]] = {}
+    decs_by_id: Dict[str, Dict[str, Any]] = {}
+    haz_by_id: Dict[str, Dict[str, Any]] = {}
+    contracts_set: Set[str] = set()
+    anti_seen: Set[Tuple[str, str, str]] = set()
+    anti_list: List[Dict[str, str]] = []
+    pending_seen: Set[Tuple[str, str]] = set()
+    pending_list: List[Dict[str, Any]] = []
+
+    for ctx in contexts:
+        for node in ctx.get("nodes") or ():
+            if isinstance(node, Mapping) and node.get("id"):
+                nodes_by_id[str(node["id"])] = dict(node)
+        neighbors = ctx.get("neighbors") or {}
+        if isinstance(neighbors, Mapping):
+            for fdep in neighbors.get("forbidden_deps") or ():
+                if isinstance(fdep, Mapping) and fdep.get("id"):
+                    forbidden_by_id[str(fdep["id"])] = dict(fdep)
+        for cap in ctx.get("capabilities") or ():
+            if isinstance(cap, Mapping) and cap.get("id"):
+                caps_by_id[str(cap["id"])] = dict(cap)
+        for dec in ctx.get("decisions") or ():
+            if isinstance(dec, Mapping) and dec.get("id"):
+                decs_by_id[str(dec["id"])] = dict(dec)
+        for haz in ctx.get("hazards") or ():
+            if isinstance(haz, Mapping) and haz.get("id"):
+                haz_by_id[str(haz["id"])] = dict(haz)
+        for ctr in ctx.get("contracts") or ():
+            if isinstance(ctr, str) and ctr.strip():
+                contracts_set.add(ctr.strip())
+        for anti in ctx.get("anti_specs") or ():
+            if isinstance(anti, Mapping):
+                key = (
+                    str(anti.get("decision_id") or ""),
+                    str(anti.get("status") or ""),
+                    str(anti.get("anti_spec") or ""),
+                )
+                if key not in anti_seen:
+                    anti_seen.add(key)
+                    anti_list.append(
+                        {"decision_id": key[0], "status": key[1], "anti_spec": key[2]}
+                    )
+        for pend in ctx.get("pending_decisions") or ():
+            if isinstance(pend, Mapping):
+                pkey = (str(pend.get("decision_id") or ""), str(pend.get("item_id") or ""))
+                if pkey not in pending_seen:
+                    pending_seen.add(pkey)
+                    pending_list.append(dict(pend))
+
+    anti_list.sort(key=lambda item: (item["decision_id"], item["anti_spec"]))
+    reopen_triggers: List[Dict[str, str]] = []
+    rt_seen: Set[Tuple[str, str]] = set()
+    for did in sorted(decs_by_id):
+        dec = decs_by_id[did]
+        status = str(dec.get("status") or "").strip()
+        if status in ("superseded", "rejected"):
+            continue
+        for trig in dec.get("reopen_triggers") or ():
+            t_str = str(trig).strip()
+            if t_str and (did, t_str) not in rt_seen:
+                rt_seen.add((did, t_str))
+                reopen_triggers.append(
+                    {"source_id": did, "kind": "decision", "status": status, "reopen_trigger": t_str}
+                )
+    for hid in sorted(haz_by_id):
+        haz = haz_by_id[hid]
+        status = str(haz.get("status") or "").strip()
+        for trig in haz.get("reopen_triggers") or ():
+            t_str = str(trig).strip()
+            if t_str and (hid, t_str) not in rt_seen:
+                rt_seen.add((hid, t_str))
+                reopen_triggers.append(
+                    {"source_id": hid, "kind": "hazard", "status": status, "reopen_trigger": t_str}
+                )
+
+    return {
+        "nodes": [nodes_by_id[k]["id"] for k in sorted(nodes_by_id)],
+        "forbidden_deps": sorted(forbidden_by_id),
+        "capabilities": sorted(caps_by_id),
+        "decisions": sorted(decs_by_id),
+        "contracts": sorted(contracts_set),
+        "hazards": sorted(haz_by_id),
+        "anti_specs": anti_list,
+        "reopen_triggers": reopen_triggers,
+        "pending_decisions": pending_list,
+    }
+
+
+def resolve_pre_create_sdid_context(
+    targets: Sequence[str],
+    *,
+    repo_root: Path,
+    cfg: Optional[ProjectConfig],
+    workflow_mode: Optional[str] = None,
+    spec_first_tiers: Optional[Sequence[str]] = None,
+    strict: bool = False,
+) -> Dict[str, Any]:
+    """Resolve `--context-for` SDID context & `[SpecUnmappedTarget]` checks for issue creation across all issue types."""
+    eff_cfg, eff_mode, eff_tiers = resolve_spec_workflow_settings(cfg, workflow_mode, spec_first_tiers)
+    clean_targets: List[str] = []
+    for raw in targets:
+        norm = normalize_rel_path(raw)
+        if norm and norm not in clean_targets:
+            clean_targets.append(norm)
+
+    if eff_mode != "spec_first" or not clean_targets:
+        return {
+            "status": "skipped",
+            "ok": True,
+            "workflow_mode": eff_mode,
+            "targets": clean_targets,
+            "nodes": [],
+            "forbidden_deps": [],
+            "capabilities": [],
+            "decisions": [],
+            "contracts": [],
+            "hazards": [],
+            "anti_specs": [],
+            "reopen_triggers": [],
+            "pending_decisions": [],
+            "unmapped_targets": [],
+            "warnings": [],
+            "errors": [],
+        }
+
+    root_res = Path(repo_root).resolve()
+    spec_dir_val = getattr(eff_cfg.spec, "spec_dir", "spec") or "spec"
+    try:
+        spec_path, spec_rel = _resolve_confined_repo_relpath(root_res, spec_dir_val, "spec.spec_dir")
+        haz_dir_val = getattr(eff_cfg.spec, "hazards_dir", None)
+        if haz_dir_val:
+            _haz_path, hazards_rel = _resolve_confined_repo_relpath(root_res, haz_dir_val, "spec.hazards_dir")
+        else:
+            hazards_rel = f"{spec_rel}/hazards"
+    except WorkQueueError as exc:
+        if strict:
+            raise
+        return {
+            "status": "resolved",
+            "ok": False,
+            "workflow_mode": eff_mode,
+            "targets": clean_targets,
+            "nodes": [],
+            "forbidden_deps": [],
+            "capabilities": [],
+            "decisions": [],
+            "contracts": [],
+            "hazards": [],
+            "anti_specs": [],
+            "reopen_triggers": [],
+            "pending_decisions": [],
+            "unmapped_targets": [],
+            "warnings": [],
+            "errors": [str(exc)],
+        }
+
+    contexts: List[Dict[str, Any]] = []
+    unmapped_targets: List[str] = []
+    warnings: List[str] = []
+    errors: List[str] = []
+
+    batch_ctx, batch_errs = _invoke_spec_context_cli(root_res, clean_targets, cfg=eff_cfg)
+    if batch_ctx is not None:
+        contexts.append(batch_ctx)
+    else:
+        has_zero_match = any("matched 0 nodes" in err for err in batch_errs)
+        if has_zero_match and len(clean_targets) > 1:
+            probe_targets = clean_targets
+        else:
+            probe_targets = [clean_targets[0]] if (has_zero_match and len(clean_targets) == 1) else []
+            if not probe_targets:
+                errors.extend(batch_errs)
+
+        if probe_targets:
+            nodes_cache: Optional[List[Dict[str, Any]]] = None
+            tier_set = set(eff_tiers)
+            for targ in probe_targets:
+                t_ctx, t_errs = _invoke_spec_context_cli(root_res, [targ], cfg=eff_cfg)
+                if t_ctx is not None:
+                    contexts.append(t_ctx)
+                    continue
+                if any("matched 0 nodes" in err for err in t_errs):
+                    if nodes_cache is None:
+                        try:
+                            nodes_cache = _load_system_graph_nodes_for_spec_first(
+                                root_res,
+                                spec_path,
+                                spec_rel,
+                                origin_ref_getter=lambda: resolve_spec_first_origin_ref(root_res, eff_cfg, None),
+                            )
+                        except WorkQueueError:
+                            nodes_cache = []
+                    if is_governed_spec_first_target(
+                        targ,
+                        nodes=nodes_cache,
+                        enforced_tiers=tier_set,
+                        eff_cfg=eff_cfg,
+                        spec_rel=spec_rel,
+                        hazards_rel=hazards_rel,
+                    ):
+                        unmapped_targets.append(targ)
+                        warnings.append(
+                            f"[SpecUnmappedTarget] Target '{targ}' matches 0 nodes in {spec_rel}/architecture/system_graph.json."
+                        )
+                else:
+                    errors.extend(t_errs)
+
+    merged = _merge_spec_context_dicts(contexts)
+    result: Dict[str, Any] = {
+        "status": "resolved",
+        "ok": not errors,
+        "workflow_mode": eff_mode,
+        "targets": clean_targets,
+        **merged,
+        "unmapped_targets": unmapped_targets,
+        "warnings": warnings,
+        "errors": errors,
+    }
+    if strict and (errors or unmapped_targets):
+        detail = "; ".join([*warnings, *errors])
+        raise WorkQueueError(detail)
+    return result
+
+
+def format_sdid_context_markdown(sdid_ctx: Mapping[str, Any]) -> str:
+    """Format a concise `## SDID Context` section from `resolve_pre_create_sdid_context()`."""
+    if sdid_ctx.get("status") != "resolved":
+        return ""
+    nodes = list(sdid_ctx.get("nodes") or ())
+    fdeps = list(sdid_ctx.get("forbidden_deps") or ())
+    caps = list(sdid_ctx.get("capabilities") or ())
+    decs = list(sdid_ctx.get("decisions") or ())
+    contracts = list(sdid_ctx.get("contracts") or ())
+    hazards = list(sdid_ctx.get("hazards") or ())
+    antis = list(sdid_ctx.get("anti_specs") or ())
+    triggers = list(sdid_ctx.get("reopen_triggers") or ())
+    warnings = list(sdid_ctx.get("warnings") or ())
+    if not any((nodes, caps, decs, contracts, hazards, antis, triggers, warnings)):
+        return ""
+
+    lines: List[str] = ["## SDID Context"]
+    if nodes:
+        lines.append(f"- **Nodes:** {', '.join(f'`{n}`' for n in nodes)}")
+    if fdeps:
+        lines.append(f"- **Forbidden Deps (Do Not Import):** {', '.join(f'`{d}`' for d in fdeps)}")
+    if caps:
+        lines.append(f"- **Capabilities:** {', '.join(f'`{c}`' for c in caps)}")
+    if decs:
+        lines.append(f"- **Decisions:** {', '.join(f'`{d}`' for d in decs)}")
+    if contracts:
+        lines.append(f"- **Contracts:** {', '.join(f'`{c}`' for c in contracts)}")
+    if hazards:
+        lines.append(f"- **Hazards:** {', '.join(f'`{h}`' for h in hazards)}")
+    if antis:
+        lines.append("- **Anti-Specs:**")
+        for item in antis[:8]:
+            lines.append(f"  - `{item['decision_id']}`: {item['anti_spec']}")
+        if len(antis) > 8:
+            lines.append(f"  - ... (+{len(antis) - 8} more)")
+    if triggers:
+        lines.append("- **Reopen Triggers:**")
+        for item in triggers[:8]:
+            lines.append(f"  - `{item['source_id']}`: {item['reopen_trigger']}")
+        if len(triggers) > 8:
+            lines.append(f"  - ... (+{len(triggers) - 8} more)")
+    if warnings:
+        lines.append("- **Warnings:**")
+        for warn in warnings:
+            lines.append(f"  - {warn}")
+    return "\n".join(lines)

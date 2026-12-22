@@ -38,12 +38,14 @@ from rule0 import __version__
 from rule0._queue_spec_first import (
     extract_issue_label_names as _extract_label_names,
     extract_issue_target_files,
+    format_sdid_context_markdown,
     infer_repo_root as _infer_repo_root,
     non_interactive_git_env as _non_interactive_git_env,
     normalize_rel_path as _normalize_rel_path,
     parse_and_validate_spec_ref_arg,
     resolve_effective_cfg as _resolve_effective_cfg,
     resolve_origin_default_ref as _resolve_origin_default_ref,
+    resolve_pre_create_sdid_context,
     resolve_spec_workflow_settings,
     stamp_issue_spec_ref,
     targets_overlap,
@@ -1005,6 +1007,7 @@ def create_issue(
     areas: Sequence[str] = (),
     files: Sequence[str] = (),
     blocked_by: Sequence[str] = (),
+    labels: Sequence[str] = (),
     priority_high: bool = False,
     repo_dir: Optional[Path] = None,
     default_branch: Optional[str] = None,
@@ -1018,17 +1021,23 @@ def create_issue(
     eff_tracker = _resolve_effective_tracker(repo, token, requester, tracker)
     norm_files = [_normalize_rel_path(f) for raw in files for f in str(raw).split(",") if f.strip()]
     norm_blocked = [b.strip() for raw in blocked_by for b in str(raw).split(",") if b.strip()]
+    extra_labels = [lbl.strip() for raw in labels for lbl in str(raw).split(",") if lbl.strip()]
     area_labels = normalize_area_labels(areas, cfg) if areas else infer_area_labels_from_paths(norm_files, cfg)
     eff_body = body.strip()
     if norm_files and "## Target Files" not in eff_body:
         eff_body += "\n\n## Target Files\n" + "\n".join(f"- `{p}`" for p in norm_files)
-    if mode in ("greenlit-cloud", "greenlit-cloud-draft"):
-        eff_body += _build_remote_escalation_footer(cfg)
-    labels = sorted({MODE_TO_LABEL[mode], *area_labels, *(["priority:high"] if priority_high else [])})
+
+    all_targets: List[str] = []
+    for p in (*norm_files, *extract_issue_target_files(eff_body)):
+        if p and p not in all_targets:
+            all_targets.append(p)
+
+    eff_repo_root = _infer_repo_root(repo_dir, cfg)
+    eff_labels = sorted({MODE_TO_LABEL[mode], *area_labels, *extra_labels, *(["priority:high"] if priority_high else [])})
     if mode in ("greenlit-cloud", "greenlit-cloud-draft", "greenlit-local"):
         spec_err = validate_spec_first_issue_ref(
-            {"title": title, "body": eff_body, "labels": labels},
-            repo_root=_infer_repo_root(repo_dir, cfg),
+            {"title": title, "body": eff_body, "labels": eff_labels},
+            repo_root=eff_repo_root,
             cfg=cfg,
             default_branch=default_branch,
             workflow_mode=workflow_mode,
@@ -1036,7 +1045,25 @@ def create_issue(
         )
         if spec_err is not None:
             raise WorkQueueError(spec_err)
-    return eff_tracker.create_issue(title=title, body=eff_body, labels=labels, blocked_by=norm_blocked)
+
+    sdid_ctx = resolve_pre_create_sdid_context(
+        all_targets,
+        repo_root=eff_repo_root,
+        cfg=cfg,
+        workflow_mode=workflow_mode,
+        spec_first_tiers=spec_first_tiers,
+    )
+    if sdid_ctx.get("status") == "resolved":
+        sdid_md = format_sdid_context_markdown(sdid_ctx)
+        if sdid_md and "## SDID Context" not in eff_body:
+            eff_body = (eff_body + "\n\n" + sdid_md).strip()
+    if mode in ("greenlit-cloud", "greenlit-cloud-draft"):
+        eff_body += _build_remote_escalation_footer(cfg)
+
+    created = eff_tracker.create_issue(title=title, body=eff_body, labels=eff_labels, blocked_by=norm_blocked)
+    if sdid_ctx.get("status") != "skipped":
+        return {**created, "sdid_context": sdid_ctx}
+    return created
 
 
 def claim_issue(
@@ -1627,6 +1654,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_create.add_argument("--area", action="append", default=[])
     p_create.add_argument("--files", action="append", default=[])
     p_create.add_argument("--blocked-by", action="append", default=[])
+    p_create.add_argument("--label", action="append", default=[])
     p_create.add_argument("--priority-high", action="store_true")
 
     p_claim = sub.add_parser("claim")
@@ -1744,6 +1772,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 areas=args.area,
                 files=args.files,
                 blocked_by=args.blocked_by,
+                labels=args.label,
                 priority_high=args.priority_high,
                 repo_dir=repo_dir,
                 tracker=tracker,

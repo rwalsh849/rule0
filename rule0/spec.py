@@ -53,6 +53,10 @@ from rule0._spec_brownfield import (
     validate_brownfield_spec_ratchet,
 )
 from rule0._spec_decision_meta import (
+    build_reopen_triggers_from_validated,
+    compute_spec_fingerprint,
+    record_cli_context_receipts as _record_cli_context_receipts,
+    render_reopen_triggers_markdown,
     validate_decision_evidence_refs as _validate_decision_evidence_refs,
     validate_decision_lineage,
     validate_decision_metadata,
@@ -1596,6 +1600,38 @@ def query_spec_context(
         include_bodies=include_bodies,
     )
 
+
+def query_reopen_triggers(
+    repo_root: Path,
+    targets: Sequence[str] = (),
+    *,
+    spec_dir: Optional[str] = None,
+    hazards_dir: Optional[str] = None,
+    ledger_path: Optional[Path] = None,
+    ledger_paths: Sequence[Path | str] = (),
+    verify_ledger: bool = False,
+    config: Optional[ProjectConfig] = None,
+    use_cache: bool = True,
+) -> Dict[str, Any]:
+    """Return active `DEC-*` and Layer-6 `HAZ-*` `reopen_triggers` (optionally scoped to `--context-for` targets)."""
+    root = Path(repo_root).resolve()
+    cfg = config if config is not None else load_config(root)
+    eff_spec_dir = spec_dir if spec_dir is not None else cfg.spec.spec_dir
+
+    validated = validate_spec(
+        root,
+        spec_dir=eff_spec_dir,
+        hazards_dir=hazards_dir,
+        ledger_path=ledger_path,
+        ledger_paths=ledger_paths,
+        verify_ledger=verify_ledger,
+        config=cfg,
+        use_cache=use_cache,
+    )
+    return build_reopen_triggers_from_validated(
+        root, validated, targets=targets, context_builder=build_spec_context_from_validated
+    )
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="rule0 Spec-Driven Iterative Development (SDID) Guard & Index Compiler")
     parser.add_argument("--repo-root", type=str, default=".", help="Target repository root")
@@ -1684,6 +1720,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="With --context-for, also inline Markdown bodies of matched CAP-* and DEC-* files",
     )
+    parser.add_argument(
+        "--reopen-triggers",
+        action="store_true",
+        help="Return active DEC-* and HAZ-* reopen_triggers (optionally scoped by --context-for)",
+    )
     add_snapshot_args(parser)
     parser.add_argument("--no-cache", action="store_true", help="Bypass rule0_spec_parity_cache.json for cold AST test-node verification")
     parser.add_argument("--json", action="store_true", help="Emit structured JSON output")
@@ -1752,6 +1793,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             args.export_snapshot,
             args.verify_snapshot_ledger is not None,
             bool(args.context_for),
+            args.reopen_triggers,
         ]
     ):
         parser.error(
@@ -1759,7 +1801,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "--scaffold-missing-caps, --coverage-report, --check-graph-imports, --check-module-coverage, "
             "--check-api-drift, --check-spec-first, --check-accepted-amendments, --check-polyglot-roots, "
             "--check-pending-fragments, --fail-on-pending-fragments, --defrag, "
-            "--pending-decisions, --fail-on-blocking-decisions, --elicit-decision, or --context-for"
+            "--pending-decisions, --fail-on-blocking-decisions, --elicit-decision, --reopen-triggers, or --context-for"
         )
 
     root = Path(args.repo_root).resolve()
@@ -2072,7 +2114,28 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             for err in el_res["errors"]:
                 print(f"SPEC VIOLATION: {err}")
 
-    if args.context_for:
+    if args.reopen_triggers:
+        rt_res = query_reopen_triggers(
+            root,
+            targets=args.context_for,
+            spec_dir=eff_spec_dir,
+            hazards_dir=args.hazards_dir,
+            ledger_paths=args.ledger_path,
+            verify_ledger=args.verify_ledger,
+            config=cfg,
+            use_cache=not args.no_cache,
+        )
+        if not rt_res["ok"]:
+            exit_code = 1
+        if args.json:
+            json_payload["reopen_triggers"] = rt_res
+        elif rt_res["ok"]:
+            print(render_reopen_triggers_markdown(rt_res))
+        else:
+            for err in rt_res["errors"]:
+                print(f"SPEC VIOLATION: {err}")
+
+    if args.context_for and not args.reopen_triggers:
         ctx = query_spec_context(
             root,
             args.context_for,
@@ -2085,6 +2148,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         )
         if not ctx["ok"]:
             exit_code = 1
+        else:
+            _record_cli_context_receipts(root, ctx, spec_dir=eff_spec_dir, hazards_dir=args.hazards_dir)
         if args.json:
             json_payload["context_for"] = ctx
         else:

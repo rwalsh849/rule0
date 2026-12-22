@@ -17,6 +17,56 @@
             "timeout": 30
           }
         ]
+      },
+      {
+        "matcher": "edit_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python \"../../rule0/guard.py\" || (python -c \"\" && exit 1 || python3 \"../../rule0/guard.py\")",
+            "timeout": 15
+          }
+        ]
+      },
+      {
+        "matcher": "write_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python \"../../rule0/guard.py\" || (python -c \"\" && exit 1 || python3 \"../../rule0/guard.py\")",
+            "timeout": 15
+          }
+        ]
+      },
+      {
+        "matcher": "write_to_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python \"../../rule0/guard.py\" || (python -c \"\" && exit 1 || python3 \"../../rule0/guard.py\")",
+            "timeout": 15
+          }
+        ]
+      },
+      {
+        "matcher": "replace_file_content",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python \"../../rule0/guard.py\" || (python -c \"\" && exit 1 || python3 \"../../rule0/guard.py\")",
+            "timeout": 15
+          }
+        ]
+      },
+      {
+        "matcher": "multi_replace_file_content",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python \"../../rule0/guard.py\" || (python -c \"\" && exit 1 || python3 \"../../rule0/guard.py\")",
+            "timeout": 15
+          }
+        ]
       }
     ],
     "Stop": [
