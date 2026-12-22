@@ -2,30 +2,44 @@
 
 `rule0` is designed **universal-first**: ~85% of the repository works in **any** coding agent harness (Antigravity, Devin, OpenAI Codex, Claude Code, Cursor, Windsurf, Copilot, or plain developer CLI) with zero vendor lock-in.
 
-> **Fastest Path (AI Agent Cold Start):** Inside your target repository, tell your coding agent: *"Attach `https://github.com/rwalsh849/rule0.git` at `.rule0` pinned to `v0.21.0` and execute `.rule0/skills/adopt-rule0/SKILL.md` end-to-end (architecture discovery, `.agents/rule0.json`, `--baseline-report` + one-way brownfield ratchets, starter `docs/agents/DOMAIN_PROBES.md`, Git hooks, and Dev-Governance Air-Gap), then stop for my review before committing."*
+> **Fastest Path (60 Seconds, Zero Submodule):** Run `pip install "git+https://github.com/rwalsh849/rule0.git@v0.21.0"`, `rule0 init --repo-root . --level 1 --harness auto`, and `rule0 verify --repo-root .` — or ask your AI coding agent to execute the Level-1 fast path in [`skills/adopt-rule0/SKILL.md`](skills/adopt-rule0/SKILL.md) and stop for review before committing.
 
 ---
 
-## 1. Universal Consumption Pattern (Recommended: Pinned Git Submodule)
+## 1. Universal Consumption Patterns
+
+### Option A — `pip` / `uvx` CLI Setup (Recommended — Zero Submodule, 60 Seconds)
+
+Install the unified pure-stdlib `rule0` CLI (plus standalone `rule0-guard`, `rule0-test-audit`, `rule0-spec`, `rule0-review-pack`, `rule0-ledger`, `rule0-split-audit`, `rule0-queue`, `rule0-train`, `rule0-worktree`, and `rule0-bootstrap` console scripts) directly from the pinned tag — wheels bundle `standards/`, `skills/`, `enforcement/git-hooks/`, and `examples/` for Option A materialized onboarding:
+
+```bash
+pip install "git+https://github.com/rwalsh849/rule0.git@v0.21.0"
+rule0 init --repo-root . --level 1 --harness auto   # materializes .agents/rule0/, .agents/rule0.json, Git hooks, and native harness configs
+rule0 verify --repo-root .                          # 1-line check: VERIFY [OK]: guard=0, diff=0, spec=n/a, tests=static-ok
+rule0 sync --repo-root . --show-upgrade-notes       # refreshes .agents/rule0/ & extracts only intermediate ### Upgrade Notes
+# or ephemeral:
+uvx --from "git+https://github.com/rwalsh849/rule0.git@v0.21.0" rule0 verify --repo-root .
+```
+
+*(`rule0 init --level 1|2|3 --harness auto` materializes only the selected Level's Markdown `standards/` and `skills/` into a version-stamped `.agents/rule0/` directory, computes one-way brownfield ratchets, and installs non-clobbering Git hooks and harness adapters. CI can call the hosted `rwalsh849/rule0/.github/workflows/rule0-ci.yml@v0.21.0` workflow directly with `rule0_path: ""` and `rule0_ref: v0.21.0`.)*
+
+### Option B — Zero-Install Git Submodule (`.rule0`)
 
 Mount `rule0` at `.rule0/` inside a consumer repository, pinned to an explicit SemVer tag or commit SHA:
 
 ```bash
 git submodule add https://github.com/rwalsh849/rule0.git .rule0
 git -C .rule0 checkout v0.21.0
+python3 .rule0/rule0/guard.py --repo-root . --baseline-report --json
+sh .rule0/enforcement/git-hooks/install_hooks.sh
+python3 .rule0/rule0/cli.py verify --repo-root .
 ```
 
-> **Alternative (No Submodule — `pip` / `uvx`):** Install the unified pure-stdlib `rule0` CLI (plus standalone `rule0-guard`, `rule0-test-audit`, `rule0-spec`, `rule0-ledger`, `rule0-split-audit`, `rule0-queue`, `rule0-train`, `rule0-worktree`, and `rule0-bootstrap` console scripts) directly from the pinned tag if you avoid Git submodules — wheels bundle `standards/`, `skills/`, `enforcement/git-hooks/`, and `examples/` for Option A materialized onboarding:
-> ```bash
-> pip install "git+https://github.com/rwalsh849/rule0.git@v0.21.0"
-> rule0 init --repo-root . --level 1   # materializes .agents/rule0/ assets, .agents/rule0.json, and Git hooks
-> rule0 sync --repo-root .             # refreshes materialized .agents/rule0/ assets after upgrading rule0
-> # or ephemeral:
-> uvx --from "git+https://github.com/rwalsh849/rule0.git@v0.21.0" rule0 check --repo-root .
-> ```
-> *(`rule0 init --level 1|2|3` materializes the selected Level's Markdown `standards/` and `skills/` into a version-stamped `.agents/rule0/` directory and installs non-clobbering Git hooks, with `rule0 sync` refreshing them after upgrades; mounting `.rule0/` as a pinned Git submodule remains fully supported as the zero-install mode. CI can call the hosted `rwalsh849/rule0/.github/workflows/rule0-ci.yml@v0.21.0` workflow directly with `rule0_path: ""` and optional `rule0_ref: v0.21.0`.)*
+### Option C — One-Prompt Agent Onboarding
 
-For existing ("brownfield") repositories or first-time setup, run the Cold-Start Onboarding skill ([`skills/adopt-rule0/SKILL.md`](skills/adopt-rule0/SKILL.md)) and `python3 .rule0/rule0/guard.py --repo-root . --baseline-report --json` to generate `.agents/rule0.json`, a tailored `docs/agents/DOMAIN_PROBES.md`, and decreasing-only brownfield ratchets (`locked_clean_paths` + `ratchet_caps`) without weakening `--check-diff` on new code.
+Tell your coding agent inside the target repository: *"Install `rule0` from `v0.21.0` (or attach `.rule0` at `v0.21.0`), follow `adopt-rule0` at **Level 1** (`<= 5` commands, `0` subagents), verify with `rule0 verify --repo-root .`, and stop for my review before committing."*
+
+For existing ("brownfield") repositories or custom setup, see [`skills/adopt-rule0/SKILL.md`](skills/adopt-rule0/SKILL.md) and `rule0 guard --repo-root . --baseline-report --json` to configure decreasing-only brownfield ratchets (`locked_clean_paths` + `ratchet_caps`, plus optional Level-2 `docs/agents/DOMAIN_PROBES.md`) without weakening `--check-diff` on new code.
 
 Then add two thin files inside the consumer repository:
 1. **`.agents/rule0.json`** — Declarative repo settings (`scan_dirs`, `area_labels`, `seam_files`, `venv_candidates`, `extra_checks_module`).

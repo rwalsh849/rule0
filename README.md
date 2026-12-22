@@ -16,11 +16,19 @@ Every `.agents/rule0.json` section and CLI in `rule0/` is independent — adopt 
 
 | Level | What You Enable | What You Skip |
 | :--- | :--- | :--- |
-| **Level 1 — Code Guard & Hooks** | `rule0/guard.py --check-diff` + Git hooks/CI (+ optional `extra_check_commands` for `tsc`/`eslint`/`golangci-lint`/`clippy`) + compact `AGENTS.md` | No `spec/`, no `ledger`, no `queue`/`train` |
-| **Level 2 — Living Specs (SDID)** | Add `spec/` + `rule0/spec.py --check --context-for` (+ optional `ledger.py` for empirical/ML repos) | No multi-worker `queue`/`train` |
+| **Level 1 — Code Guard & Hooks** | `rule0 verify` / `rule0 guard --check-diff` + Git hooks/CI (+ optional `extra_check_commands` for `tsc`/`eslint`/`golangci-lint`/`clippy`) + compact `AGENTS.md` | No `spec/`, no `ledger`, no `queue`/`train` |
+| **Level 2 — Living Specs (SDID)** | Add `spec/` + `rule0 spec --check --context-for` (+ optional `ledger.py` for empirical/ML repos) | No multi-worker `queue`/`train` |
 | **Level 3 — Multi-Worker Queue & Train** | Add `rule0/queue.py` (`github`, `local`, or `custom` tracker via `tracker.py`), `train.py`, and `worktree.py` | Only needed for parallel/remote workers |
 
 Any single CLI (`guard.py`, `spec.py`, `ledger.py`, `queue.py`) also runs standalone.
+
+## Token-Lean by Design
+
+- **`0s` Pure-Stdlib Startup (`dependencies = []`):** Every CLI and Git/harness hook runs on Python `>= 3.12` standard library with zero third-party runtime dependencies.
+- **`< 8 KB` Thin-Router `AGENTS.md`:** Replaces bloated always-on system prompt dumps with 1-line stop-rules and on-demand `<trigger> -> <pointer>` skill routing.
+- **1-Line `rule0 verify` (`>95%` Stdout Token Savings):** Consolidates `guard`, `diff`, `spec` (auto-skipped when `spec/` is absent), and `test-audit` (`--with-tests`) into a single `VERIFY [OK]: guard=0, diff=0, spec=ok, tests=static-ok` line — emitting details only when a violation fails closed.
+- **Surgical Context Slices & Upgrade Deltas:** `rule0 spec --context-for <target>` retrieves only the touched node's `CAP-*`/`DEC-*`/`anti_specs`/`HAZ-*`, and `rule0 upgrade-notes --from-version <X.Y.Z>` streams `< 60` lines of `### Upgrade Notes` instead of reading full `CHANGELOG.md` history.
+- **Single-Agent Lean Default:** SDLC sessions default to `1` warm-cache session (`0` spawned workers) for `<= 4` or `XS`/`S` issues, reserving multi-worker `/swarm` fan-out strictly for `>= 5` file-disjoint issues.
 
 ## Works Underneath OpenSpec, GitHub Spec Kit & BMAD
 
@@ -35,7 +43,7 @@ If your team already uses **OpenSpec**, **GitHub Spec Kit**, or **BMAD** to auth
 
 | Level | Module | Purpose |
 | :--- | :--- | :--- |
-| **Level 1** | `cli.py` | Unified `rule0` CLI entrypoint (`init`, `sync`, `guard`/`check`, and subcommand dispatch) |
+| **Level 1** | `cli.py` | Unified `rule0` CLI entrypoint (`init`, `sync`, 1-line `verify`, `upgrade-notes`, `guard`/`check`, and subcommand dispatch) |
 | **Level 1** | `config.py` | Fail-closed `.agents/rule0.json` loader & schema contract |
 | **Level 1** | `hook_python.py` | Python 3.9 → 3.12 re-exec bootstrap for hook environments |
 | **Level 1** | `guard.py` | AST/diff Rule 0 guard, air-gap, brownfield ratchets, `--baseline-report`, `--advise` |
@@ -54,52 +62,49 @@ If your team already uses **OpenSpec**, **GitHub Spec Kit**, or **BMAD** to auth
 
 **Harness Support:** All core CLIs, standards, Open Agent Skills, Git hooks, and CI workflows are harness-agnostic and work with **Antigravity, Claude Code, OpenAI Codex, Devin, Cursor, Windsurf, Copilot, or plain CLI**. Run `rule0 init --level 1 --harness auto|claude|cursor|codex|antigravity` to generate non-clobbering native configs (`.claude/settings.json` hook merge, `.cursor/rules/rule0.mdc`, root `AGENTS.md`, or `.agents/rules/rule0.md`) alongside `.agents/rule0/`; Antigravity also ships an optional full plugin bundle in `adapters/antigravity/`.
 
-### Option A — One-Prompt Agent Onboarding (Recommended)
+### Option A — Install via `pip` / `uvx` (Recommended — Zero Submodule, 60 Seconds)
 
-Paste this prompt into your AI coding agent inside any new or existing ("brownfield") repository (pick Level 1, 2, or 3 — defaults to Level 1 unless you ask for more):
-
-```markdown
-Attach https://github.com/rwalsh849/rule0.git as a Git submodule at `.rule0` pinned to `v0.21.0`,
-then follow `.rule0/skills/adopt-rule0/SKILL.md` at **Level 1** (or specify Level 2 / Level 3):
-1. Discover this repo's layout and generate a minimal `.agents/rule0.json` (only sections needed for
-   the chosen level; plus `.agents/skills.json` and, if using Antigravity, `.agents/plugins.json`).
-2. Run `python3 .rule0/rule0/guard.py --repo-root . --baseline-report --json`. If legacy violations
-   exist, lock clean directories in `locked_clean_paths` and configure decreasing-only `ratchet_caps`
-   (never use `# rule0-ok: legacy`) while enforcing zero new debt on Day 1 via `--check-diff`.
-3. Install portable Git hooks (`sh .rule0/enforcement/git-hooks/install_hooks.sh`), configure the
-   Dev-Governance Air-Gap (excluding `.rule0/`, `.agents/`, `docs/agents/` from deploys), and add a
-   compact root `AGENTS.md`. (Level 2+: add `spec/` and optional `docs/agents/DOMAIN_PROBES.md`;
-   Level 3: add `queue` / `train` settings.)
-Stop and present the baseline report and verification output for review before committing or merging to `main`.
-```
-
-### Option B — Manual 3-Command Setup
-
-```bash
-git submodule add https://github.com/rwalsh849/rule0.git .rule0
-git -C .rule0 checkout v0.21.0
-python3 .rule0/rule0/guard.py --repo-root . --baseline-report --json
-sh .rule0/enforcement/git-hooks/install_hooks.sh
-```
-
-#### Alternative — Install via `pip` / `uvx` (No Submodule)
-
-If your team prefers avoiding Git submodules, install the unified `rule0` CLI (plus all standalone `rule0-*` console scripts) directly from the pinned tag — wheels bundle `standards/`, `skills/`, `enforcement/git-hooks/`, and `examples/` for Option A materialized onboarding (`rule0 init` / `rule0 sync`):
+Install the unified `rule0` CLI (plus all standalone `rule0-*` console scripts) directly from the pinned release tag — wheels bundle `standards/`, `skills/`, `enforcement/git-hooks/`, and `examples/` for materialized Level-1/2/3 onboarding:
 
 ```bash
 pip install "git+https://github.com/rwalsh849/rule0.git@v0.21.0"
 rule0 init --repo-root . --level 1 --harness auto   # writes .agents/rule0.json, .agents/rule0/, Git hooks, and detected harness adapters
 # or target specific harness(es) explicitly:
 # rule0 init --repo-root . --level 1 --harness claude,cursor
-# rule0 init --repo-root . --level 1 --harness codex
-# rule0 init --repo-root . --level 1 --harness antigravity
-rule0 check --repo-root .            # runs guard --check and warns if .agents/rule0/VERSION lags
-rule0 sync --repo-root .             # refreshes materialized .agents/rule0/ assets and recorded harness adapters after upgrading rule0
-# or run ephemerally with uvx:
-uvx --from "git+https://github.com/rwalsh849/rule0.git@v0.21.0" rule0 check --repo-root .
+rule0 verify --repo-root .                          # 1-line check: VERIFY [OK]: guard=0, diff=0, spec=n/a, tests=static-ok
+rule0 sync --repo-root . --show-upgrade-notes       # refreshes .agents/rule0/ & prints only intermediate ### Upgrade Notes
+# or run ephemerally without installing:
+uvx --from "git+https://github.com/rwalsh849/rule0.git@v0.21.0" rule0 verify --repo-root .
 ```
 
-*(Note: `rule0 init --level 1|2|3 [--harness auto|claude|cursor|codex|antigravity|none]` materializes only the chosen Level's `standards/` and `skills/` into a version-stamped `.agents/rule0/` directory, installs non-clobbering Git hooks, and emits non-clobbering native harness files while recording selected harnesses in `.agents/rule0/MANIFEST.json` for `rule0 sync`; existing `.rule0/` Git submodule installs remain fully supported. To call the hosted CI workflow without a submodule, pass `rule0_path: ""` and optionally `rule0_ref: v0.21.0`.)*
+*(Note: `rule0 init --level 1|2|3 [--harness auto|claude|cursor|codex|antigravity|none]` materializes only the chosen Level's `standards/` and `skills/` into a version-stamped `.agents/rule0/` directory, computes one-way brownfield ratchets automatically, installs non-clobbering Git hooks, and records selected harnesses in `.agents/rule0/MANIFEST.json` for `rule0 sync`. To call the hosted CI workflow without a submodule, pass `rule0_path: ""` and `rule0_ref: v0.21.0`.)*
+
+### Option B — Zero-Install Git Submodule (`.rule0`)
+
+If you prefer zero Python package installation inside consumer environments, mount `rule0` as a pinned Git submodule at `.rule0`:
+
+```bash
+git submodule add https://github.com/rwalsh849/rule0.git .rule0
+git -C .rule0 checkout v0.21.0
+python3 .rule0/rule0/guard.py --repo-root . --baseline-report --json
+sh .rule0/enforcement/git-hooks/install_hooks.sh
+python3 .rule0/rule0/cli.py verify --repo-root .
+```
+
+### Option C — One-Prompt Agent Onboarding
+
+Paste this prompt into your AI coding agent inside any new or existing ("brownfield") repository (defaults to the token-lean Level 1 fast path unless you ask for Level 2 or Level 3):
+
+```markdown
+Install `rule0` via `pip install "git+https://github.com/rwalsh849/rule0.git@v0.21.0"` (or attach
+`https://github.com/rwalsh849/rule0.git` as a `.rule0` submodule at `v0.21.0`), then follow
+`adopt-rule0` at **Level 1** (`<= 5` commands, `0` subagents — or specify Level 2 / Level 3):
+1. Run `rule0 init --repo-root . --level 1 --harness auto` and `rule0 guard --repo-root . --baseline-report --json`,
+   locking clean directories in `locked_clean_paths` and decreasing-only `ratchet_caps` for any legacy debt
+   (never use `# rule0-ok: legacy`).
+2. Exclude `.agents/` (and `.rule0/` if using a submodule) from `.dockerignore` / deploy bundles.
+3. Run `rule0 verify --repo-root . --no-cache` and stop for review before committing or merging to `main`.
+```
 
 > **Language Scope & Clean-Room Polyglot Ports:** Built-in AST enforcement (`guard.py`, `spec.py --check-graph-imports`, `--check-api-drift`, `test_audit.py`) defaults to **Python** (pure stdlib), while SDID (`spec/` + `spec.source_extensions`), experiment ledgers, Git/harness hooks, `queue`/`train`, `rule0-test-audit --junit-xml`, and `rule0.extra_check_commands` (`tsc`/`eslint`/`golangci-lint`/`clippy`) already work across any language. Teams wanting native AST/CLI enforcement in another language (TypeScript, Rust, Go, etc.) can build native language plugins or a full clean-room port directly from `rule0`'s own SDID specification ([`spec/SPEC_INDEX.md`](spec/SPEC_INDEX.md), [`spec/decisions/DEC-005.md`](spec/decisions/DEC-005.md), [`spec/decisions/DEC-008.md`](spec/decisions/DEC-008.md)).
 
@@ -111,9 +116,10 @@ See [`HARNESS_INTEGRATION.md`](HARNESS_INTEGRATION.md) for harness-specific wiri
 
 | When You Want To… | Skill / Command |
 | :--- | :--- |
-| Onboard a new or brownfield repo | [`skills/adopt-rule0/SKILL.md`](skills/adopt-rule0/SKILL.md) + `rule0/guard.py --baseline-report` |
-| Upgrade `.rule0` & discover newly applicable features | [`skills/upgrade-rule0/SKILL.md`](skills/upgrade-rule0/SKILL.md) + `rule0/guard.py --advise` |
-| Cold-audit your diff before committing/merging | [`skills/rule0-diff-audit/SKILL.md`](skills/rule0-diff-audit/SKILL.md) + `rule0/guard.py --check --check-diff` |
+| Run 1-line token-lean verification across active layers | `rule0 verify --repo-root . [--with-tests]` |
+| Onboard a new or brownfield repo | [`skills/adopt-rule0/SKILL.md`](skills/adopt-rule0/SKILL.md) + `rule0 init --level 1 --harness auto` |
+| Upgrade `rule0` & extract surgical `### Upgrade Notes` | [`skills/upgrade-rule0/SKILL.md`](skills/upgrade-rule0/SKILL.md) + `rule0 upgrade-notes --from-version <X.Y.Z>` + `rule0 guard --advise` |
+| Cold-audit your diff before committing/merging | [`skills/rule0-diff-audit/SKILL.md`](skills/rule0-diff-audit/SKILL.md) + `rule0 verify --repo-root .` |
 | Run a proactive codebase / live-system audit | [`skills/looking-for-trouble/SKILL.md`](skills/looking-for-trouble/SKILL.md) |
 | Distill proven prototypes & ledger runs into `spec/` (SDID) | [`skills/spec-distill-and-audit/SKILL.md`](skills/spec-distill-and-audit/SKILL.md) + `rule0/spec.py --check --verify-ledger` |
 | Run a pre-close audit (`ssc`) or tear down a worktree (`ctw`) | [`skills/session-shutdown-check/SKILL.md`](skills/session-shutdown-check/SKILL.md) / [`skills/close-the-worktree/SKILL.md`](skills/close-the-worktree/SKILL.md) |
@@ -149,10 +155,9 @@ Traditional Spec-Driven Development (SDD) assumes you can write a perfect specif
 ## Quick Verification
 
 ```bash
-python3 rule0/guard.py --repo-root . --check --no-cache
-python3 rule0/test_audit.py --repo-root . --run-unittest --check-static --fail-on-budget --fail-on-static
-# Dogfooded SDID self-spec & surgical context retrieval:
-python3 rule0/spec.py --repo-root . --check --check-index-fresh --check-graph-imports --check-module-coverage --disallow-ambiguous-ownership
+# Single-command token-lean verification (guard + diff + spec + timed unittest suite):
+python3 rule0/cli.py verify --repo-root . --with-tests --no-cache
+# Surgical pre-edit SDID context slice:
 python3 rule0/spec.py --repo-root . --context-for rule0/guard.py
 ```
 

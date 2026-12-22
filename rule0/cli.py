@@ -2,7 +2,9 @@
 
 Provides:
   - `rule0 --help` / `rule0 --version`
-  - Zero-duplication subcommand dispatch to all `rule0` CLIs (`guard`/`check`, `spec`,
+  - `rule0 verify` single-command token-lean Level 1/2/3 verification (`VERIFY [OK]` / `VERIFY [FAIL]`)
+  - `rule0 upgrade-notes` and `rule0 sync --show-upgrade-notes` surgical `### Upgrade Notes` extraction
+  - Zero-duplication subcommand dispatch to all `rule0` CLIs (`guard`/`check`, `stats`, `spec`,
     `test-audit`, `review-pack`/`pr-receipt`, `ledger`, `split-audit`, `queue`, `train`,
     `worktree`, `bootstrap`)
   - `rule0 init --level 1|2|3` and `rule0 sync` implementing Option A materialized,
@@ -13,10 +15,13 @@ Provides:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import importlib.resources
+import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import subprocess
@@ -32,7 +37,18 @@ if __package__ in (None, ""):
         sys.path.insert(0, _THIS_ROOT)
 
 from rule0 import __version__
-from rule0.config import ConfigError, ProjectConfig, Rule0Config, load_config
+from rule0.config import (
+    ConfigError,
+    ProjectConfig,
+    Rule0Config,
+    infer_friction_source,
+    load_config,
+    record_friction_event,
+)
+
+_SEMVER_RE = re.compile(r"^[vV]?(\d+)\.(\d+)\.(\d+)$")
+_CHANGELOG_H2_RE = re.compile(r"^##\s+[vV]?(\d+\.\d+\.\d+)\b.*$")
+_CHANGELOG_UPGRADE_H3_RE = re.compile(r"^###\s+Upgrade\s+Notes\b", re.IGNORECASE)
 
 _REQUIRED_ASSET_DIRS: Tuple[str, ...] = (
     "standards",
@@ -1013,11 +1029,663 @@ def _read_manifest_state(
     )
 
 
+def _parse_semver_str(raw: str, *, flag_name: str) -> Tuple[str, Tuple[int, int, int]]:
+    cleaned = str(raw).strip()
+    m = _SEMVER_RE.match(cleaned)
+    if not m:
+        raise ValueError(
+            f"Invalid {flag_name} version {raw!r}; expected SemVer X.Y.Z (or vX.Y.Z)."
+        )
+    parts = (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    return f"{parts[0]}.{parts[1]}.{parts[2]}", parts
+
+
+def _read_recorded_repo_version(repo_root: Path) -> Optional[str]:
+    version_path = repo_root / VERSION_RELPATH
+    if not version_path.is_file():
+        return None
+    try:
+        raw = version_path.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    m = _SEMVER_RE.match(raw)
+    if not m:
+        return None
+    return f"{int(m.group(1))}.{int(m.group(2))}.{int(m.group(3))}"
+
+
+def _resolve_changelog_path(repo_root: Path, explicit_path: Optional[str] = None) -> Path:
+    if explicit_path is not None and str(explicit_path).strip():
+        cand = Path(str(explicit_path).strip()).resolve()
+        if not cand.is_file():
+            raise FileNotFoundError(f"CHANGELOG.md not found at explicit --changelog-path: {cand}")
+        return cand
+
+    submodule_changelog = repo_root / ".rule0" / "CHANGELOG.md"
+    if submodule_changelog.is_file() and not (repo_root / MANIFEST_RELPATH).is_file():
+        return submodule_changelog.resolve()
+
+    try:
+        assets_root = resolve_bundled_assets_root()
+        bundled_changelog = assets_root / "CHANGELOG.md"
+        if bundled_changelog.is_file():
+            return bundled_changelog.resolve()
+    except FileNotFoundError:
+        pass
+
+    for fallback in (submodule_changelog, repo_root / "CHANGELOG.md"):
+        if fallback.is_file():
+            return fallback.resolve()
+
+    raise FileNotFoundError(
+        "Unable to locate CHANGELOG.md in bundled rule0 assets, .rule0/CHANGELOG.md, "
+        "or repository root; pass --changelog-path explicitly."
+    )
+
+
+def extract_upgrade_notes(
+    changelog_path: Path,
+    *,
+    from_version: Optional[str] = None,
+    to_version: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Stream `changelog_path` and extract only `## <ver>` + `### Upgrade Notes` sections.
+
+    When `from_version` is given, selects versions strictly greater than `from_version` and
+    less than or equal to `to_version` (or highest version in `changelog_path` when `to_version`
+    is None). When `from_version` is None, extracts only `to_version` (or the latest entry).
+    """
+    resolved_path = Path(changelog_path).resolve()
+    if not resolved_path.is_file():
+        raise FileNotFoundError(f"CHANGELOG.md not found: {resolved_path}")
+
+    from_clean: Optional[str] = None
+    from_tuple: Optional[Tuple[int, int, int]] = None
+    if from_version is not None and str(from_version).strip():
+        from_clean, from_tuple = _parse_semver_str(from_version, flag_name="--from-version")
+
+    to_clean: Optional[str] = None
+    to_tuple: Optional[Tuple[int, int, int]] = None
+    if to_version is not None and str(to_version).strip():
+        to_clean, to_tuple = _parse_semver_str(to_version, flag_name="--to-version")
+
+    if from_tuple is not None and to_tuple is not None and from_tuple > to_tuple:
+        raise ValueError(
+            f"--from-version ({from_clean}) cannot be newer than --to-version ({to_clean})."
+        )
+
+    parsed_entries: List[Dict[str, Any]] = []
+    cur_entry: Optional[Dict[str, Any]] = None
+    in_upgrade_notes = False
+
+    def _finalize_entry(entry: Optional[Dict[str, Any]]) -> None:
+        if entry is None:
+            return
+        lines_list: List[str] = entry["notes_lines"]
+        while lines_list and not lines_list[0].strip():
+            lines_list.pop(0)
+        while lines_list and not lines_list[-1].strip():
+            lines_list.pop()
+        parsed_entries.append(entry)
+
+    with resolved_path.open("r", encoding="utf-8") as fh:
+        for raw_line in fh:
+            line = raw_line.rstrip("\r\n")
+            stripped = line.strip()
+            m_h2 = _CHANGELOG_H2_RE.match(stripped)
+            if m_h2:
+                _finalize_entry(cur_entry)
+                ver_str, ver_tup = _parse_semver_str(m_h2.group(1), flag_name="CHANGELOG heading")
+                cur_entry = {
+                    "version": ver_str,
+                    "ver_tuple": ver_tup,
+                    "heading": stripped,
+                    "has_upgrade_notes": False,
+                    "notes_lines": [],
+                }
+                in_upgrade_notes = False
+                continue
+            if cur_entry is None:
+                continue
+            if stripped.startswith("## "):
+                _finalize_entry(cur_entry)
+                cur_entry = None
+                in_upgrade_notes = False
+                continue
+            if stripped.startswith("### "):
+                if _CHANGELOG_UPGRADE_H3_RE.match(stripped):
+                    in_upgrade_notes = True
+                    cur_entry["has_upgrade_notes"] = True
+                else:
+                    in_upgrade_notes = False
+                continue
+            if in_upgrade_notes:
+                cur_entry["notes_lines"].append(line)
+    _finalize_entry(cur_entry)
+
+    if not parsed_entries:
+        raise ValueError(f"No '## X.Y.Z' release headings found in {resolved_path}")
+
+    highest_entry = max(parsed_entries, key=lambda e: e["ver_tuple"])
+    eff_to_tuple = to_tuple if to_tuple is not None else highest_entry["ver_tuple"]
+    eff_to_clean = to_clean if to_clean is not None else highest_entry["version"]
+
+    if from_tuple is not None and from_tuple > eff_to_tuple:
+        raise ValueError(
+            f"--from-version ({from_clean}) cannot be newer than target version ({eff_to_clean})."
+        )
+
+    selected: List[Dict[str, Any]] = []
+    for entry in parsed_entries:
+        vt = entry["ver_tuple"]
+        if from_tuple is not None:
+            if from_tuple < vt <= eff_to_tuple:
+                selected.append(entry)
+        else:
+            if vt == eff_to_tuple:
+                selected.append(entry)
+
+    if from_tuple is None and to_clean is not None and not selected:
+        raise ValueError(f"Target version {to_clean} not found in {resolved_path}")
+
+    sections: List[Dict[str, Any]] = []
+    md_blocks: List[str] = []
+    for entry in selected:
+        notes_body = "\n".join(entry["notes_lines"]) if entry["notes_lines"] else "- No breaking or migration notes recorded."
+        sections.append(
+            {
+                "version": entry["version"],
+                "heading": entry["heading"],
+                "has_upgrade_notes": bool(entry["has_upgrade_notes"]),
+                "upgrade_notes": notes_body,
+            }
+        )
+        md_blocks.append(f"{entry['heading']}\n### Upgrade Notes\n{notes_body}")
+
+    if md_blocks:
+        rendered_md = "\n\n".join(md_blocks)
+    elif from_clean is not None and from_clean == eff_to_clean:
+        rendered_md = f"No intermediate upgrade notes (already at {eff_to_clean})."
+    else:
+        rendered_md = f"No upgrade notes found for {f'{from_clean}..{eff_to_clean}' if from_clean else eff_to_clean}."
+
+    return {
+        "ok": True,
+        "changelog_path": str(resolved_path),
+        "from_version": from_clean,
+        "to_version": eff_to_clean,
+        "versions": [s["version"] for s in sections],
+        "sections": sections,
+        "markdown": rendered_md,
+    }
+
+
+def _run_upgrade_notes(args: argparse.Namespace) -> int:
+    root = Path(args.repo_root).resolve() if args.repo_root else Path.cwd().resolve()
+    if not root.is_dir():
+        print(f"ERROR: Target repository root does not exist: {root}", file=sys.stderr)
+        return 2
+
+    try:
+        changelog_path = _resolve_changelog_path(root, args.changelog_path)
+        eff_from = args.from_version
+        if eff_from is None and args.to_version is None:
+            recorded = _read_recorded_repo_version(root)
+            if recorded is not None and recorded != __version__:
+                eff_from = recorded
+        result = extract_upgrade_notes(
+            changelog_path,
+            from_version=eff_from,
+            to_version=args.to_version,
+        )
+    except (FileNotFoundError, ValueError, OSError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+
+    if args.json:
+        print(json.dumps(result, indent=2, allow_nan=False))
+    else:
+        print(result["markdown"])
+    return 0
+
+
+def _resolve_verify_diff_target(
+    repo_root: Path,
+    cfg: ProjectConfig,
+    *,
+    explicit_base_ref: Optional[str],
+    staged: bool,
+) -> Tuple[str, Optional[str], Optional[str]]:
+    """Resolve diff mode (`'staged'`, `'base_ref'`, `'skipped'`, or `'error'`) for `rule0 verify`."""
+    rc_wt, out_wt, _ = _run_git(repo_root, ["rev-parse", "--is-inside-work-tree"])
+    in_git = rc_wt == 0 and out_wt == "true"
+
+    if staged:
+        if not in_git:
+            return ("error", None, "[DiffGitError] --staged requested outside a Git working tree")
+        return ("staged", None, None)
+
+    if explicit_base_ref is not None:
+        clean_ref = explicit_base_ref.strip()
+        if not clean_ref or clean_ref.startswith("-"):
+            return ("error", None, f"[DiffBaseRefError] Invalid --base-ref: {explicit_base_ref!r}")
+        if not in_git:
+            return (
+                "error",
+                None,
+                f"[DiffGitError] --base-ref {clean_ref!r} requested outside a Git working tree",
+            )
+        rc_v, _, err_v = _run_git(repo_root, ["rev-parse", "--verify", f"{clean_ref}^{{commit}}"])
+        if rc_v != 0:
+            return (
+                "error",
+                None,
+                f"[DiffBaseRefError] Unable to resolve --base-ref {clean_ref!r}: {err_v or 'unknown revision'}",
+            )
+        return ("base_ref", clean_ref, None)
+
+    if not in_git:
+        return ("skipped", None, None)
+
+    rc_head, head_sha, _ = _run_git(repo_root, ["rev-parse", "--verify", "HEAD^{commit}"])
+    if rc_head != 0 or not head_sha:
+        return ("skipped", None, None)
+
+    remote_candidates: List[str] = []
+    local_branch_candidates: List[str] = []
+    if cfg.worktree.default_branch and cfg.worktree.default_branch.strip():
+        clean_def = (
+            cfg.worktree.default_branch.strip()
+            .removeprefix("origin/")
+            .removeprefix("refs/heads/")
+            .strip()
+        )
+        if clean_def:
+            remote_candidates.append(f"origin/{clean_def}")
+            local_branch_candidates.append(clean_def)
+
+    rc_sym, sym_ref, _ = _run_git(repo_root, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
+    if rc_sym == 0 and sym_ref and sym_ref not in remote_candidates:
+        remote_candidates.append(sym_ref)
+
+    for rem in ("origin/main", "origin/master"):
+        if rem not in remote_candidates:
+            remote_candidates.append(rem)
+    for loc in ("main", "master"):
+        if loc not in local_branch_candidates:
+            local_branch_candidates.append(loc)
+
+    for cand in remote_candidates:
+        rc_c, _, _ = _run_git(repo_root, ["rev-parse", "--verify", f"{cand}^{{commit}}"])
+        if rc_c == 0:
+            return ("base_ref", cand, None)
+
+    for cand in local_branch_candidates:
+        rc_c, cand_sha, _ = _run_git(repo_root, ["rev-parse", "--verify", f"{cand}^{{commit}}"])
+        if rc_c == 0 and cand_sha and cand_sha != head_sha:
+            return ("base_ref", cand, None)
+
+    rc_p, _, _ = _run_git(repo_root, ["rev-parse", "--verify", "HEAD~1^{commit}"])
+    if rc_p == 0:
+        return ("base_ref", "HEAD~1", None)
+
+    return ("skipped", None, None)
+
+
+def run_verify(
+    repo_root: Path,
+    *,
+    config_path: Optional[Path] = None,
+    base_ref: Optional[str] = None,
+    staged: bool = False,
+    with_tests: bool = False,
+    use_cache: bool = True,
+    capture_test_output: bool = True,
+) -> Dict[str, Any]:
+    """Run auto-detected Level 1/2/3 Rule 0, diff, SDID spec, and test-audit checks in one pass."""
+    from rule0 import guard, spec, test_audit
+
+    root = Path(repo_root).resolve()
+    cfg = load_config(root, config_path=config_path)
+    drift_warning = guard.check_materialized_asset_version_drift(root)
+
+    # (a) Guard + Diff
+    f_src = infer_friction_source()
+    guard_violations = list(guard.audit_repo_rule0_invariants(root, config=cfg, use_cache=use_cache))
+    record_friction_event(root, source=f_src, tool="guard", outcome="fail" if guard_violations else "pass", messages=guard_violations, config=cfg)
+    guard_status = str(len(guard_violations))
+
+    diff_mode, resolved_base_ref, diff_target_err = _resolve_verify_diff_target(
+        root, cfg, explicit_base_ref=base_ref, staged=staged
+    )
+    diff_violations: List[str] = []
+    if diff_mode == "error":
+        diff_applicable = True
+        if diff_target_err:
+            diff_violations.append(diff_target_err)
+        diff_status = str(len(diff_violations))
+    elif diff_mode == "skipped":
+        diff_applicable = False
+        diff_status = "skipped"
+    else:
+        diff_applicable = True
+        try:
+            diff_violations = list(
+                guard.audit_diff_rule0_invariants(
+                    root, base_ref=resolved_base_ref, config=cfg, staged=(diff_mode == "staged")
+                )
+            )
+        except RuntimeError as exc:
+            diff_violations = [f"[DiffRuntimeError] {exc}"]
+        record_friction_event(root, source=f_src, tool="guard", outcome="fail" if diff_violations else "pass", messages=diff_violations, config=cfg)
+        diff_status = str(len(diff_violations))
+
+    # (b) Spec (active only when <spec_dir> exists on disk)
+    spec_violations: List[str] = []
+    spec_checks_run: List[str] = []
+    try:
+        spec_path = spec.resolve_inside_root(cfg.spec.spec_dir, root, field="spec_dir", source="verify")
+        spec_exists = spec_path.exists() or spec_path.is_symlink()
+    except spec.SpecGuardError as exc:
+        spec_path = None
+        spec_exists = True
+        spec_violations.append(f"[SpecDir] {exc}")
+
+    if not spec_exists:
+        spec_applicable = False
+        spec_status = "n/a"
+    else:
+        spec_applicable = True
+        if spec_path is not None:
+            verify_ledger = bool(cfg.spec.ledger_paths) or (root / cfg.ledger.default_ledger_relpath).is_file()
+            spec_checks_run.append("check")
+            res = spec.validate_spec(root, spec_dir=cfg.spec.spec_dir, verify_ledger=verify_ledger, config=cfg)
+            if not res["ok"]:
+                spec_violations.extend(res["errors"])
+            else:
+                if resolved_base_ref is not None:
+                    spec_checks_run.append("accepted_amendments")
+                    trans = spec.audit_accepted_spec_amendments(
+                        root, base_ref=resolved_base_ref, spec_dir=cfg.spec.spec_dir, config=cfg, fail_on_unacked=False
+                    )
+                    if not trans["ok"]:
+                        spec_violations.extend(trans["errors"])
+                spec_checks_run.append("check_index_fresh")
+                fresh = spec.check_index_fresh(root, spec_dir=cfg.spec.spec_dir, verify_ledger=verify_ledger, config=cfg)
+                if not fresh["ok"]:
+                    spec_violations.extend(fresh["errors"])
+
+            if cfg.spec.enforce_graph_imports or cfg.spec.enforce_declared_depends_on:
+                spec_checks_run.append("check_graph_imports")
+                spec_violations.extend(
+                    spec.audit_spec_graph_imports(
+                        root, spec_dir=cfg.spec.spec_dir, config=cfg, strict_undeclared_deps=cfg.spec.enforce_declared_depends_on
+                    )
+                )
+            if cfg.spec.enforce_module_coverage:
+                spec_checks_run.append("check_module_coverage")
+                spec_violations.extend(
+                    spec.audit_spec_module_coverage(
+                        root, spec_dir=cfg.spec.spec_dir, config=cfg, check_ambiguous=cfg.spec.enforce_unique_module_ownership
+                    )
+                )
+            if cfg.spec.enforce_polyglot_roots:
+                spec_checks_run.append("check_polyglot_roots")
+                spec_violations.extend(spec.audit_unmapped_source_roots(root, spec_dir=cfg.spec.spec_dir, config=cfg))
+            if cfg.spec.pending_dir and cfg.spec.pending_dir.strip():
+                try:
+                    pend_path = spec.resolve_inside_root(cfg.spec.pending_dir, root, field="pending_dir", source="verify")
+                    if pend_path.is_dir():
+                        spec_checks_run.append("check_pending_fragments")
+                        pend_res = spec.validate_pending_fragments(
+                            root, spec_dir=cfg.spec.spec_dir, pending_dir=cfg.spec.pending_dir, base_ref=resolved_base_ref, config=cfg
+                        )
+                        if not pend_res["ok"]:
+                            spec_violations.extend(pend_res["errors"])
+                except spec.SpecGuardError as exc:
+                    spec_violations.append(f"[SpecPendingDir] {exc}")
+
+        record_friction_event(root, source=f_src, tool="spec", outcome="fail" if spec_violations else "pass", messages=spec_violations, config=cfg)
+        spec_status = "ok" if not spec_violations else f"fail({len(spec_violations)})"
+
+    # (c) Tests (static quality/inefficiency audit + optional --with-tests execution & budgets)
+    tcfg = cfg.test_audit
+    existing_test_dirs = tuple(
+        d for d in tcfg.test_dirs if (Path(d).resolve() if Path(d).is_absolute() else (root / d).resolve()).is_dir()
+    )
+    has_junit = bool(tcfg.junit_xml_paths)
+    static_test_violations: List[str] = []
+    test_failure_messages: List[str] = []
+    budget_violations: List[str] = []
+    test_violations: List[str] = []
+    budget_report: Optional[Dict[str, Any]] = None
+    tests_run_count = test_failures_count = test_errors_count = test_skipped_count = 0
+    suite_elapsed_s = 0.0
+
+    if not existing_test_dirs and not has_junit:
+        if with_tests:
+            tests_applicable = True
+            test_violations.append(
+                f"[TestDirMissing] --with-tests requested, but no configured test_dirs exist: {list(tcfg.test_dirs)}"
+            )
+            tests_status = "fail(1)"
+        else:
+            tests_applicable = False
+            tests_status = "n/a"
+    else:
+        tests_applicable = True
+        if existing_test_dirs:
+            timing_static = test_audit.audit_test_files_static(
+                root,
+                test_dirs=existing_test_dirs,
+                skip_dirs=cfg.rule0.skip_dirs,
+                check_sleep_calls=tcfg.check_sleep_calls,
+                max_sleep_seconds=tcfg.max_sleep_seconds,
+                max_subprocesses_per_test=tcfg.max_subprocesses_per_test,
+            )
+            quality_report = test_audit.audit_test_quality_static(
+                root,
+                test_dirs=existing_test_dirs,
+                skip_dirs=cfg.rule0.skip_dirs,
+                strict_src_dirs=cfg.rule0.strict_src_dirs,
+                scan_dirs=cfg.rule0.scan_dirs,
+            )
+            seen_parse_errs = {v.split(":", 1)[0] for v in timing_static if v.startswith("[TestAuditParseError]")}
+            static_test_violations = list(timing_static) + [
+                v
+                for v in quality_report["violations"]
+                if not (v.startswith("[TestAuditParseError]") and v.split(":", 1)[0] in seen_parse_errs)
+            ]
+
+        if with_tests:
+            timings: List[Any] = []
+            summaries: List[Dict[str, Any]] = []
+            if existing_test_dirs:
+                ut_paths = [Path(d).resolve() if Path(d).is_absolute() else (root / d).resolve() for d in existing_test_dirs]
+                if capture_test_output:
+                    cap_out, cap_err = io.StringIO(), io.StringIO()
+                    with contextlib.redirect_stdout(cap_out), contextlib.redirect_stderr(cap_err):
+                        ut_timings, ut_summary = test_audit.run_unittest_timed(
+                            ut_paths, pattern=tcfg.unittest_pattern, start_root=root
+                        )
+                else:
+                    ut_timings, ut_summary = test_audit.run_unittest_timed(
+                        ut_paths, pattern=tcfg.unittest_pattern, start_root=root
+                    )
+                timings.extend(ut_timings)
+                summaries.append(ut_summary)
+                suite_elapsed_s += float(ut_summary["suite_elapsed_seconds"])
+
+            if has_junit:
+                xml_paths = [Path(p).resolve() if Path(p).is_absolute() else (root / p).resolve() for p in tcfg.junit_xml_paths]
+                try:
+                    jx_timings, jx_summary = test_audit.parse_junit_xml(xml_paths)
+                    timings.extend(jx_timings)
+                    summaries.append(jx_summary)
+                    suite_elapsed_s += float(jx_summary["suite_elapsed_seconds"])
+                except (FileNotFoundError, ValueError) as exc:
+                    test_failure_messages.append(f"[TestJUnitError] {exc}")
+
+            tests_run_count = sum(int(s["tests_run"]) for s in summaries)
+            test_failures_count = sum(int(s["failures"]) for s in summaries)
+            test_errors_count = sum(int(s["errors"]) for s in summaries)
+            test_skipped_count = sum(int(s["skipped"]) for s in summaries)
+            for s in summaries:
+                test_failure_messages.extend(f"[TestFailure] {msg}" for msg in s["failure_messages"])
+
+            baseline_doc: Optional[Dict[str, Any]] = None
+            if tcfg.baseline_path and timings:
+                bp = Path(tcfg.baseline_path).resolve() if Path(tcfg.baseline_path).is_absolute() else (root / tcfg.baseline_path).resolve()
+                try:
+                    baseline_doc = test_audit.load_timing_baseline(bp)
+                except (FileNotFoundError, ValueError) as exc:
+                    budget_violations.append(f"[TestTimingBaseline] {exc}")
+
+            if timings:
+                budget_report = test_audit.evaluate_timing_budgets(
+                    timings,
+                    suite_elapsed_seconds=suite_elapsed_s,
+                    max_total_seconds=tcfg.max_total_seconds,
+                    max_test_seconds=tcfg.max_test_seconds,
+                    baseline=baseline_doc,
+                    max_regression_pct=tcfg.max_regression_pct,
+                    min_regression_delta_seconds=tcfg.min_regression_delta_seconds,
+                    exempt_tests=tcfg.exempt_tests,
+                    top_n=tcfg.top_n,
+                )
+                budget_violations.extend(budget_report["violations"])
+
+            test_violations = [*static_test_violations, *test_failure_messages, *budget_violations]
+            passed_n = max(0, tests_run_count - test_failures_count - test_errors_count)
+            tests_status = (
+                f"{passed_n}/{tests_run_count} ({suite_elapsed_s:.1f}s)"
+                if not test_violations
+                else f"fail({passed_n}/{tests_run_count}, {len(test_violations)})"
+            )
+        else:
+            test_violations = list(static_test_violations)
+            tests_status = "static-ok" if not test_violations else f"static-fail({len(test_violations)})"
+
+        record_friction_event(
+            root, source=f_src, tool="test_audit", outcome="fail" if test_violations else "pass",
+            messages=test_violations, default_code="TestAuditFailure", config=cfg,
+        )
+
+    all_violations = [*guard_violations, *diff_violations, *spec_violations, *test_violations]
+    ok = len(all_violations) == 0
+    summary_line = f"VERIFY [{'OK' if ok else 'FAIL'}]: guard={guard_status}, diff={diff_status}, spec={spec_status}, tests={tests_status}"
+
+    return {
+        "ok": ok,
+        "repo_root": str(root),
+        "summary": summary_line,
+        "drift_warning": drift_warning,
+        "guard": {"ok": not guard_violations, "status": guard_status, "violation_count": len(guard_violations), "violations": guard_violations},
+        "diff": {
+            "applicable": diff_applicable, "ok": not diff_violations, "status": diff_status,
+            "mode": diff_mode, "base_ref": resolved_base_ref, "violation_count": len(diff_violations), "violations": diff_violations,
+        },
+        "spec": {
+            "applicable": spec_applicable, "ok": not spec_violations, "status": spec_status,
+            "spec_dir": cfg.spec.spec_dir if spec_applicable else None, "checks_run": spec_checks_run,
+            "violation_count": len(spec_violations), "violations": spec_violations,
+        },
+        "tests": {
+            "applicable": tests_applicable, "ok": not test_violations, "status": tests_status,
+            "with_tests": with_tests, "tests_run": tests_run_count, "failures": test_failures_count,
+            "errors": test_errors_count, "skipped": test_skipped_count,
+            "suite_elapsed_seconds": round(suite_elapsed_s, 4) if (with_tests and tests_applicable) else None,
+            "static_violations": static_test_violations, "failure_messages": test_failure_messages,
+            "budget_violations": budget_violations,
+            "top_slowest": budget_report["top_slowest"] if budget_report is not None else [],
+            "top_n_share_pct": budget_report["top_n_share_pct"] if budget_report is not None else 0.0,
+            "violation_count": len(test_violations), "violations": test_violations,
+        },
+        "violations": all_violations,
+    }
+
+
+def _run_verify(args: argparse.Namespace) -> int:
+    root = Path(args.repo_root).resolve() if args.repo_root else Path.cwd().resolve()
+    if not root.is_dir():
+        print(f"ERROR: Target repository root does not exist: {root}", file=sys.stderr)
+        return 2
+    if args.staged and args.base_ref:
+        print("ERROR: --staged and --base-ref are mutually exclusive.", file=sys.stderr)
+        return 2
+    if args.quiet and args.verbose:
+        print("ERROR: --quiet and --verbose are mutually exclusive.", file=sys.stderr)
+        return 2
+
+    cfg_path = Path(args.config) if args.config else None
+    try:
+        result = run_verify(
+            root,
+            config_path=cfg_path,
+            base_ref=args.base_ref,
+            staged=bool(args.staged),
+            with_tests=bool(args.with_tests),
+            use_cache=not bool(args.no_cache),
+            capture_test_output=not bool(args.verbose),
+        )
+    except ConfigError as exc:
+        msg = f"[ConfigError] {exc}"
+        fail_line = "VERIFY [FAIL]: config=error"
+        if args.json:
+            print(
+                json.dumps(
+                    {
+                        "ok": False,
+                        "repo_root": str(root),
+                        "summary": fail_line,
+                        "guard": None,
+                        "diff": None,
+                        "spec": None,
+                        "tests": None,
+                        "violations": [msg],
+                    },
+                    indent=2,
+                    allow_nan=False,
+                )
+            )
+        else:
+            print(fail_line)
+            print(f"- {msg}")
+        return 1
+
+    if result.get("drift_warning"):
+        print(f"WARNING: {result['drift_warning']}", file=sys.stderr)
+
+    json_out = {k: v for k, v in result.items() if k != "drift_warning"}
+    if args.json:
+        print(json.dumps(json_out, indent=2, allow_nan=False))
+        return 0 if result["ok"] else 1
+
+    print(result["summary"])
+    if not result["ok"]:
+        for violation in result["violations"]:
+            print(f"- {violation}")
+
+    tests_block = result["tests"]
+    top_slowest = tests_block["top_slowest"]
+    budget_failed = bool(tests_block["budget_violations"])
+    if top_slowest and (args.verbose or (budget_failed and not args.quiet)):
+        print(
+            f"Top {len(top_slowest)} slowest ({tests_block['top_n_share_pct']:.1f}% of test time):"
+        )
+        for row in top_slowest:
+            print(f"  {row['duration_seconds']:6.3f}s ({row['share_pct']:4.1f}%)  {row['test_id']}")
+
+    return 0 if result["ok"] else 1
+
+
 def _run_sync(args: argparse.Namespace) -> int:
     root = Path(args.repo_root).resolve() if args.repo_root else Path.cwd().resolve()
     if not root.is_dir():
         print(f"ERROR: Target repository root does not exist: {root}", file=sys.stderr)
         return 2
+
+    prior_version = _read_recorded_repo_version(root)
 
     level, recorded_harnesses, level_err = _read_manifest_state(root / MANIFEST_RELPATH, args.level)
     if level_err is not None or level is None:
@@ -1040,14 +1708,39 @@ def _run_sync(args: argparse.Namespace) -> int:
         print(f"ERROR: {harness_err}", file=sys.stderr)
         return 1
 
+    upgrade_notes_result: Optional[Dict[str, Any]] = None
+    if args.show_upgrade_notes:
+        try:
+            changelog_path = _resolve_changelog_path(root, args.changelog_path)
+            eff_from = (
+                args.from_version
+                if args.from_version
+                else (prior_version if prior_version and prior_version != __version__ else None)
+            )
+            upgrade_notes_result = extract_upgrade_notes(
+                changelog_path,
+                from_version=eff_from,
+                to_version=None,
+            )
+        except (FileNotFoundError, ValueError, OSError) as exc:
+            print(f"ERROR: Failed extracting upgrade notes: {exc}", file=sys.stderr)
+            return 1
+
     try:
         assets_root = resolve_bundled_assets_root()
-        manifest = materialize_assets(
-            root,
-            level=level,
-            assets_root=assets_root,
-            harnesses=effective_harnesses,
-        )
+        if args.dry_run:
+            standards, skills = _resolve_level_assets(assets_root, level)
+            preview_files = [f"standards/{s}" for s in standards] + [
+                f"skills/{sk}/SKILL.md" for sk in skills
+            ]
+            manifest = {"files": sorted(preview_files)}
+        else:
+            manifest = materialize_assets(
+                root,
+                level=level,
+                assets_root=assets_root,
+                harnesses=effective_harnesses,
+            )
     except (FileNotFoundError, ValueError, OSError) as exc:
         print(f"ERROR: Failed syncing assets: {exc}", file=sys.stderr)
         return 1
@@ -1059,12 +1752,12 @@ def _run_sync(args: argparse.Namespace) -> int:
         if hook_err is not None:
             print(f"ERROR: {hook_err}", file=sys.stderr)
             return 1
-        if hooks_dir is not None:
+        if hooks_dir is not None and not args.dry_run:
             refreshed_hooks = _write_managed_hooks(hooks_dir, only_existing_managed=True)
 
     harness_files: List[str] = []
     harness_notes: List[str] = []
-    if effective_harnesses:
+    if effective_harnesses and not args.dry_run:
         try:
             harness_files, harness_notes = _apply_harnesses(
                 root,
@@ -1080,6 +1773,8 @@ def _run_sync(args: argparse.Namespace) -> int:
     summary: Dict[str, Any] = {
         "repo_root": str(root),
         "version": __version__,
+        "prior_version": prior_version,
+        "dry_run": bool(args.dry_run),
         "level": level,
         "assets_dir": ASSETS_RELDIR,
         "materialized_files": manifest["files"],
@@ -1089,12 +1784,16 @@ def _run_sync(args: argparse.Namespace) -> int:
         "refreshed_hooks": refreshed_hooks,
         "hook_notes": hook_notes,
     }
+    if upgrade_notes_result is not None:
+        summary["upgrade_notes"] = upgrade_notes_result
+
     if args.json:
-        print(json.dumps(summary, indent=2))
+        print(json.dumps(summary, indent=2, allow_nan=False))
     else:
+        verb = "Would sync" if args.dry_run else "Synced"
         print(
-            f"Synced rule0 {__version__} (Level {level}) in {root}: "
-            f"refreshed {len(manifest['files'])} file(s) in {ASSETS_RELDIR}/"
+            f"{verb} rule0 {__version__} (Level {level}) in {root}: "
+            f"{'previewed' if args.dry_run else 'refreshed'} {len(manifest['files'])} file(s) in {ASSETS_RELDIR}/"
         )
         if harness_files:
             print(f"Refreshed harness adapters ({', '.join(effective_harnesses)}): {', '.join(harness_files)}")
@@ -1102,6 +1801,8 @@ def _run_sync(args: argparse.Namespace) -> int:
             print(f"Refreshed rule0-managed Git hooks: {', '.join(refreshed_hooks)}")
         for note in [*harness_notes, *hook_notes]:
             print(f"NOTE: {note}")
+        if upgrade_notes_result is not None:
+            print(f"\n{upgrade_notes_result['markdown']}")
     return 0
 
 
@@ -1229,12 +1930,50 @@ def build_parser() -> argparse.ArgumentParser:
             "values from {claude,cursor,codex,antigravity} (defaults to `.agents/rule0/MANIFEST.json`)"
         ),
     )
+    sync_parser.add_argument("--skip-hooks", action="store_true", help="Skip refreshing rule0-managed Git hooks")
     sync_parser.add_argument(
-        "--skip-hooks",
-        action="store_true",
-        help="Skip refreshing rule0-managed Git hooks",
+        "--show-upgrade-notes", action="store_true", help="Stream CHANGELOG.md and print only intermediate `### Upgrade Notes` sections"
+    )
+    sync_parser.add_argument(
+        "--from-version", type=str, default=None, metavar="X.Y.Z",
+        help="Prior SemVer version for `--show-upgrade-notes` (defaults to prior `.agents/rule0/VERSION`)",
+    )
+    sync_parser.add_argument(
+        "--changelog-path", type=str, default=None, metavar="PATH", help="Optional explicit CHANGELOG.md path for `--show-upgrade-notes`"
+    )
+    sync_parser.add_argument(
+        "--dry-run", action="store_true", help="Preview sync targets (and optional `--show-upgrade-notes`) without writing files"
     )
     sync_parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON summary")
+
+    verify_parser = subparsers.add_parser(
+        "verify", help="Run token-lean 1-line Level 1/2/3 verification (guard, diff, spec, and test-audit)"
+    )
+    verify_parser.add_argument("--repo-root", type=str, default=None, help="Target repository root (default: cwd)")
+    verify_parser.add_argument("--config", type=str, default=None, help="Explicit path to `.agents/rule0.json`")
+    verify_parser.add_argument(
+        "--base-ref", type=str, default=None, help="Explicit Git base ref for diff/spec checks (mutually exclusive with --staged)"
+    )
+    verify_parser.add_argument("--staged", action="store_true", help="Audit staged index diff (`git diff --cached`) instead of working-tree diff")
+    verify_parser.add_argument("--with-tests", action="store_true", help="Also run timed `unittest` / JUnit suites and enforce configured timing budgets")
+    verify_parser.add_argument("--quiet", action="store_true", help="Concise 1-line green output (`VERIFY [OK]: ...`) and violation-only failure lines")
+    verify_parser.add_argument("--verbose", action="store_true", help="Include Top-N slowest test breakdown on `--with-tests` runs without suppressing test stdout")
+    verify_parser.add_argument("--no-cache", action="store_true", help="Bypass `rule0_ast_cache.json` for a cold structural AST sweep")
+    verify_parser.add_argument("--json", action="store_true", help="Emit deterministic JSON verification summary")
+
+    notes_parser = subparsers.add_parser(
+        "upgrade-notes", help="Extract only `### Upgrade Notes` sections from CHANGELOG.md across `<from>..<to>`"
+    )
+    notes_parser.add_argument("--repo-root", type=str, default=None, help="Target repository root (default: cwd)")
+    notes_parser.add_argument(
+        "--from-version", type=str, default=None, metavar="X.Y.Z",
+        help="Exclusive lower-bound SemVer (defaults to recorded `.agents/rule0/VERSION` or latest entry only)",
+    )
+    notes_parser.add_argument(
+        "--to-version", type=str, default=None, metavar="X.Y.Z", help="Inclusive upper-bound SemVer (defaults to latest release in CHANGELOG.md)"
+    )
+    notes_parser.add_argument("--changelog-path", type=str, default=None, metavar="PATH", help="Optional explicit path to CHANGELOG.md")
+    notes_parser.add_argument("--json", action="store_true", help="Emit deterministic JSON upgrade-notes payload")
 
     for sub_name, sub_help in _DELEGATED_DESCRIPTIONS:
         sub_p = subparsers.add_parser(sub_name, add_help=False, help=sub_help)
@@ -1257,6 +1996,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return _run_init(args)
     if args.command == "sync":
         return _run_sync(args)
+    if args.command == "verify":
+        return _run_verify(args)
+    if args.command == "upgrade-notes":
+        return _run_upgrade_notes(args)
     parser.print_help()
     return 0
 

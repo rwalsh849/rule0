@@ -148,6 +148,7 @@
 | `issue` | `150` | CAP-002, CAP-005 | DEC-015 |
 | `issue` | `151` | CAP-001, CAP-002 | DEC-016 |
 | `issue` | `16` | CAP-005 | DEC-004 |
+| `issue` | `167` | CAP-008 | - |
 | `issue` | `17` | CAP-005 | - |
 | `issue` | `18` | CAP-003 | DEC-004 |
 | `issue` | `30` | CAP-004 | - |

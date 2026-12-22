@@ -6,13 +6,24 @@
 
 ## Operator Checklist (6 High-Leverage Habits)
 
-1. **Choose a standalone single model — not Orchestrator — for idle-wakeup (`> 2 min`) tabs**
-   - **Rule:** Reserve **Orchestrator** (two-model Plan–Execute) for short, bursty single-shot coding tasks (`< 1 min` between tool calls). Switch the UI model selector to a **standalone single model** before launching any long-lived tab that sleeps `> 2 min` between wakeups (SDLC `/swarm` coordinators, Ops monitors, or multi-hour research/evaluation tabs).
-   - **Why:** Two-model Plan ↔ Execute hand-offs and short executor prompt-cache TTLs turn idle wakeups into full-history `cache=0` cold reloads.
+1. **Choose a cache-durable standalone single model — never Orchestrator or `Gemini Helium` — for idle-wakeup (`> 2 min`) tabs**
+   - **Rule:** Reserve **Orchestrator** (two-model Plan–Execute) and **`Gemini Helium` (`gemini-helium-*`)** strictly for short, bursty single-shot coding tasks (`< 1–2 min` between tool calls). Switch the UI model selector to a cache-durable **standalone single model** (`Gemini Carbon`, `Gemini Neon`, or `Gemini Hydrogen (Medium)`) before launching any long-lived tab that sleeps `> 2 min` between wakeups (SDLC `/swarm` coordinators, persistent train roles, Ops monitors, or multi-hour research/evaluation tabs) — **avoid `Gemini Helium` (`gemini-helium-*`) both standalone and as an Orchestrator executor on any session with `> 2 min` idle pauses**.
+   - **Why:** Two-model Plan ↔ Execute hand-offs and `Gemini Helium`'s ultra-short ~2-minute prompt-cache TTL (`18.0%` hit rate at `2–5 min`, `1.7%` at `5–10 min`, `0.0%` above `10 min`) turn idle wakeups into full-history `cache=0` cold reloads, whereas standalone `Gemini Carbon`, `Gemini Neon`, and `Gemini Hydrogen (Medium)` retain `81%–100%` prompt-cache hits out to `10–20+ min`.
 
 2. **Audit `Settings -> Models -> Orchestrator Settings` after harness updates**
-   - **Rule:** After every Antigravity update, open `Settings -> Models -> Orchestrator Settings` and verify both the **Planner Model** and the **Executor Model** explicitly.
+   - **Rule:** After every Antigravity update, open `Settings -> Models -> Orchestrator Settings` and verify both the **Planner Model** and the **Executor Model** explicitly (ensuring the underlying executor has not defaulted to `Gemini Helium` on workflows with `> 2 min` pauses).
    - **Why:** The main chat model selector displays only the planner model next to `Orchestrator` while running a separate underlying executor model that can reset or drift across updates.
+
+   **Empirical Prompt-Cache Retention by Idle Gap (`7`-day telemetry, `46,865` turns across prompts `> 25k` tokens):**
+
+   | Model | `< 2 min` idle | `2–5 min` idle | `5–10 min` idle | `10–20 min` idle | `> 20 min` idle |
+   | :--- | :---: | :---: | :---: | :---: | :---: |
+   | `gemini-4-carbon-high` | `98.8%` (`989/1001`) | `95.3%` (`41/43`) | `100.0%` (`9/9`) | `100.0%` (`6/6`) | `100.0%` (`3/3`) |
+   | `gemini-4-carbon-medium` | `97.8%` (`1264/1292`) | `100.0%` (`47/47`) | `90.3%` (`28/31`) | `81.0%` (`17/21`) | `77.8%` (`14/18`) |
+   | `gemini-4-neon-high` | `99.3%` (`30327/30539`) | `92.2%` (`857/930`) | `89.6%` (`448/500`) | `86.1%` (`223/259`) | `46.2%` (`67/145`) |
+   | `gemini-4-hydrogen-medium` | `99.0%` (`1520/1535`) | `88.6%` (`78/88`) | `96.2%` (`101/105`) | `84.8%` (`28/33`) | `36.8%` (`21/57`) |
+   | `gemini-4-hydrogen-high` | `99.3%` (`2920/2942`) | `83.3%` (`30/36`) | `59.3%` (`16/27`) | `60.0%` (`15/25`) | `66.7%` (`8/12`) |
+   | `gemini-helium-high` | `98.8%` (`6527/6608`) | **`18.0%`** (`20/111`) | **`1.7%`** (`1/58`) | **`0.0%`** (`0/132`) | **`0.0%`** (`0/52`) |
 
 3. **Prefer `ssc` + fresh-tab handoff prompt over `/compact` (`~200k` context or wave/`main` checkpoints)**
    - **Rule:** When a session approaches `~200k` context tokens — or whenever a wave or `main` promotion checkpoint completes — run [`ssc`](../../skills/session-shutdown-check/SKILL.md) and paste its handoff prompt into a **fresh tab**. Reserve `/compact` strictly as an in-place fallback for active mid-wave `/swarm` boards.

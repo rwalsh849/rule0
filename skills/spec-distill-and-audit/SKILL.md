@@ -52,11 +52,15 @@ python3 <rule0>/rule0/spec.py --repo-root . --context-for <path_or_id> [--includ
 
 ---
 
-## Step 4 — Three-Way Parity & Mutation Sanity Audit (plus Cold Clean-Room Check)
+## Step 4 — Three-Way Parity & Mutation Sanity Audit (plus Scoped Cold Clean-Room Gate)
 
-Because the authoring session already knows how `src/` and UI components work, it overlooks missing invariants, unverified guarantees, and happy-path-only tests. Execute both the **Cold Clean-Room Rebuild Audit** and the **3-Way Parity & Mutation Sanity Audit** (`DEC-009`, `standards/SDID.md` §5):
+> **Token-Lean Scope Rule (`0` Subagents on Routine PRs):**
+> - **Routine incremental feature/bugfix PRs and `upgrade-rule0` bumps MUST NOT spawn a Part A Cold Clean-Room Rebuild subagent.** Instead, pull surgical pre-edit context in-process via `rule0 spec --repo-root . --context-for <target>`, maintain **Part B** 3-way parity on touched specs/tests, and verify in-process via `rule0 verify --repo-root . [--with-tests]` (plus `rule0 review-pack` when generating a PR receipt) with **`0` spawned subagents**.
+> - **Part A (Cold Clean-Room Rebuild Subagent)** is strictly reserved for **minor/major release gates**, **brand-new Level-2 `spec/` architecture bootstraps**, or **explicit human requests**.
 
-### Part A — Cold Clean-Room Rebuild Audit
+When executing a release gate, brand-new Level-2 bootstrap, or explicit cold audit, run both **Part A** and **Part B** (`DEC-009`, `standards/SDID.md` §5); on routine PRs, execute **Part B** directly in-process:
+
+### Part A — Cold Clean-Room Rebuild Audit *(Release Gates, New Level-2 Bootstraps, or Explicit Request Only)*
 
 1. Spawn a fresh, read-only subagent with **strictly isolated context**:
    - **Allow reading ONLY `spec/`** (`spec/SPEC_INDEX.md`, `spec/architecture/`, `spec/schemas/`, `spec/capabilities/`, `spec/decisions/`, `spec/contracts/`, and optional `spec/hazards/`).
