@@ -16,7 +16,7 @@ import sys
 from typing import Any, Dict, List, Mapping, Optional, Set, Tuple
 
 from rule0._guard_assets import is_claude_hook_payload
-from rule0._guard_test_selection import determine_active_git_branch, is_default_or_integration_branch
+from rule0._guard_test_selection import is_worker_feature_branch
 from rule0.config import ProjectConfig, load_config
 
 DEFAULT_MAX_SESSION_TRANSCRIPT_BYTES: int = 2_097_152
@@ -563,6 +563,32 @@ def _count_changed_lines_against_base(repo_root: Path, cfg: ProjectConfig) -> Op
                 total += int(parts[0])
             if parts[1].isdigit():
                 total += int(parts[1])
+
+    # Include untracked files so brand-new uncommitted modules count toward cold_audit_min_changed_lines
+    skip_dirs = set(cfg.rule0.skip_dirs)
+    try:
+        ut = subprocess.run(
+            ["git", "-C", str(repo_root), "-c", "core.quotepath=false", "ls-files", "--others", "--exclude-standard"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=10.0,
+        )
+    except (OSError, subprocess.SubprocessError):
+        ut = None
+    if ut is not None and ut.returncode == 0:
+        for raw_rel in ut.stdout.splitlines():
+            rel = raw_rel.strip().replace("\\", "/").lstrip("./")
+            if not rel or any(part in skip_dirs for part in Path(rel).parts):
+                continue
+            fp = repo_root / rel
+            if not _is_symlink_or_junction(fp) and fp.is_file():
+                try:
+                    total += len(fp.read_text(encoding="utf-8", errors="replace").splitlines())
+                except OSError:
+                    continue
     return total
 
 
@@ -574,8 +600,7 @@ def should_run_stop_cold_audit(repo_root: Path, cfg: ProjectConfig) -> bool:
         return True
 
     if scope == "default_branch_and_train":
-        active_branch = determine_active_git_branch(repo_root)
-        if is_default_or_integration_branch(active_branch, cfg):
+        if not is_worker_feature_branch(repo_root, cfg):
             return True
         if min_lines > 0:
             changed = _count_changed_lines_against_base(repo_root, cfg)
@@ -682,13 +707,20 @@ def run_session_budget_cli(
     as_json: bool,
 ) -> int:
     """CLI handler for `rule0 guard --check-session-budget` (`DEC-017`)."""
-    report = check_session_context_budget(
-        repo_root,
-        config=config,
-        transcript_path=transcript_path,
-        max_transcript_bytes=max_transcript_bytes,
-        max_prompt_tokens=max_prompt_tokens,
-    )
+    try:
+        report = check_session_context_budget(
+            repo_root,
+            config=config,
+            transcript_path=transcript_path,
+            max_transcript_bytes=max_transcript_bytes,
+            max_prompt_tokens=max_prompt_tokens,
+        )
+    except ValueError as exc:
+        if as_json:
+            print(json.dumps({"ok": False, "status": "invalid_args", "error": str(exc)}, indent=2))
+        else:
+            print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
     if as_json:
         print(json.dumps(report, indent=2, allow_nan=False))
     elif report["ok"]:

@@ -166,8 +166,21 @@ def load_git_base_node_ids(
     rev: str,
     graph_rel: str,
     errors: Optional[List[str]] = None,
-) -> Optional[Set[str]]:
-    """Return `system_graph.json` node IDs at Git revision `rev` (or None when file did not exist)."""
+    *,
+    base_spec_files: Optional[Set[str]] = None,
+    spec_rel: Optional[str] = None,
+    cfg: Optional[ProjectConfig] = None,
+    step_label: Optional[str] = None,
+) -> Tuple[Set[str], Set[str]]:
+    """Return `(base_node_ids, base_specd_node_ids)` at Git revision `rev` (and audit one-way ratchet monotonic direction).
+
+    Never returns None: when `system_graph.json` did not exist at `rev`, `base_node_ids` is `set()`,
+    preventing brand-new `caps=0` nodes added alongside `system_graph.json` from being auto-exempted.
+    """
+    lbl = step_label or rev[:12]
+    if cfg is not None:
+        _audit_ratchet_not_loosened_against_base(root, rev, lbl, cfg, errors)
+
     try:
         proc = subprocess.run(
             ["git", "-C", str(root), "show", f"{rev}:{graph_rel}"],
@@ -181,23 +194,129 @@ def load_git_base_node_ids(
     except (OSError, subprocess.SubprocessError) as exc:
         if errors is not None:
             errors.append(f"[SpecFirstMissingSpec] Failed reading {rev[:12]}:{graph_rel}: {exc}")
-        return set()
+        return set(), set()
     if proc.returncode != 0:
-        return None
+        return set(), set()
     try:
         payload = json.loads(proc.stdout)
     except json.JSONDecodeError as exc:
         if errors is not None:
             errors.append(f"[SpecFirstMissingSpec] Corrupt JSON in {rev[:12]}:{graph_rel}: {exc}")
-        return set()
+        return set(), set()
     nodes = payload.get("nodes") if isinstance(payload, dict) else None
     if not isinstance(nodes, list):
-        return set()
-    return {
-        str(n["id"]).strip()
-        for n in nodes
-        if isinstance(n, dict) and isinstance(n.get("id"), str) and str(n["id"]).strip()
-    }
+        return set(), set()
+
+    base_node_ids: Set[str] = set()
+    base_specd_nodes: Set[str] = set()
+    for n in nodes:
+        if not isinstance(n, dict) or not isinstance(n.get("id"), str) or not str(n["id"]).strip():
+            continue
+        nid = str(n["id"]).strip()
+        base_node_ids.add(nid)
+        raw_caps = [str(c).strip() for c in (n.get("capabilities") or ()) if isinstance(c, str) and str(c).strip()]
+        if raw_caps:
+            base_specd_nodes.add(nid)
+
+    # Also inspect CAP-*.md files present at `rev` so `owner_node` bindings detached in-diff are still caught!
+    if base_spec_files and spec_rel:
+        cap_prefix = f"{spec_rel.strip('/')}/capabilities/CAP-"
+        for sp in sorted(base_spec_files):
+            if not (sp.startswith(cap_prefix) and sp.endswith(".md")):
+                continue
+            try:
+                cp = subprocess.run(
+                    ["git", "-C", str(root), "show", f"{rev}:{sp}"],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    check=False,
+                    timeout=10.0,
+                )
+            except (OSError, subprocess.SubprocessError):
+                continue
+            if cp.returncode != 0:
+                continue
+            try:
+                fm = parse_yaml_subset_frontmatter(cp.stdout, source=f"{rev[:12]}:{sp}").frontmatter
+            except SpecGuardError:
+                continue
+            owner = fm.get("owner_node")
+            if isinstance(owner, str) and owner.strip() in base_node_ids:
+                base_specd_nodes.add(owner.strip())
+
+    return base_node_ids, base_specd_nodes
+
+
+def _audit_ratchet_not_loosened_against_base(
+    root: Path,
+    rev: str,
+    step_label: str,
+    cfg: ProjectConfig,
+    errors: Optional[List[str]],
+) -> None:
+    if errors is None:
+        return
+    curr_cap = cfg.spec.unspecd_node_cap
+    curr_legacy = set(cfg.spec.spec_first_legacy_nodes)
+    if curr_cap is None and not curr_legacy:
+        return
+    base_cfg_doc: Optional[Dict[str, Any]] = None
+    for cand_rel in (".agents/rule0.json", ".rule0.json"):
+        try:
+            proc = subprocess.run(
+                ["git", "-C", str(root), "show", f"{rev}:{cand_rel}"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+                timeout=10.0,
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if proc.returncode == 0:
+            try:
+                parsed = json.loads(proc.stdout)
+            except json.JSONDecodeError:  # rule0-ok: invalid historical config does not silently waive checks
+                parsed = None
+            if isinstance(parsed, dict):
+                base_cfg_doc = parsed
+                break
+    if not isinstance(base_cfg_doc, dict):
+        return
+    base_spec_sec = base_cfg_doc.get("spec")
+    if not isinstance(base_spec_sec, dict):
+        return
+    base_mode = str(base_spec_sec.get("workflow_mode") or "iterative").strip()
+    if base_mode != "spec_first":
+        return
+    raw_base_cap = base_spec_sec.get("unspecd_node_cap")
+    base_cap = raw_base_cap if (isinstance(raw_base_cap, int) and not isinstance(raw_base_cap, bool)) else None
+    raw_base_leg = base_spec_sec.get("spec_first_legacy_nodes")
+    base_legacy = (
+        {str(x).strip() for x in raw_base_leg if isinstance(x, str) and str(x).strip()}
+        if isinstance(raw_base_leg, list)
+        else set()
+    )
+
+    if base_cap is not None and curr_cap is not None and curr_cap > base_cap:
+        errors.append(
+            f"[SpecUnspecdNodeCap] spec.unspecd_node_cap increased from {base_cap} at {step_label} to {curr_cap} "
+            "(one-way brownfield ratchet may only decrease)"
+        )
+    elif base_cap is None and not base_legacy and ((curr_cap is not None and curr_cap > 0) or bool(curr_legacy)):
+        errors.append(
+            f"[SpecUnspecdNodeCap] spec.unspecd_node_cap / spec.spec_first_legacy_nodes cannot be newly added "
+            f"above 0 on a repository already locked in spec_first mode at {step_label}"
+        )
+    if base_legacy and (curr_legacy - base_legacy):
+        added_leg = sorted(curr_legacy - base_legacy)
+        errors.append(
+            f"[SpecUnspecdNodeCap] spec.spec_first_legacy_nodes added node(s) {added_leg} not present at {step_label} "
+            "(one-way brownfield ratchet may only shrink)"
+        )
 
 
 def is_brownfield_exempt_unspecd_node(
@@ -205,13 +324,14 @@ def is_brownfield_exempt_unspecd_node(
     *,
     preexisting_specs: Set[str],
     unspecd_governed_nodes: Sequence[str],
-    base_node_ids: Optional[Set[str]],
+    base_node_ids: Set[str],
+    base_specd_nodes: Set[str] = frozenset(),
     cfg: ProjectConfig,
 ) -> bool:
     """Return True only when an unspec'd pre-existing node is covered by the active brownfield ratchet."""
-    if preexisting_specs:
+    if preexisting_specs or nid in base_specd_nodes:
         return False
-    if base_node_ids is not None and nid not in base_node_ids:
+    if nid not in base_node_ids:
         return False
     cap_limit = cfg.spec.unspecd_node_cap
     if cap_limit is not None and len(unspecd_governed_nodes) > cap_limit:
@@ -339,10 +459,18 @@ def _discover_candidate_tests_for_globs(
     source_roots: List[str] = []
     for raw_root in (*cfg.rule0.strict_src_dirs, *cfg.rule0.scan_dirs):
         norm_r = str(raw_root or "").replace("\\", "/").strip("/")
-        if norm_r and norm_r != "." and norm_r not in source_roots:
+        if norm_r and norm_r != ".":
             cand_dir = root / norm_r
-            if cand_dir.is_dir() and not (cand_dir / "__init__.py").is_file():
-                source_roots.append(norm_r)
+            if cand_dir.is_dir():
+                if not (cand_dir / "__init__.py").is_file():
+                    if norm_r not in source_roots:
+                        source_roots.append(norm_r)
+                else:
+                    parent_dir = cand_dir.parent
+                    if parent_dir != root and parent_dir.is_relative_to(root) and not (parent_dir / "__init__.py").is_file():
+                        parent_rel = parent_dir.relative_to(root).as_posix()
+                        if parent_rel not in source_roots:
+                            source_roots.append(parent_rel)
 
     test_files: List[Path] = []
     seen_tf: Set[Path] = set()
@@ -627,31 +755,72 @@ def scaffold_missing_caps_impl(
             "compiled_index": [],
         }
 
-    for out_fp, body in planned_writes:
-        _atomic_write_utf8(out_fp, body)
+    orig_graph_text = graph_file.read_text(encoding="utf-8")
+    cfg_file = cfg.config_path if (cfg.config_path is not None and cfg.config_path.is_file()) else None
+    orig_cfg_text = cfg_file.read_text(encoding="utf-8") if cfg_file is not None else None
+    written_caps: List[Path] = []
+    eff_cfg = cfg
 
-    for raw_node in raw_graph.get("nodes", ()):
-        if isinstance(raw_node, dict):
-            rn_id = str(raw_node.get("id") or "").strip()
-            if rn_id in assigned_by_node:
-                cur_caps = [str(c) for c in (raw_node.get("capabilities") or ()) if str(c).strip()]
-                if assigned_by_node[rn_id] not in cur_caps:
-                    cur_caps.append(assigned_by_node[rn_id])
-                raw_node["capabilities"] = cur_caps
+    def _rollback_scaffold() -> None:
+        for created_fp in written_caps:
+            try:
+                created_fp.unlink(missing_ok=True)
+            except OSError:
+                pass  # rule0-ok: best-effort cleanup during rollback
+        try:
+            _atomic_write_utf8(graph_file, orig_graph_text)
+        except OSError:
+            pass  # rule0-ok: best-effort graph restoration during rollback
+        if cfg_file is not None and orig_cfg_text is not None:
+            try:
+                _atomic_write_utf8(cfg_file, orig_cfg_text)
+            except OSError:
+                pass  # rule0-ok: best-effort config restoration during rollback
 
-    _atomic_write_utf8(
-        graph_file,
-        json.dumps(raw_graph, indent=2, ensure_ascii=False, allow_nan=False) + "\n",
-    )
+    try:
+        for out_fp, body in planned_writes:
+            _atomic_write_utf8(out_fp, body)
+            written_caps.append(out_fp)
 
-    comp = compile_index_fn(root, spec_dir=eff_spec_dir, config=cfg)
+        for raw_node in raw_graph.get("nodes", ()):
+            if isinstance(raw_node, dict):
+                rn_id = str(raw_node.get("id") or "").strip()
+                if rn_id in assigned_by_node:
+                    cur_caps = [str(c) for c in (raw_node.get("capabilities") or ()) if str(c).strip()]
+                    if assigned_by_node[rn_id] not in cur_caps:
+                        cur_caps.append(assigned_by_node[rn_id])
+                    raw_node["capabilities"] = cur_caps
+
+        _atomic_write_utf8(
+            graph_file,
+            json.dumps(raw_graph, indent=2, ensure_ascii=False, allow_nan=False) + "\n",
+        )
+
+        # Auto-tighten spec.spec_first_legacy_nodes when scaffolding a legacy-listed node so ratchet stays consistent
+        if cfg_file is not None and orig_cfg_text is not None and (set(assigned_by_node) & set(cfg.spec.spec_first_legacy_nodes)):
+            cfg_doc = json.loads(orig_cfg_text)
+            if isinstance(cfg_doc, dict) and isinstance(cfg_doc.get("spec"), dict):
+                raw_leg = cfg_doc["spec"].get("spec_first_legacy_nodes")
+                if isinstance(raw_leg, list):
+                    cfg_doc["spec"]["spec_first_legacy_nodes"] = [
+                        item for item in raw_leg if str(item).strip() not in assigned_by_node
+                    ]
+                    _atomic_write_utf8(cfg_file, json.dumps(cfg_doc, indent=2, ensure_ascii=False, allow_nan=False) + "\n")
+                    eff_cfg = load_config(root, config_path=cfg_file)
+
+        comp = compile_index_fn(root, spec_dir=eff_spec_dir, config=eff_cfg)
+    except Exception:  # rule0-ok: roll back partial scaffold writes before propagating exception
+        _rollback_scaffold()
+        raise
+
     if not comp["ok"]:
+        _rollback_scaffold()
         return {
             "ok": False,
             "errors": list(comp["errors"]),
             "dry_run": False,
-            "scaffolded": scaffolded,
-            "updated_system_graph": True,
+            "scaffolded": [],
+            "updated_system_graph": False,
             "compiled_index": [],
         }
 
@@ -705,9 +874,9 @@ def diff_touches_any_spec_prefix(
     spec_rel: str,
     cfg: ProjectConfig,
 ) -> bool:
-    """Return True when any diff entry touches `spec_dir`, `hazards_dir`, or `pending_dir`."""
+    """Return True when any diff entry touches `spec_dir`, `hazards_dir`, `pending_dir`, `test_dirs`, or config."""
     prefixes: List[str] = [spec_rel.strip("/")]
-    for extra in (cfg.spec.hazards_dir, cfg.spec.pending_dir):
+    for extra in (cfg.spec.hazards_dir, cfg.spec.pending_dir, *cfg.test_audit.test_dirs):
         if extra and str(extra).strip():
             norm = str(extra).strip().replace("\\", "/").lstrip("./").rstrip("/")
             if norm and norm not in prefixes:
@@ -717,8 +886,142 @@ def diff_touches_any_spec_prefix(
             if not cand:
                 continue
             norm_c = cand.replace("\\", "/").lstrip("./")
+            if norm_c in (".agents/rule0.json", ".rule0.json"):
+                return True
             if any(norm_c == pfx or norm_c.startswith(pfx + "/") for pfx in prefixes):
                 return True
     return False
+
+
+def build_spec_first_diff_segments(root: Path, merge_base: str, base_ref: str) -> List[Tuple[str, str, str]]:
+    """Build `(prev_rev, curr_rev, step_label)` segments ending with `'HEAD'` so working-tree edits are audited."""
+    try:
+        head_proc = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--verify", "HEAD^{commit}"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10.0,
+        )
+    except (OSError, subprocess.SubprocessError):
+        head_proc = None
+    head_sha = head_proc.stdout.strip().lower() if (head_proc is not None and head_proc.returncode == 0) else ""
+    merges: List[str] = []
+    if head_sha and merge_base.lower() != head_sha:
+        try:
+            m_proc = subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(root),
+                    "log",
+                    "--first-parent",
+                    "--merges",
+                    "--reverse",
+                    "--format=%H",
+                    f"{merge_base}..{head_sha}",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=15.0,
+            )
+        except (OSError, subprocess.SubprocessError):
+            m_proc = None
+        if m_proc is not None and m_proc.returncode == 0:
+            merges = [ln.strip().lower() for ln in m_proc.stdout.splitlines() if len(ln.strip()) == 40]
+    if not merges:
+        return [(merge_base, "HEAD", str(base_ref))]
+    segments = [
+        (p_rev, c_rev, str(base_ref) if idx == 0 else p_rev[:12])
+        for idx, (p_rev, c_rev) in enumerate(zip([merge_base.lower(), *merges[:-1]], merges))
+    ]
+    segments.append((merges[-1], "HEAD", merges[-1][:12]))
+    return segments
+
+
+def collect_worktree_diff_entries(
+    root: Path,
+    base_rev: str,
+    skip_dirs: Sequence[str] = (),
+) -> Tuple[List[Tuple[str, Optional[str], str]], Optional[str]]:
+    """Collect committed + staged + unstaged + untracked `(status, old_path, new_path)` entries against `base_rev`."""
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(root), "-c", "core.quotepath=false", "diff", "--name-status", "-z", "-M", base_rev],
+            capture_output=True,
+            check=False,
+            timeout=20.0,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return [], f"Failed running git diff --name-status against {base_rev[:12]}: {exc}"
+    if proc.returncode != 0:
+        detail = proc.stderr.decode("utf-8", errors="replace").strip()
+        return [], f"git diff --name-status failed against {base_rev[:12]}: {detail}"
+
+    tokens = [tok.decode("utf-8", errors="replace") for tok in proc.stdout.split(b"\x00") if tok]
+    entries: List[Tuple[str, Optional[str], str]] = []
+    seen_paths: Set[str] = set()
+    idx = 0
+    while idx < len(tokens):
+        status = tokens[idx]
+        idx += 1
+        if status.startswith(("R", "C")):
+            if idx + 1 >= len(tokens):
+                return [], f"Malformed git diff --name-status -z rename record for {status!r}"
+            old_p = tokens[idx].replace("\\", "/").lstrip("./")
+            new_p = tokens[idx + 1].replace("\\", "/").lstrip("./")
+            idx += 2
+            entries.append((status, old_p, new_p))
+            seen_paths.add(new_p)
+        else:
+            if idx >= len(tokens):
+                return [], f"Malformed git diff --name-status -z record for {status!r}"
+            path_p = tokens[idx].replace("\\", "/").lstrip("./")
+            idx += 1
+            entries.append((status, None if status == "A" else path_p, path_p))
+            seen_paths.add(path_p)
+
+    skip_set = set(skip_dirs)
+    try:
+        untracked = subprocess.run(
+            ["git", "-C", str(root), "-c", "core.quotepath=false", "ls-files", "--others", "--exclude-standard"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=15.0,
+        )
+    except (OSError, subprocess.SubprocessError):
+        untracked = None
+    if untracked is not None and untracked.returncode == 0:
+        for ln in untracked.stdout.splitlines():
+            rel = ln.strip().replace("\\", "/").lstrip("./")
+            if not rel or rel in seen_paths:
+                continue
+            if any(part in skip_set for part in Path(rel).parts):
+                continue
+            entries.append(("A", None, rel))
+            seen_paths.add(rel)
+    return entries, None
+
+
+def read_worktree_or_git_text(
+    root: Path,
+    curr_rev: str,
+    rel_posix: str,
+    git_show_fn: Callable[[Path, str, str], Optional[str]],
+) -> Optional[str]:
+    """Read live working-tree file when `curr_rev == 'HEAD'`, falling back to `git show` for historical revs."""
+    if curr_rev == "HEAD":
+        try:
+            cand = (root / rel_posix).resolve()
+            if cand.is_relative_to(root) and cand.is_file():
+                return cand.read_text(encoding="utf-8-sig", errors="replace")
+        except OSError:
+            return None
+    return git_show_fn(root, curr_rev, rel_posix)
+
 
 

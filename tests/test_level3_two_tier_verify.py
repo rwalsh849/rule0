@@ -10,13 +10,14 @@ import subprocess
 import tempfile
 import unittest
 
-from rule0._guard_context import check_session_context_budget
+from rule0._guard_context import check_session_context_budget, should_run_stop_cold_audit
+from rule0._guard_spec_first import audit_spec_first_pr_backstop
 from rule0._guard_test_selection import select_affected_test_files
 from rule0._spec_analysis import audit_spec_first_diff_impl
 from rule0._spec_parity import resolve_spec_parity_cache_path
-from rule0.cli import run_verify
+from rule0.cli import main as cli_main, run_verify
 from rule0.config import ConfigError, load_config
-from rule0.guard import handle_hook_payload, main as guard_main
+from rule0.guard import audit_diff_rule0_invariants, handle_hook_payload, main as guard_main
 from rule0.spec import compile_index, validate_spec
 from rule0.test_audit import main as test_audit_main
 
@@ -168,6 +169,67 @@ class TestAffectedByDiffAndWorkerVerifyTier(unittest.TestCase):
             self.assertTrue(sel_fb["fallback_full_suite"])
             self.assertEqual(len(sel_fb["selected_test_files"]), 2)
 
+    def test_detached_head_deletions_pkg_init_dynamic_import_and_nested_non_pkg_tests(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._init_profile_a_src_repo(root, worker_mode="targeted")
+            # Add tests/__init__.py + nested tests/unit/test_sub.py WITHOUT tests/unit/__init__.py, plus dynamic __import__ test
+            (root / "tests" / "__init__.py").write_text("", encoding="utf-8")
+            (root / "tests" / "unit").mkdir(parents=True)
+            (root / "tests" / "unit" / "test_sub.py").write_text(
+                "import unittest\nfrom mypkg.service import compute\n\n"
+                "class TestSub(unittest.TestCase):\n    def test_sub(self) -> None:\n        self.assertEqual(compute(2), 5)\n",
+                encoding="utf-8",
+            )
+            (root / "tests" / "test_dynamic.py").write_text(
+                "import unittest\n\n"
+                "class TestDyn(unittest.TestCase):\n"
+                "    def test_dyn(self) -> None:\n"
+                "        mod = __import__('mypkg.unrelated', fromlist=['ping'])\n"
+                "        self.assertEqual(mod.ping(), 'pong')\n",
+                encoding="utf-8",
+            )
+            _git(root, "add", "-A")
+            _git(root, "commit", "-m", "add nested unit test and dynamic import test")
+
+            # 1. Detached HEAD at main (0 diff files against main) must NEVER skip full unittest discovery (runs all 3 package-discoverable tests, never 0)
+            _git(root, "checkout", "--detach", "HEAD")
+            rep_detached = run_verify(root, base_ref="main", with_tests=True, use_cache=True)
+            self.assertTrue(rep_detached["ok"], rep_detached)
+            self.assertEqual(rep_detached["tests"]["tests_run"], 3)
+
+            # 2. Ancestor package __init__.py edit selects all tests importing mypkg.*
+            _git(root, "checkout", "-b", "feat/pkg-edges", "main")
+            (root / "src" / "mypkg" / "__init__.py").write_text("PKG_VERSION = '1'\n", encoding="utf-8")
+            sel_init = select_affected_test_files(root, base_ref="main")
+            self.assertEqual(
+                sel_init["selected_test_files"],
+                ["tests/test_dynamic.py", "tests/test_service.py", "tests/test_unrelated.py", "tests/unit/test_sub.py"],
+            )
+            _git(root, "checkout", "--", "src/mypkg/__init__.py")
+
+            # 3. Dynamic __import__('mypkg.unrelated') selects test_dynamic.py + test_unrelated.py
+            (root / "src" / "mypkg" / "unrelated.py").write_text("def ping() -> str:\n    return 'pong'\n\nX = 1\n", encoding="utf-8")
+            sel_dyn = select_affected_test_files(root, base_ref="main")
+            self.assertEqual(sel_dyn["selected_test_files"], ["tests/test_dynamic.py", "tests/test_unrelated.py"])
+            _git(root, "checkout", "--", "src/mypkg/unrelated.py")
+
+            # 4. Modifying service.py runs both tests/test_service.py and nested tests/unit/test_sub.py cleanly (no ImportError!)
+            (root / "src" / "mypkg" / "service.py").write_text(
+                "from mypkg.math_core import double\n\ndef compute(x: int) -> int:\n    return (double(x) + 1)\n",
+                encoding="utf-8",
+            )
+            rc_nested = test_audit_main(["--repo-root", str(root), "--run-unittest", "--affected-by-diff", "--base-ref", "main"])
+            self.assertEqual(rc_nested, 0)
+
+            # 5. Deleting math_core.py selects tests/test_service.py + tests/unit/test_sub.py (reverse-import) + tests/test_dynamic.py (dynamic-import fail-closed seed)
+            (root / "src" / "mypkg" / "math_core.py").unlink()
+            sel_del = select_affected_test_files(root, base_ref="main")
+            self.assertEqual(
+                sel_del["selected_test_files"],
+                ["tests/test_dynamic.py", "tests/test_service.py", "tests/unit/test_sub.py"],
+            )
+
 
 class TestSpecFirstPrefilterParityCacheStopScopeAndSessionBudget(unittest.TestCase):
     def _init_profile_b_monorepo_spec_first(self, root: Path) -> None:
@@ -307,7 +369,14 @@ class TestSpecFirstPrefilterParityCacheStopScopeAndSessionBudget(unittest.TestCa
             )
             self.assertEqual(calls["count"], 0)
 
-            # 2. Persistent parity cache is created on validate_spec(use_cache=True) and invalidated when test file changes
+            # `--no-cache` (`use_cache=False`) MUST bypass pre-filter and invoke validate_spec_fn!
+            self.assertEqual(
+                audit_spec_first_diff_impl(root, validate_spec_fn=_counting_validate, base_ref="main", use_cache=False),
+                [],
+            )
+            self.assertEqual(calls["count"], 1)
+
+            # 2. Persistent parity cache (schema v2, content SHA-256 + checker_sha256) is created and multi-worktree safe
             cache_path = resolve_spec_parity_cache_path(root)
             self.assertIsNotNone(cache_path)
             assert cache_path is not None
@@ -316,9 +385,12 @@ class TestSpecFirstPrefilterParityCacheStopScopeAndSessionBudget(unittest.TestCa
             self.assertTrue(res1["ok"], res1["errors"])
             self.assertTrue(cache_path.is_file())
             cache_doc = json.loads(cache_path.read_text(encoding="utf-8"))
+            self.assertEqual(cache_doc["schema_version"], 2)
+            self.assertEqual(len(cache_doc["checker_sha256"]), 64)
             self.assertIn("tests/test_handler.py", cache_doc["files"])
 
-            # Removing test_reject_negative invalidates mtime/size and fails closed immediately!
+            # Removing test_reject_negative UNCOMMITTED in working tree fails BOTH validate_spec AND guard --check-diff / backstop!
+            orig_test_src = (root / "tests" / "test_handler.py").read_text(encoding="utf-8")
             (root / "tests" / "test_handler.py").write_text(
                 "import unittest\nfrom backend.api.handler import handle\n\n"
                 "class TestHandler(unittest.TestCase):\n"
@@ -328,6 +400,16 @@ class TestSpecFirstPrefilterParityCacheStopScopeAndSessionBudget(unittest.TestCa
             res_broken = validate_spec(root, use_cache=True)
             self.assertFalse(res_broken["ok"])
             self.assertTrue(any("[SpecMissingVerificationTest]" in e for e in res_broken["errors"]), res_broken["errors"])
+            diff_broken = audit_diff_rule0_invariants(root, base_ref="main")
+            self.assertTrue(any("[SpecMissingVerificationTest]" in e for e in diff_broken), diff_broken)
+            backstop_broken = audit_spec_first_pr_backstop(root, base_ref="main")
+            self.assertTrue(any("[SpecMissingVerificationTest]" in e for e in backstop_broken), backstop_broken)
+
+            # Restoring orig_test_src keeps multi-digest cache ring (>= 2 digests) without thrashing
+            (root / "tests" / "test_handler.py").write_text(orig_test_src, encoding="utf-8")
+            self.assertTrue(validate_spec(root, use_cache=True)["ok"])
+            cache_doc2 = json.loads(cache_path.read_text(encoding="utf-8"))
+            self.assertGreaterEqual(len(cache_doc2["files"]["tests/test_handler.py"]["digests"]), 2)
 
     def test_stop_cold_audit_scope_and_session_budget_preflight(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -384,6 +466,18 @@ class TestSpecFirstPrefilterParityCacheStopScopeAndSessionBudget(unittest.TestCa
                 guard_main(["--repo-root", str(root), "--check-session-budget", "--transcript-path", str(tp)]),
                 1,
             )
+            # Top-level `rule0 guard --check-session-budget` routes as CLI action and returns exit 2 cleanly on invalid <= 0 threshold
+            self.assertEqual(
+                cli_main(["guard", "--repo-root", str(root), "--check-session-budget", "--max-transcript-bytes", "0", "--json"]),
+                2,
+            )
+
+            # 5. Untracked file lines count toward cold_audit_min_changed_lines, and detached HEAD never suppresses Stop cold audit
+            _git(root, "checkout", "--", "backend/api/handler.py")
+            (root / "backend" / "api" / "notes.txt").write_text("\n".join(f"line {i}" for i in range(12)) + "\n", encoding="utf-8")
+            self.assertTrue(should_run_stop_cold_audit(root, load_config(root)))
+            _git(root, "checkout", "--detach", "HEAD")
+            self.assertTrue(should_run_stop_cold_audit(root, load_config(root)))
 
 
 if __name__ == "__main__":

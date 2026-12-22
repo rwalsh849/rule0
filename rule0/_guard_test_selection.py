@@ -67,16 +67,32 @@ def _resolve_merge_base(root: Path, base_ref: str) -> Tuple[str, str]:
 
 def _collect_changed_relpaths(root: Path, merge_base: str, skip_dirs: Set[str]) -> List[str]:
     diff_proc = subprocess.run(
-        ["git", "-C", str(root), "-c", "core.quotepath=false", "diff", "--name-only", "-M", merge_base],
+        ["git", "-C", str(root), "-c", "core.quotepath=false", "diff", "--name-status", "-z", "-M", merge_base],
         capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
         check=False,
         timeout=20.0,
     )
     if diff_proc.returncode != 0:
-        raise ValueError(f"git diff --name-only failed against {merge_base[:12]}: {diff_proc.stderr.strip()}")
+        detail = diff_proc.stderr.decode("utf-8", errors="replace").strip()
+        raise ValueError(f"git diff --name-status failed against {merge_base[:12]}: {detail}")
+    tokens = [tok.decode("utf-8", errors="replace") for tok in diff_proc.stdout.split(b"\x00") if tok]
+    raw_paths: List[str] = []
+    idx = 0
+    while idx < len(tokens):
+        status = tokens[idx]
+        idx += 1
+        if status.startswith(("R", "C")):
+            if idx + 1 >= len(tokens):
+                raise ValueError(f"Malformed git diff --name-status -z rename record for {status!r}")
+            raw_paths.append(tokens[idx])
+            raw_paths.append(tokens[idx + 1])
+            idx += 2
+        else:
+            if idx >= len(tokens):
+                raise ValueError(f"Malformed git diff --name-status -z record for {status!r}")
+            raw_paths.append(tokens[idx])
+            idx += 1
+
     untracked_proc = subprocess.run(
         ["git", "-C", str(root), "-c", "core.quotepath=false", "ls-files", "--others", "--exclude-standard"],
         capture_output=True,
@@ -86,8 +102,11 @@ def _collect_changed_relpaths(root: Path, merge_base: str, skip_dirs: Set[str]) 
         check=False,
         timeout=15.0,
     )
+    if untracked_proc.returncode == 0:
+        raw_paths.extend(untracked_proc.stdout.splitlines())
+
     changed: Set[str] = set()
-    for ln in (*diff_proc.stdout.splitlines(), *(untracked_proc.stdout.splitlines() if untracked_proc.returncode == 0 else ())):
+    for ln in raw_paths:
         rel = _normalize_rel(ln)
         if not rel:
             continue
@@ -160,14 +179,14 @@ def _extract_local_imports(
     file_rel: str,
     known_py_files: Set[str],
     source_roots: Sequence[str],
-) -> Tuple[Set[str], bool]:
-    """Return `(imported_repo_relpaths, had_parse_or_dynamic_hazard)`."""
+) -> Tuple[Set[str], bool, bool]:
+    """Return `(imported_repo_relpaths, has_dynamic_import, had_parse_error)`."""
     fp = root / file_rel
     try:
         source = fp.read_text(encoding="utf-8-sig")
         tree = ast.parse(source, filename=file_rel)
     except (OSError, UnicodeDecodeError, SyntaxError):
-        return set(), True
+        return set(), False, True
 
     raw_modules: List[Tuple[str, bool]] = []
     has_dynamic_import = False
@@ -212,23 +231,31 @@ def _extract_local_imports(
             continue
         if not is_rel and parts[0] in sys.stdlib_module_names and f"{parts[0]}.py" not in known_py_files:
             continue
-        # Walk prefix prefixes (`a.b.c` -> `a.b.c`, `a.b`, `a`) so package `__init__.py` and submodule imports resolve
+        # Walk all module prefixes (`a.b.c` -> `a.b.c`, `a.b`, `a`) so both target modules
+        # AND every ancestor package `__init__.py` executed during import are recorded!
+        matched_target = False
         for end_idx in range(len(parts), 0, -1):
             joined = "/".join(parts[:end_idx])
-            cands = [f"{joined}.py", f"{joined}/__init__.py"]
-            if not is_rel:
-                for sr in source_roots:
-                    cands.append(f"{sr}/{joined}.py")
-                    cands.append(f"{sr}/{joined}/__init__.py")
-            matched_any = False
-            for cand in cands:
-                if cand in known_py_files and cand != file_rel:
-                    deps.add(cand)
-                    matched_any = True
-            if matched_any:
-                break
+            if not matched_target:
+                cands = [f"{joined}.py", f"{joined}/__init__.py"]
+                if not is_rel:
+                    for sr in source_roots:
+                        cands.append(f"{sr}/{joined}.py")
+                        cands.append(f"{sr}/{joined}/__init__.py")
+                for cand in cands:
+                    if cand in known_py_files and cand != file_rel:
+                        deps.add(cand)
+                        matched_target = True
+            else:
+                init_cands = [f"{joined}/__init__.py"]
+                if not is_rel:
+                    for sr in source_roots:
+                        init_cands.append(f"{sr}/{joined}/__init__.py")
+                for icand in init_cands:
+                    if icand in known_py_files and icand != file_rel:
+                        deps.add(icand)
 
-    return deps, has_dynamic_import
+    return deps, has_dynamic_import, False
 
 
 def select_affected_test_files(
@@ -280,27 +307,29 @@ def select_affected_test_files(
                 "fallback_reason": f"shared test helper module changed ({ch})",
             }
 
-    all_code_py = set(
+    disk_code_py = set(
         _walk_python_files(root, (*cfg.rule0.strict_src_dirs, *cfg.rule0.scan_dirs, *eff_test_dirs), skip_dirs)
     )
+    # Include deleted/renamed `.py` paths from `changed_files` so imports pointing to removed/renamed modules match!
+    known_py_universe = disk_code_py | {ch for ch in changed_files if ch.endswith(".py")}
     source_roots = discover_source_roots_for_imports(root, cfg)
 
     reverse_deps: Dict[str, Set[str]] = {}
-    parse_failed_tests: Set[str] = set()
-    for py_rel in sorted(all_code_py):
-        deps, had_hazard = _extract_local_imports(root, py_rel, all_code_py, source_roots)
-        if had_hazard and py_rel in discovered_test_set and not (root / py_rel).is_file():
-            continue
-        if had_hazard and py_rel in discovered_test_set:
-            # Verify whether the file actually failed syntax parsing
-            try:
-                ast.parse((root / py_rel).read_text(encoding="utf-8-sig"), filename=py_rel)
-            except (OSError, UnicodeDecodeError, SyntaxError):
-                parse_failed_tests.add(py_rel)
+    hazard_tests: Set[str] = set()
+    dynamic_non_test_modules: Set[str] = set()
+    for py_rel in sorted(disk_code_py):
+        deps, has_dyn, had_parse_err = _extract_local_imports(root, py_rel, known_py_universe, source_roots)
+        if py_rel in discovered_test_set and (had_parse_err or has_dyn):
+            hazard_tests.add(py_rel)
+        elif has_dyn:
+            dynamic_non_test_modules.add(py_rel)
         for dep in deps:
             reverse_deps.setdefault(dep, set()).add(py_rel)
 
-    seeds: Set[str] = set(parse_failed_tests)
+    any_py_changed = any(ch.endswith(".py") for ch in changed_files)
+    seeds: Set[str] = set(hazard_tests)
+    if any_py_changed:
+        seeds.update(dynamic_non_test_modules)
     for ch in changed_files:
         if ch in discovered_test_set and (root / ch).is_file():
             seeds.add(ch)
@@ -345,9 +374,10 @@ def determine_active_git_branch(repo_root: Path) -> str:
 
 
 def is_default_or_integration_branch(branch: str, cfg: ProjectConfig) -> bool:
-    """Return True when `branch` is a protected default branch or configured integration branch."""
+    """Return True when `branch` is detached (`''`) or a protected default/integration branch."""
     if not branch:
-        return False
+        # Fail-closed on detached HEAD (CI `actions/checkout`, tag checkouts, bisect): treat as authoritative.
+        return True
     protected: Set[str] = {"main", "master"}
     for raw_b in (
         cfg.worktree.default_branch or "",
@@ -359,3 +389,11 @@ def is_default_or_integration_branch(branch: str, cfg: ProjectConfig) -> bool:
         if clean:
             protected.add(clean)
     return branch in protected
+
+
+def is_worker_feature_branch(repo_root: Path, cfg: ProjectConfig) -> bool:
+    """Return True strictly when checked out on an explicit named non-default, non-integration branch."""
+    active = determine_active_git_branch(repo_root)
+    if not active:
+        return False
+    return not is_default_or_integration_branch(active, cfg)

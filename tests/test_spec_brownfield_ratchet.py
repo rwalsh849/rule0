@@ -329,6 +329,126 @@ class TestBrownfieldSpecFirstRatchetAndScaffolder(unittest.TestCase):
             self.assertFalse(dup["ok"])
             self.assertTrue(any("already owns capability" in e for e in dup["errors"]), dup["errors"])
 
+    def test_ratchet_blocks_detached_cap_upward_cap_loosening_and_rolls_back_failed_scaffold(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._init_profile_a_repo(root, unspecd_cap=1, legacy_nodes=["legacy_node"])
+            _git(root, "checkout", "-b", "feat/ratchet-attacks")
+
+            # 1. Raising unspecd_node_cap from 1 -> 2 against main fails closed with [SpecUnspecdNodeCap]
+            cfg_path = root / ".agents" / "rule0.json"
+            orig_cfg_raw = cfg_path.read_text(encoding="utf-8")
+            loosened = json.loads(orig_cfg_raw)
+            loosened["spec"]["unspecd_node_cap"] = 2
+            cfg_path.write_text(json.dumps(loosened, indent=2) + "\n", encoding="utf-8")
+            viols_loosen = audit_spec_first_diff(root, base_ref="main")
+            self.assertTrue(any("[SpecUnspecdNodeCap]" in v and "increased from 1" in v for v in viols_loosen), viols_loosen)
+            cfg_path.write_text(orig_cfg_raw, encoding="utf-8")
+
+            # 2. Swapping CAP-001 from core_node -> legacy_node (keeping total unspec'd count == 1 <= cap) still blocks core_node via base_specd_nodes!
+            _write_cap(root, "CAP-001", "legacy_node", tier="core")
+            graph_p = root / "spec" / "architecture" / "system_graph.json"
+            orig_graph_raw = graph_p.read_text(encoding="utf-8")
+            g_doc = json.loads(orig_graph_raw)
+            g_doc["nodes"][0]["capabilities"] = []
+            g_doc["nodes"][1]["capabilities"] = ["CAP-001"]
+            graph_p.write_text(json.dumps(g_doc, indent=2) + "\n", encoding="utf-8")
+            det_cfg = json.loads(orig_cfg_raw)
+            det_cfg["spec"]["unspecd_node_cap"] = 1
+            det_cfg["spec"].pop("spec_first_legacy_nodes", None)
+            cfg_path.write_text(json.dumps(det_cfg, indent=2) + "\n", encoding="utf-8")
+            comp_swap = compile_index(root)
+            self.assertTrue(comp_swap["ok"], comp_swap["errors"])
+            (root / "src" / "core_pkg" / "service.py").write_text(
+                "def run_core() -> int:\n    return 1\n\ndef sneaky_unspecd() -> int:\n    return 42\n",
+                encoding="utf-8",
+            )
+            viols_detach = audit_spec_first_diff(root, base_ref="main")
+            self.assertTrue(
+                any("[SpecFirstMissingSpec]" in v and "core_node" in v for v in viols_detach),
+                viols_detach,
+            )
+
+            # Reset working tree cleanly to main
+            _git(root, "checkout", "--", ".")
+
+            # 3. Atomic rollback on post-write compile_index failure leaves 0 CAP-002.md files and restores graph & config
+            broken_dec = root / "spec" / "decisions" / "DEC-999.md"
+            broken_dec.write_text("---\nid: DEC-999\ntitle: Broken\nstatus: invalid_status\n---\n\nBody.\n", encoding="utf-8")
+            failed_scaf = scaffold_missing_caps(root)
+            self.assertFalse(failed_scaf["ok"])
+            self.assertFalse((root / "spec" / "capabilities" / "CAP-002.md").exists())
+            self.assertEqual(graph_p.read_text(encoding="utf-8"), orig_graph_raw)
+            self.assertEqual(cfg_path.read_text(encoding="utf-8"), orig_cfg_raw)
+            broken_dec.unlink()
+
+            # 4. Clean scaffold_missing_caps auto-prunes legacy_node from spec.spec_first_legacy_nodes and validates!
+            ok_scaf = scaffold_missing_caps(root)
+            self.assertTrue(ok_scaf["ok"], ok_scaf["errors"])
+            self.assertTrue((root / "spec" / "capabilities" / "CAP-002.md").is_file())
+            updated_cfg = load_config(root, require_config=True)
+            self.assertEqual(updated_cfg.spec.spec_first_legacy_nodes, ())
+            self.assertTrue(validate_spec(root)["ok"])
+
+    def test_missing_base_system_graph_does_not_auto_exempt_new_unspecd_node(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / ".agents").mkdir(parents=True)
+            (root / "src" / "pkg").mkdir(parents=True)
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps({"schema_version": "1.0", "rule0": {"scan_dirs": ["src"], "strict_src_dirs": ["src"]}}),
+                encoding="utf-8",
+            )
+            (root / "src" / "pkg" / "mod.py").write_text("def base_fn() -> int:\n    return 1\n", encoding="utf-8")
+            _git(root, "init", "-b", "main")
+            _git(root, "config", "user.name", "Rule0 Test")
+            _git(root, "config", "user.email", "test@example.com")
+            _git(root, "add", "-A")
+            _git(root, "commit", "-m", "pre-sdid baseline without system_graph.json")
+
+            _git(root, "checkout", "-b", "feat/bootstrap-graph-with-new-code")
+            for sub in ("architecture", "schemas", "capabilities", "decisions", "contracts"):
+                (root / "spec" / sub).mkdir(parents=True, exist_ok=True)
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "rule0": {"scan_dirs": ["src"], "strict_src_dirs": ["src"]},
+                        "spec": {"workflow_mode": "spec_first", "unspecd_node_cap": 1},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (root / "spec" / "architecture" / "system_graph.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "nodes": [
+                            {
+                                "id": "brand_new_node",
+                                "name": "Brand New Node",
+                                "tier": "core",
+                                "purpose": "Added in same PR as system_graph.json.",
+                                "depends_on": [],
+                                "forbidden_deps": [],
+                                "capabilities": [],
+                                "module_globs": ["src/pkg/**"],
+                            }
+                        ],
+                    },
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            self.assertTrue(compile_index(root)["ok"])
+            (root / "src" / "pkg" / "mod.py").write_text(
+                "def base_fn() -> int:\n    return 1\n\ndef brand_new_api() -> int:\n    return 2\n",
+                encoding="utf-8",
+            )
+            viols = audit_spec_first_diff(root, base_ref="main")
+            self.assertTrue(any("[SpecFirstMissingSpec]" in v and "brand_new_node" in v for v in viols), viols)
+
 
 if __name__ == "__main__":
     unittest.main()

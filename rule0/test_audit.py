@@ -223,15 +223,12 @@ def run_unittest_timed(
                 if not sf_res.is_file():
                     raise FileNotFoundError(f"Selected test file does not exist: {sf_res}")
                 top_level_sf: Optional[str] = None
-                if sr_res_opt is not None:
-                    cur_parent = sf_res.parent
-                    has_pkg = False
-                    while cur_parent != sr_res_opt and cur_parent.is_relative_to(sr_res_opt):
-                        if (cur_parent / "__init__.py").is_file():
-                            has_pkg = True
-                        cur_parent = cur_parent.parent
-                    if has_pkg and sf_res.is_relative_to(sr_res_opt):
-                        top_level_sf = str(sr_res_opt)
+                if sr_res_opt is not None and sf_res.is_relative_to(sr_res_opt):
+                    pkg_top = sf_res.parent
+                    while pkg_top != sr_res_opt and (pkg_top / "__init__.py").is_file():
+                        pkg_top = pkg_top.parent
+                    if pkg_top != sf_res.parent:
+                        top_level_sf = str(pkg_top)
                 discovered_sf = loader.discover(
                     start_dir=str(sf_res.parent),
                     pattern=sf_res.name,

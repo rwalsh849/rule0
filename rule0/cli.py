@@ -125,6 +125,7 @@ _GUARD_ACTION_FLAGS: frozenset[str] = frozenset(
         "--baseline-report",
         "--advise",
         "--friction-report",
+        "--check-session-budget",
     }
 )
 
@@ -1443,7 +1444,7 @@ def run_verify(
         try:
             diff_violations = list(
                 guard.audit_diff_rule0_invariants(
-                    root, base_ref=guard_base_arg, config=cfg, staged=(diff_mode == "staged")
+                    root, base_ref=guard_base_arg, config=cfg, staged=(diff_mode == "staged"), use_cache=use_cache
                 )
             )
         except RuntimeError as exc:
@@ -1484,7 +1485,9 @@ def run_verify(
                     if not trans["ok"]:
                         spec_violations.extend(trans["errors"])
                 spec_checks_run.append("check_index_fresh")
-                fresh = spec.check_index_fresh(root, spec_dir=cfg.spec.spec_dir, verify_ledger=verify_ledger, config=cfg)
+                fresh = spec.check_index_fresh(
+                    root, spec_dir=cfg.spec.spec_dir, verify_ledger=verify_ledger, config=cfg, use_cache=use_cache
+                )
                 if not fresh["ok"]:
                     spec_violations.extend(fresh["errors"])
 
@@ -1603,9 +1606,8 @@ def run_verify(
 
         if with_tests:
             from rule0._guard_test_selection import (
-                determine_active_git_branch,
                 discover_source_roots_for_imports,
-                is_default_or_integration_branch,
+                is_worker_feature_branch,
                 select_affected_test_files,
             )
 
@@ -1619,7 +1621,7 @@ def run_verify(
                     use_cache
                     and cfg.train.worker_verify_mode == "targeted"
                     and resolved_base_ref is not None
-                    and not is_default_or_integration_branch(determine_active_git_branch(root), cfg)
+                    and is_worker_feature_branch(root, cfg)
                 ):
                     aff = select_affected_test_files(
                         root,

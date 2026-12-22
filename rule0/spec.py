@@ -1441,6 +1441,7 @@ def check_index_fresh(
     ledger_paths: Sequence[Path | str] = (),
     verify_ledger: bool = False,
     config: Optional[ProjectConfig] = None,
+    use_cache: bool = True,
 ) -> Dict[str, Any]:
     """Fail closed if `spec/spec_graph.json` or `spec/SPEC_INDEX.md` is missing or stale."""
     validated = validate_spec(
@@ -1451,6 +1452,7 @@ def check_index_fresh(
         ledger_paths=ledger_paths,
         verify_ledger=verify_ledger,
         config=config,
+        use_cache=use_cache,
     )
     if not validated["ok"]:
         return {"ok": False, "errors": validated["errors"], "stale_files": []}
@@ -1555,11 +1557,11 @@ def audit_spec_api_drift(
 
 
 def audit_spec_first_diff(
-    repo_root: Path, *, base_ref: Optional[str] = None, spec_dir: Optional[str] = None, config: Optional[ProjectConfig] = None, force: bool = False,
+    repo_root: Path, *, base_ref: Optional[str] = None, spec_dir: Optional[str] = None, config: Optional[ProjectConfig] = None, force: bool = False, use_cache: bool = True,
 ) -> List[str]:
     """Fail closed with `[SpecFirstMissingSpec]` when `spec_first` mode adds unspec'd modules or public symbols."""
     return audit_spec_first_diff_impl(
-        repo_root, validate_spec_fn=validate_spec, base_ref=base_ref, spec_dir=spec_dir, config=config, force=force,
+        repo_root, validate_spec_fn=validate_spec, base_ref=base_ref, spec_dir=spec_dir, config=config, force=force, use_cache=use_cache,
     )
 
 
@@ -1814,8 +1816,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ):
         parser.error(
             "Specify at least one action: --check, --hazards, --compile-index, --check-index-fresh, "
-            "--coverage-report, --check-graph-imports, --check-module-coverage, --check-api-drift, "
-            "--check-spec-first, --check-accepted-amendments, --check-polyglot-roots, "
+            "--scaffold-missing-caps, --coverage-report, --check-graph-imports, --check-module-coverage, "
+            "--check-api-drift, --check-spec-first, --check-accepted-amendments, --check-polyglot-roots, "
             "--check-pending-fragments, --fail-on-pending-fragments, --defrag, "
             "--pending-decisions, --fail-on-blocking-decisions, --elicit-decision, or --context-for"
         )
@@ -1995,6 +1997,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             ledger_paths=args.ledger_path,
             verify_ledger=args.verify_ledger,
             config=cfg,
+            use_cache=not args.no_cache,
         )
         if not fresh["ok"]:
             exit_code = 1
@@ -2036,7 +2039,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.check_spec_first:
         _record_audit(
             "check_spec_first",
-            audit_spec_first_diff(root, base_ref=args.base_ref, spec_dir=eff_spec_dir, config=cfg),
+            audit_spec_first_diff(root, base_ref=args.base_ref, spec_dir=eff_spec_dir, config=cfg, use_cache=not args.no_cache),
             f"OK: 0 spec_first violations against {args.base_ref}",
         )
     if args.check_accepted_amendments:

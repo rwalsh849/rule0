@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import ast
 from contextlib import contextmanager
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -30,7 +31,9 @@ from rule0._spec_yaml import (
 )
 
 PARITY_CACHE_FILENAME: str = "rule0_spec_parity_cache.json"
-PARITY_CACHE_SCHEMA_VERSION: int = 1
+PARITY_CACHE_SCHEMA_VERSION: int = 2
+MAX_CACHED_DIGESTS_PER_FILE: int = 4
+_CHECKER_SHA256_MEMO: Optional[str] = None
 _ACTIVE_SESSION_DISK_CACHE: Optional[Dict[str, Any]] = None
 _ACTIVE_SESSION_AST_CACHE: Optional[Dict[Path, ast.Module]] = None
 _ACTIVE_SESSION_ROOT: Optional[Path] = None
@@ -326,10 +329,30 @@ def test_node_has_negative_assertion(
     return False
 
 
+def _is_link_or_junction(path: Path) -> bool:
+    if path.is_symlink():
+        return True
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return bool(getattr(st, "st_file_attributes", 0) & 0x0400)
+
+
+def _parity_checker_sha256() -> str:
+    global _CHECKER_SHA256_MEMO
+    if _CHECKER_SHA256_MEMO is None:
+        try:
+            _CHECKER_SHA256_MEMO = hashlib.sha256(Path(__file__).resolve().read_bytes()).hexdigest()
+        except OSError:
+            _CHECKER_SHA256_MEMO = "unknown"
+    return _CHECKER_SHA256_MEMO
+
+
 def _resolve_common_gitdir_for_cache(repo_root: Path) -> Optional[Path]:
     root = Path(repo_root).resolve()
     git_entry = root / ".git"
-    if git_entry.is_symlink():
+    if _is_link_or_junction(git_entry):
         return None
     git_dir: Optional[Path] = None
     if git_entry.is_dir():
@@ -349,7 +372,7 @@ def _resolve_common_gitdir_for_cache(repo_root: Path) -> Optional[Path]:
     if git_dir is None:
         return None
     commondir_file = git_dir / "commondir"
-    if commondir_file.is_file() and not commondir_file.is_symlink():
+    if commondir_file.is_file() and not _is_link_or_junction(commondir_file):
         try:
             raw_common = commondir_file.read_text(encoding="utf-8", errors="replace").strip()
         except OSError:
@@ -368,15 +391,21 @@ def resolve_spec_parity_cache_path(repo_root: Path) -> Optional[Path]:
     if common_dir is None:
         return None
     cand = common_dir / PARITY_CACHE_FILENAME
-    if cand.is_symlink():
+    if _is_link_or_junction(cand):
         return None
     return cand
 
 
 def load_spec_parity_disk_cache(repo_root: Path) -> Dict[str, Any]:
     """Load persistent test-node parity cache from `<common_gitdir>/rule0_spec_parity_cache.json`."""
+    checker_sha = _parity_checker_sha256()
     cache_path = resolve_spec_parity_cache_path(repo_root)
-    empty: Dict[str, Any] = {"schema_version": PARITY_CACHE_SCHEMA_VERSION, "files": {}, "_dirty": False}
+    empty: Dict[str, Any] = {
+        "schema_version": PARITY_CACHE_SCHEMA_VERSION,
+        "checker_sha256": checker_sha,
+        "files": {},
+        "_dirty": False,
+    }
     if cache_path is None or not cache_path.is_file():
         return empty
     try:
@@ -386,10 +415,16 @@ def load_spec_parity_disk_cache(repo_root: Path) -> Dict[str, Any]:
     if (
         not isinstance(raw, dict)
         or raw.get("schema_version") != PARITY_CACHE_SCHEMA_VERSION
+        or raw.get("checker_sha256") != checker_sha
         or not isinstance(raw.get("files"), dict)
     ):
         return empty
-    return {"schema_version": PARITY_CACHE_SCHEMA_VERSION, "files": dict(raw["files"]), "_dirty": False}
+    return {
+        "schema_version": PARITY_CACHE_SCHEMA_VERSION,
+        "checker_sha256": checker_sha,
+        "files": dict(raw["files"]),
+        "_dirty": False,
+    }
 
 
 def save_spec_parity_disk_cache(repo_root: Path, disk_cache: Optional[Mapping[str, Any]]) -> None:
@@ -401,6 +436,7 @@ def save_spec_parity_disk_cache(repo_root: Path, disk_cache: Optional[Mapping[st
         return
     payload = {
         "schema_version": PARITY_CACHE_SCHEMA_VERSION,
+        "checker_sha256": _parity_checker_sha256(),
         "files": disk_cache.get("files", {}),
     }
     try:
@@ -507,26 +543,23 @@ def validate_verification_test_refs(
         if node_parts:
             node_key = "::".join(node_parts)
             cached_node: Optional[Dict[str, Any]] = None
-            st_mtime_ns: Optional[int] = None
-            st_size: Optional[int] = None
+            content_sha: Optional[str] = None
             if files_map is not None:
                 try:
-                    st = resolved_t.stat()
-                    st_mtime_ns = int(st.st_mtime_ns)
-                    st_size = int(st.st_size)
+                    content_sha = hashlib.sha256(resolved_t.read_bytes()).hexdigest()
                 except OSError:
-                    st_mtime_ns, st_size = None, None
+                    content_sha = None
                 entry = files_map.get(t_rel)
                 if (
-                    st_mtime_ns is not None
+                    content_sha is not None
                     and isinstance(entry, dict)
-                    and entry.get("mtime_ns") == st_mtime_ns
-                    and entry.get("size_bytes") == st_size
-                    and isinstance(entry.get("nodes"), dict)
+                    and isinstance(entry.get("digests"), dict)
                 ):
-                    cand_n = entry["nodes"].get(node_key)
-                    if isinstance(cand_n, dict) and isinstance(cand_n.get("exists"), bool):
-                        cached_node = cand_n
+                    digest_nodes = entry["digests"].get(content_sha)
+                    if isinstance(digest_nodes, dict):
+                        cand_n = digest_nodes.get(node_key)
+                        if isinstance(cand_n, dict) and isinstance(cand_n.get("exists"), bool):
+                            cached_node = cand_n
 
             if cached_node is not None:
                 if not cached_node["exists"]:
@@ -552,15 +585,25 @@ def validate_verification_test_refs(
                 norm_refs.append(canonical)
                 continue
 
+            def _record_node_outcome(rec: Dict[str, Any]) -> None:
+                if files_map is None or content_sha is None or eff_disk_cache is None:
+                    return
+                f_rec = files_map.get(t_rel)
+                if not (isinstance(f_rec, dict) and isinstance(f_rec.get("digests"), dict)):
+                    f_rec = {"digests": {}}
+                    files_map[t_rel] = f_rec
+                digests_map = f_rec["digests"]
+                if content_sha not in digests_map or not isinstance(digests_map.get(content_sha), dict):
+                    if len(digests_map) >= MAX_CACHED_DIGESTS_PER_FILE:
+                        oldest_k = next(iter(digests_map))
+                        digests_map.pop(oldest_k, None)
+                    digests_map[content_sha] = {}
+                digests_map[content_sha][node_key] = rec
+                eff_disk_cache["_dirty"] = True
+
             fn_node, node_err = _find_test_node_in_ast(tree, node_parts, file_rel=t_rel)
             if node_err is not None or fn_node is None:
-                if files_map is not None and st_mtime_ns is not None and st_size is not None and eff_disk_cache is not None:
-                    f_rec = files_map.get(t_rel)
-                    if not (isinstance(f_rec, dict) and f_rec.get("mtime_ns") == st_mtime_ns and f_rec.get("size_bytes") == st_size and isinstance(f_rec.get("nodes"), dict)):
-                        f_rec = {"mtime_ns": st_mtime_ns, "size_bytes": st_size, "nodes": {}}
-                        files_map[t_rel] = f_rec
-                    f_rec["nodes"][node_key] = {"exists": False, "has_negative": False, "error": node_err or "not found"}
-                    eff_disk_cache["_dirty"] = True
+                _record_node_outcome({"exists": False, "has_negative": False, "error": node_err or "not found"})
                 errors.append(
                     f"{prefix} {error_tag} {rel}: verification_test does not exist: {raw!r} ({node_err})"
                 )
@@ -568,13 +611,7 @@ def validate_verification_test_refs(
                 continue
 
             has_neg = test_node_has_negative_assertion(fn_node)
-            if files_map is not None and st_mtime_ns is not None and st_size is not None and eff_disk_cache is not None:
-                f_rec = files_map.get(t_rel)
-                if not (isinstance(f_rec, dict) and f_rec.get("mtime_ns") == st_mtime_ns and f_rec.get("size_bytes") == st_size and isinstance(f_rec.get("nodes"), dict)):
-                    f_rec = {"mtime_ns": st_mtime_ns, "size_bytes": st_size, "nodes": {}}
-                    files_map[t_rel] = f_rec
-                f_rec["nodes"][node_key] = {"exists": True, "has_negative": has_neg}
-                eff_disk_cache["_dirty"] = True
+            _record_node_outcome({"exists": True, "has_negative": has_neg})
 
             if require_negative_assertion and not has_neg:
                 errors.append(
