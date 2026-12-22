@@ -47,6 +47,11 @@ from rule0._spec_analysis import (
     render_context_markdown,
     render_hazards_markdown,
 )
+from rule0._spec_brownfield import (
+    handle_scaffold_missing_caps_cli,
+    scaffold_missing_caps_impl,
+    validate_brownfield_spec_ratchet,
+)
 from rule0._spec_parity import (
     validate_optional_test_field,
     validate_verification_test_refs,
@@ -1348,6 +1353,7 @@ def validate_spec(
             errors.append(f"[Contracts] {exc}")
 
     _validate_cross_links(nodes_by_id, caps, decs, errors)
+    validate_brownfield_spec_ratchet(nodes_by_id, caps, decs, cfg, errors)
     coverage = _build_coverage(caps, decs)
     pending_decisions = _collect_pending_decisions(decs)
 
@@ -1554,6 +1560,16 @@ def audit_spec_first_diff(
     )
 
 
+def scaffold_missing_caps(
+    repo_root: Path, *, spec_dir: Optional[str] = None, target_nodes: Sequence[str] = (), dry_run: bool = False, config: Optional[ProjectConfig] = None,
+) -> Dict[str, Any]:
+    """Generate `status: provisional` `CAP-NNN.md` stubs for `caps=0` nodes (`DEC-018`)."""
+    return scaffold_missing_caps_impl(
+        repo_root, validate_system_graph_fn=_validate_system_graph, compile_index_fn=compile_index,
+        spec_dir=spec_dir, target_nodes=target_nodes, dry_run=dry_run, config=config,
+    )
+
+
 def audit_accepted_spec_amendments(
     repo_root: Path, *, base_ref: str, spec_dir: Optional[str] = None, hazards_dir: Optional[str] = None, config: Optional[ProjectConfig] = None, fail_on_unacked: bool = False,
 ) -> Dict[str, Any]:
@@ -1679,7 +1695,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--check-pending-fragments", action="store_true", help="Validate per-PR pending spec fragments under <pending_dir> fail-closed")
     parser.add_argument("--fail-on-pending-fragments", action="store_true", help="Fail closed with [SpecPendingFragments] if any unmerged fragment remains in <pending_dir>")
     parser.add_argument("--defrag", action="store_true", help="Fold pending fragments in Git merge/commit order into spec/ and recompile indexes")
-    parser.add_argument("--dry-run", action="store_true", help="With --defrag, preview merge order, structured folds, and manual-review fragments without modifying files")
+    parser.add_argument("--scaffold-missing-caps", action="store_true", help="Generate status: provisional CAP-*.md stubs for system_graph.json nodes with empty capabilities (DEC-018)")
+    parser.add_argument("--nodes", nargs="+", default=None, metavar="NODE_ID", help="With --scaffold-missing-caps, restrict scaffolding to explicit unspec'd node ID(s)")
+    parser.add_argument("--dry-run", action="store_true", help="With --defrag or --scaffold-missing-caps, preview operations without modifying files")
     parser.add_argument(
         "--check-module-coverage",
         action="store_true",
@@ -1756,8 +1774,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         )
     if args.no_spec_change_manifest and not args.check_api_drift:
         parser.error("--no-spec-change-manifest requires --check-api-drift")
-    if args.dry_run and not args.defrag:
-        parser.error("--dry-run requires --defrag")
+    if args.nodes is not None and not args.scaffold_missing_caps:
+        parser.error("--nodes requires --scaffold-missing-caps")
+    if args.dry_run and not (args.defrag or args.scaffold_missing_caps):
+        parser.error("--dry-run requires --defrag or --scaffold-missing-caps")
     if args.include_bodies and not args.context_for:
         parser.error("--include-bodies requires --context-for")
     validate_snapshot_args(parser, args)
@@ -1768,6 +1788,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             args.hazards,
             args.compile_index,
             args.check_index_fresh,
+            args.scaffold_missing_caps,
             args.coverage_report,
             args.check_graph_imports,
             args.check_module_coverage,
@@ -2133,6 +2154,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             check_no_pending_fragments_fn=check_no_pending_fragments,
         )
         if snap_rc != 0:
+            exit_code = 1
+
+    if args.scaffold_missing_caps:
+        if handle_scaffold_missing_caps_cli(args, root, eff_spec_dir, cfg, json_payload, scaffold_fn=scaffold_missing_caps) != 0:
             exit_code = 1
 
     if args.json:

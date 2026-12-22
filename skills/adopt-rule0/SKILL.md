@@ -36,7 +36,7 @@ rule0 verify --repo-root . --no-cache
 Confirm which level applies (**default to Level 1** if the user did not specify):
 
 - **Level 1 — Code Guard & Hooks:** `rule0/guard.py` (`--check-diff` / `--check` / optional `extra_check_commands`), Git hooks/CI, Dev-Governance Air-Gap, and compact root `AGENTS.md`. Do **not** generate `spec/`, `docs/agents/DOMAIN_PROBES.md`, `queue.area_labels`, `queue.seam_files`, or `train` settings.
-- **Level 2 — + Living Specs (SDID) & Domain Probes:** Adds `spec/` (`rule0/spec.py`), optional `docs/agents/DOMAIN_PROBES.md`, and optional `rule0/ledger.py` for empirical/ML repos.
+- **Level 2 — + Living Specs (SDID) & Domain Probes:** Adds `spec/` (`rule0/spec.py`), optional `docs/agents/DOMAIN_PROBES.md`, and optional `rule0/ledger.py` for empirical/ML repos. Brownfield repos adopting `spec.workflow_mode: "spec_first"` incrementally can scaffold provisional stubs via `rule0 spec --scaffold-missing-caps --dry-run` and lock decreasing-only `spec.unspecd_node_cap` / `spec.spec_first_legacy_nodes` ratchets (`DEC-018`).
 - **Level 3 — + Multi-Worker Queue & Train:** Adds `queue` (`github`, `local`, or `custom` tracker), `queue.area_labels`, `queue.seam_files`, `train`, and `worktree` settings for parallel or remote workers.
 
 ---

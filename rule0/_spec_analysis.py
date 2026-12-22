@@ -23,6 +23,11 @@ from rule0._spec_pending import (
     resolve_merge_base,
     resolve_pending_dir,
 )
+from rule0._spec_brownfield import (
+    compute_node_spec_bindings,
+    is_brownfield_exempt_unspecd_node,
+    load_git_base_node_ids,
+)
 from rule0._spec_parity import validate_verification_test_refs
 from rule0._spec_yaml import (
     SpecGuardError,
@@ -1808,6 +1813,10 @@ def audit_spec_first_diff_impl(
     source_exts = {ext.lower() for ext in cfg.spec.source_extensions}
     ignore_globs = cfg.spec.module_coverage_ignore_globs
     node_globs = {nid: tuple(n.get("module_globs") or ()) for nid, n in sorted(nodes_by_id.items()) if n.get("module_globs")}
+    _all_bindings, unspecd_governed_nodes = compute_node_spec_bindings(
+        nodes_by_id, caps_by_id, decs_by_id, spec_first_tiers=cfg.spec.spec_first_tiers
+    )
+    graph_rel = f"{spec_rel}/architecture/system_graph.json"
 
     node_cap_paths: Dict[str, Set[str]] = {}
     node_all_paths: Dict[str, Set[str]] = {}
@@ -1864,6 +1873,7 @@ def audit_spec_first_diff_impl(
         base_spec_files, ls_err = _git_ls_tree_files(root, prev_rev, [spec_rel])
         if ls_err is not None:
             return [f"[SpecFirstMissingSpec] {ls_err}"]
+        base_node_ids = load_git_base_node_ids(root, prev_rev, graph_rel, violations)
         curr_spec_files: Optional[Set[str]] = None
         if curr_rev != "HEAD":
             curr_spec_files, cls_err = _git_ls_tree_files(root, curr_rev, [spec_rel])
@@ -1912,6 +1922,11 @@ def audit_spec_first_diff_impl(
                     else (node_cap_paths[nid] - base_spec_files)
                 )
                 if not preexisting:
+                    if is_brownfield_exempt_unspecd_node(
+                        nid, preexisting_specs=preexisting, unspecd_governed_nodes=unspecd_governed_nodes,
+                        base_node_ids=base_node_ids, cfg=cfg,
+                    ):
+                        continue
                     violations.append(
                         f"[SpecFirstMissingSpec] {new_p} ({added_reason}, node '{nid}', tier '{tier}') has no "
                         f"pre-existing owning CAP-*/DEC-*/CONTRACT-* at {step_label} (spec.workflow_mode='spec_first')"

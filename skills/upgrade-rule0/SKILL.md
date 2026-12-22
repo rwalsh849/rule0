@@ -52,7 +52,7 @@ rule0 guard --repo-root . --advise --json
 python3 .rule0/rule0/guard.py --repo-root . --advise --json
 ```
 
-Present at most **3 high-signal, repo-specific** opt-in recommendations (e.g., tightening burned-down `ratchet_caps`, enabling `check_dockerignore_airgap`, wiring `extra_check_commands` for non-Python code, or slimming a bloated `AGENTS.md`). **Never** auto-enable new gates without explicit human sign-off.
+Present at most **3 high-signal, repo-specific** opt-in recommendations (e.g., tightening burned-down `ratchet_caps` or `spec.unspecd_node_cap` via `sdid_unspecd_graph_nodes`, enabling `check_dockerignore_airgap`, wiring `extra_check_commands` for non-Python code, or slimming a bloated `AGENTS.md`). **Never** auto-enable new gates without explicit human sign-off.
 
 ---
 

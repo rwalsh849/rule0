@@ -291,6 +291,8 @@ class SpecConfig:
     hazards_dir: Optional[str] = None
     workflow_mode: str = "iterative"
     spec_first_tiers: Tuple[str, ...] = ()
+    unspecd_node_cap: Optional[int] = None
+    spec_first_legacy_nodes: Tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -473,6 +475,8 @@ _KNOWN_SPEC_KEYS = frozenset(
         "hazards_dir",
         "workflow_mode",
         "spec_first_tiers",
+        "unspecd_node_cap",
+        "spec_first_legacy_nodes",
     }
 )
 _KNOWN_TEST_AUDIT_KEYS = frozenset(
@@ -1123,6 +1127,19 @@ def _parse_spec_section(raw: Mapping[str, Any]) -> SpecConfig:
         if "spec_first_tiers" in raw
         else defaults.spec_first_tiers
     )
+    unspecd_node_cap: Optional[int] = None
+    if raw.get("unspecd_node_cap") is not None:
+        unspecd_node_cap = _require_int(raw["unspecd_node_cap"], "spec.unspecd_node_cap", minimum=0)
+    spec_first_legacy_nodes: Tuple[str, ...] = defaults.spec_first_legacy_nodes
+    if "spec_first_legacy_nodes" in raw:
+        raw_legacy = _require_str_tuple(raw["spec_first_legacy_nodes"], "spec.spec_first_legacy_nodes")
+        dedup_legacy: List[str] = []
+        seen_legacy: set[str] = set()
+        for item in raw_legacy:
+            if item not in seen_legacy:
+                seen_legacy.add(item)
+                dedup_legacy.append(item)
+        spec_first_legacy_nodes = tuple(dedup_legacy)
     return SpecConfig(
         spec_dir=_require_str(raw["spec_dir"], "spec.spec_dir")
         if "spec_dir" in raw
@@ -1173,6 +1190,8 @@ def _parse_spec_section(raw: Mapping[str, Any]) -> SpecConfig:
         hazards_dir=hazards_dir,
         workflow_mode=workflow_mode,
         spec_first_tiers=spec_first_tiers,
+        unspecd_node_cap=unspecd_node_cap,
+        spec_first_legacy_nodes=spec_first_legacy_nodes,
     )
 
 
