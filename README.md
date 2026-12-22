@@ -67,17 +67,17 @@ If your team already uses **OpenSpec**, **GitHub Spec Kit**, or **BMAD** to auth
 Install the unified `rule0` CLI (plus all standalone `rule0-*` console scripts) directly from the pinned release tag — wheels bundle `standards/`, `skills/`, `enforcement/git-hooks/`, and `examples/` for materialized Level-1/2/3 onboarding:
 
 ```bash
-pip install "git+https://github.com/rwalsh849/rule0.git@v0.21.0"
+pip install "git+https://github.com/rwalsh849/rule0.git@v0.22.0"
 rule0 init --repo-root . --level 1 --harness auto   # writes .agents/rule0.json, .agents/rule0/, Git hooks, and detected harness adapters
 # or target specific harness(es) explicitly:
 # rule0 init --repo-root . --level 1 --harness claude,cursor
 rule0 verify --repo-root .                          # 1-line check: VERIFY [OK]: guard=0, diff=0, spec=n/a, tests=static-ok
 rule0 sync --repo-root . --show-upgrade-notes       # refreshes .agents/rule0/ & prints only intermediate ### Upgrade Notes
 # or run ephemerally without installing:
-uvx --from "git+https://github.com/rwalsh849/rule0.git@v0.21.0" rule0 verify --repo-root .
+uvx --from "git+https://github.com/rwalsh849/rule0.git@v0.22.0" rule0 verify --repo-root .
 ```
 
-*(Note: `rule0 init --level 1|2|3 [--harness auto|claude|cursor|codex|antigravity|none]` materializes only the chosen Level's `standards/` and `skills/` into a version-stamped `.agents/rule0/` directory, computes one-way brownfield ratchets automatically, installs non-clobbering Git hooks, and records selected harnesses in `.agents/rule0/MANIFEST.json` for `rule0 sync`. To call the hosted CI workflow without a submodule, pass `rule0_path: ""` and `rule0_ref: v0.21.0`.)*
+*(Note: `rule0 init --level 1|2|3 [--harness auto|claude|cursor|codex|antigravity|none]` materializes only the chosen Level's `standards/` and `skills/` into a version-stamped `.agents/rule0/` directory, computes one-way brownfield ratchets automatically, installs non-clobbering Git hooks, and records selected harnesses in `.agents/rule0/MANIFEST.json` for `rule0 sync`. To call the hosted CI workflow without a submodule, pass `rule0_path: ""` and `rule0_ref: v0.22.0`.)*
 
 ### Option B — Zero-Install Git Submodule (`.rule0`)
 
@@ -85,7 +85,7 @@ If you prefer zero Python package installation inside consumer environments, mou
 
 ```bash
 git submodule add https://github.com/rwalsh849/rule0.git .rule0
-git -C .rule0 checkout v0.21.0
+git -C .rule0 checkout v0.22.0
 python3 .rule0/rule0/guard.py --repo-root . --baseline-report --json
 sh .rule0/enforcement/git-hooks/install_hooks.sh
 python3 .rule0/rule0/cli.py verify --repo-root .
@@ -96,8 +96,8 @@ python3 .rule0/rule0/cli.py verify --repo-root .
 Paste this prompt into your AI coding agent inside any new or existing ("brownfield") repository (defaults to the token-lean Level 1 fast path unless you ask for Level 2 or Level 3):
 
 ```markdown
-Install `rule0` via `pip install "git+https://github.com/rwalsh849/rule0.git@v0.21.0"` (or attach
-`https://github.com/rwalsh849/rule0.git` as a `.rule0` submodule at `v0.21.0`), then follow
+Install `rule0` via `pip install "git+https://github.com/rwalsh849/rule0.git@v0.22.0"` (or attach
+`https://github.com/rwalsh849/rule0.git` as a `.rule0` submodule at `v0.22.0`), then follow
 `adopt-rule0` at **Level 1** (`<= 5` commands, `0` subagents — or specify Level 2 / Level 3):
 1. Run `rule0 init --repo-root . --level 1 --harness auto` and `rule0 guard --repo-root . --baseline-report --json`,
    locking clean directories in `locked_clean_paths` and decreasing-only `ratchet_caps` for any legacy debt
