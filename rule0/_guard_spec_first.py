@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from rule0._spec_brownfield import (
     compute_node_spec_bindings,
+    diff_touches_any_spec_prefix,
     is_brownfield_exempt_unspecd_node,
     load_git_base_node_ids,
 )
@@ -209,35 +210,32 @@ def _collect_diff_entries_against_base(
             entries.append((status, None if status == "A" else path_p, path_p))
             seen_paths.add(path_p)
 
-    # Include untracked files inside scan_dirs / strict_src_dirs so uncommitted working-tree additions are caught
-    code_roots = [d for d in (*cfg.rule0.strict_src_dirs, *cfg.rule0.scan_dirs) if (root / d).exists()]
-    if code_roots:
-        untracked = subprocess.run(
-            [
-                "git",
-                "-C",
-                str(root),
-                "-c",
-                "core.quotepath=false",
-                "ls-files",
-                "--others",
-                "--exclude-standard",
-                "--",
-                *code_roots,
-            ],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
-            timeout=15.0,
-        )
-        if untracked.returncode == 0:
-            for ln in untracked.stdout.splitlines():
-                rel = _normalize_rel(ln)
-                if rel and rel not in seen_paths:
-                    entries.append(("A", None, rel))
-                    seen_paths.add(rel)
+    # Include all untracked non-skipped files so uncommitted working-tree code/spec/test additions are caught
+    skip_dirs = set(cfg.rule0.skip_dirs)
+    untracked = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(root),
+            "-c",
+            "core.quotepath=false",
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        timeout=15.0,
+    )
+    if untracked.returncode == 0:
+        for ln in untracked.stdout.splitlines():
+            rel = _normalize_rel(ln)
+            if rel and rel not in seen_paths and not any(part in skip_dirs for part in Path(rel).parts):
+                entries.append(("A", None, rel))
+                seen_paths.add(rel)
     return entries, None
 
 
@@ -454,6 +452,7 @@ def audit_spec_first_pr_backstop(
     resolved_base: Optional[str] = None,
     config: Optional[ProjectConfig] = None,
     pr_body: Optional[str] = None,
+    use_cache: bool = True,
 ) -> List[str]:
     """Enforce `DEC-015` PR/diff `spec_first` backstop while allowing spec-only provisional ADR PRs."""
     root = Path(repo_root).resolve()
@@ -499,7 +498,7 @@ def audit_spec_first_pr_backstop(
     skip_dirs = set(cfg.rule0.skip_dirs)
     exempt_prefixes = (spec_rel, hazards_rel, pending_rel, *cfg.test_audit.test_dirs)
 
-    # Fast pre-filter (DEC-017): if working-tree diff against merge_base touches only spec/docs/tests, skip validate_spec()
+    # Fast pre-filter (DEC-017): short-circuit only when cached mode is allowed AND neither governed code nor spec/tests/config changed
     quick_entries, quick_err = _collect_diff_entries_against_base(root, merge_base, cfg)
     if quick_err is not None:
         return [f"[SpecFirstMissingSpec] {quick_err}"]
@@ -512,11 +511,28 @@ def audit_spec_first_pr_backstop(
         and not any(match_module_glob(np, pat) for pat in ignore_globs)
         for st, _op, np in quick_entries
     )
-    if not has_non_exempt_touch:
+    any_spec_or_cfg_touch = diff_touches_any_spec_prefix(quick_entries, spec_rel, cfg)
+    has_brownfield_ratchet = cfg.spec.unspecd_node_cap is not None or bool(cfg.spec.spec_first_legacy_nodes)
+    if (
+        use_cache
+        and cfg.rule0.use_ast_cache
+        and not has_non_exempt_touch
+        and not any_spec_or_cfg_touch
+        and not has_brownfield_ratchet
+    ):
         return []
 
-    validated = validate_spec(root, spec_dir=cfg.spec.spec_dir, config=cfg)
+    validated = validate_spec(root, spec_dir=cfg.spec.spec_dir, config=cfg, use_cache=use_cache)
     if not validated["ok"]:
+        return list(validated["errors"])
+    if not has_non_exempt_touch:
+        if has_brownfield_ratchet:
+            ratchet_errs: List[str] = []
+            load_git_base_node_ids(
+                root, merge_base, f"{spec_rel}/architecture/system_graph.json", ratchet_errs,
+                cfg=cfg, step_label=base_label,
+            )
+            return ratchet_errs
         return []
 
     tree_paths = [spec_rel]
@@ -659,7 +675,10 @@ def audit_spec_first_pr_backstop(
         base_spec_files, ls_err = _git_ls_tree_set(root, prev_rev, tree_paths)
         if ls_err is not None:
             return [f"[SpecFirstMissingSpec] {ls_err}"]
-        base_node_ids = load_git_base_node_ids(root, prev_rev, graph_rel, violations)
+        base_node_ids, base_specd_nodes = load_git_base_node_ids(
+            root, prev_rev, graph_rel, violations,
+            base_spec_files=base_spec_files, spec_rel=spec_rel, cfg=cfg, step_label=step_label,
+        )
         curr_spec_files: Optional[Set[str]] = None
         if curr_rev is not None:
             curr_spec_files, curr_ls_err = _git_ls_tree_set(root, curr_rev, tree_paths)
@@ -700,7 +719,7 @@ def audit_spec_first_pr_backstop(
                 if not pre_specs:
                     if is_brownfield_exempt_unspecd_node(
                         nid, preexisting_specs=pre_specs, unspecd_governed_nodes=unspecd_governed_nodes,
-                        base_node_ids=base_node_ids, cfg=cfg,
+                        base_node_ids=base_node_ids, base_specd_nodes=base_specd_nodes, cfg=cfg,
                     ):
                         continue
                     violations.append(

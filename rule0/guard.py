@@ -1555,6 +1555,7 @@ def audit_diff_rule0_invariants(
     config: Optional[ProjectConfig] = None,
     staged: bool = False,
     pr_body: Optional[str] = None,
+    use_cache: bool = True,
 ) -> List[str]:
     """Audit Python files touched in the active diff (or staged index when ``staged=True``)."""
     root = Path(repo_root).resolve()
@@ -1679,10 +1680,16 @@ def audit_diff_rule0_invariants(
         from rule0.spec import audit_spec_first_diff
 
         sf_base = resolve_spec_first_diff_base(root, cfg, base_ref=base_ref, resolved_base=eff_base)
-        violations.extend(audit_spec_first_diff(root, base_ref=sf_base, config=cfg))
-        violations.extend(
-            audit_spec_first_pr_backstop(root, base_ref=base_ref, resolved_base=sf_base, config=cfg, pr_body=pr_body)
-        )
+        seen_sf = set(violations)
+        for sv in (
+            *audit_spec_first_diff(root, base_ref=sf_base, config=cfg, use_cache=use_cache),
+            *audit_spec_first_pr_backstop(
+                root, base_ref=base_ref, resolved_base=sf_base, config=cfg, pr_body=pr_body, use_cache=use_cache
+            ),
+        ):
+            if sv not in seen_sf:
+                seen_sf.add(sv)
+                violations.append(sv)
 
     if r0.extra_checks_module:
         try:
@@ -1868,7 +1875,7 @@ def handle_hook_payload(
             if diff_mode is not None:
                 try:
                     diff_violations = audit_diff_rule0_invariants(
-                        audit_root, config=audit_cfg, staged=(diff_mode == "staged")
+                        audit_root, config=audit_cfg, staged=(diff_mode == "staged"), use_cache=not force_full_sweep
                     )
                 except RuntimeError as exc:
                     return {"decision": "deny", "reason": record_hook_block(audit_root, source="pre_tool_use", reason=f"[Rule 0 Diff Fail-Closed] {exc}", config=block_cfg)}
@@ -2057,7 +2064,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print("ERROR: --staged and --base-ref are mutually exclusive.", file=sys.stderr)
             return 2
         diff_violations = audit_diff_rule0_invariants(
-            root, base_ref=args.base_ref, config=cfg, staged=args.staged, pr_body=args.pr_body
+            root, base_ref=args.base_ref, config=cfg, staged=args.staged, pr_body=args.pr_body, use_cache=not args.no_cache
         )
         record_friction_event(root, source=infer_friction_source(), tool="guard", outcome="fail" if diff_violations else "pass", messages=diff_violations, config=cfg)
         if diff_violations:

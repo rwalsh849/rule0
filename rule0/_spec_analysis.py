@@ -24,11 +24,14 @@ from rule0._spec_pending import (
     resolve_pending_dir,
 )
 from rule0._spec_brownfield import (
+    build_spec_first_diff_segments,
+    collect_worktree_diff_entries,
     compute_node_cap_and_all_paths,
     compute_node_spec_bindings,
     diff_touches_any_spec_prefix,
     is_brownfield_exempt_unspecd_node,
     load_git_base_node_ids,
+    read_worktree_or_git_text,
 )
 from rule0._spec_parity import validate_verification_test_refs
 from rule0._spec_yaml import (
@@ -1784,6 +1787,7 @@ def audit_spec_first_diff_impl(
     spec_dir: Optional[str] = None,
     config: Optional[ProjectConfig] = None,
     force: bool = False,
+    use_cache: bool = True,
 ) -> List[str]:
     """Fail closed with `[SpecFirstMissingSpec]` when `spec_first` mode adds unspec'd modules/symbols."""
     root = Path(repo_root).resolve()
@@ -1808,36 +1812,18 @@ def audit_spec_first_diff_impl(
     strict_prefixes = tuple(str(d).replace("\\", "/").strip("/") for d in cfg.rule0.strict_src_dirs if str(d).strip())
     source_exts = {ext.lower() for ext in cfg.spec.source_extensions}
     ignore_globs = cfg.spec.module_coverage_ignore_globs
-
-    head_proc = subprocess.run(
-        ["git", "-C", str(root), "rev-parse", "--verify", "HEAD^{commit}"],
-        capture_output=True, text=True, check=False, timeout=10.0,
-    )
-    head_sha = head_proc.stdout.strip().lower() if head_proc.returncode == 0 else ""
-    merges: List[str] = []
-    if head_sha and merge_base.lower() != head_sha:
-        m_proc = subprocess.run(
-            ["git", "-C", str(root), "log", "--first-parent", "--merges", "--reverse", "--format=%H", f"{merge_base}..{head_sha}"],
-            capture_output=True, text=True, check=False, timeout=15.0,
-        )
-        if m_proc.returncode == 0:
-            merges = [ln.strip().lower() for ln in m_proc.stdout.splitlines() if len(ln.strip()) == 40]
-
-    if not merges:
-        segments: List[Tuple[str, str, str]] = [(merge_base, "HEAD", str(base_ref))]
-    else:
-        pts = [merge_base.lower(), *merges] + ([head_sha] if merges[-1] != head_sha else [])
-        segments = [
-            (p_rev, c_rev, str(base_ref) if idx == 0 else p_rev[:12])
-            for idx, (p_rev, c_rev) in enumerate(zip(pts[:-1], pts[1:]))
-        ]
+    segments = build_spec_first_diff_segments(root, merge_base, str(base_ref))
 
     # Fast diff pre-filter (DEC-017): inspect git diff --name-status and strict_src symbol additions first.
     precomputed_segments: List[Tuple[str, str, str, List[Tuple[str, Optional[str], str, str]]]] = []
     any_spec_touched = False
     violations: List[str] = []
     for prev_rev, curr_rev, step_label in segments:
-        diff_entries, ns_err = _collect_merge_base_name_status(root, prev_rev, curr_rev)
+        diff_entries, ns_err = (
+            collect_worktree_diff_entries(root, prev_rev, cfg.rule0.skip_dirs)
+            if curr_rev == "HEAD"
+            else _collect_merge_base_name_status(root, prev_rev, curr_rev)
+        )
         if ns_err is not None:
             return [f"[SpecFirstMissingSpec] {ns_err}"]
         if diff_touches_any_spec_prefix(diff_entries, spec_rel, cfg):
@@ -1848,9 +1834,9 @@ def audit_spec_first_diff_impl(
                 continue
             added_reason: Optional[str] = "new module" if status == "A" else None
             if added_reason is None and new_p.endswith(".py"):
-                new_src = _git_show_text(root, curr_rev, new_p)
+                new_src = read_worktree_or_git_text(root, curr_rev, new_p, _git_show_text)
                 if new_src is None:
-                    violations.append(f"[SpecFirstMissingSpec] Unable to read {curr_rev[:12]}:{new_p} from git")
+                    violations.append(f"[SpecFirstMissingSpec] Unable to read {curr_rev[:12]}:{new_p}")
                     continue
                 try:
                     new_funcs, new_classes, _nc = _extract_top_level_public_symbols(new_src, new_p)
@@ -1874,12 +1860,16 @@ def audit_spec_first_diff_impl(
             precomputed_segments.append((prev_rev, curr_rev, step_label, strict_added))
 
     has_brownfield_ratchet = cfg.spec.unspecd_node_cap is not None or bool(cfg.spec.spec_first_legacy_nodes)
-    if not precomputed_segments and not any_spec_touched and not violations and not has_brownfield_ratchet:
+    can_short_circuit = use_cache and cfg.rule0.use_ast_cache
+    if can_short_circuit and not precomputed_segments and not any_spec_touched and not violations and not has_brownfield_ratchet:
         return []
 
-    validated = validate_spec_fn(root, spec_dir=eff_spec_dir, config=cfg)
+    validated = validate_spec_fn(root, spec_dir=eff_spec_dir, config=cfg, use_cache=use_cache)
     if not validated["ok"]:
         return list(validated["errors"])
+    graph_rel = f"{spec_rel}/architecture/system_graph.json"
+    if has_brownfield_ratchet and all(p_rev != merge_base for p_rev, _c, _l, _s in precomputed_segments):
+        load_git_base_node_ids(root, merge_base, graph_rel, violations, cfg=cfg, step_label=str(base_ref))
     if not precomputed_segments:
         return violations
 
@@ -1889,14 +1879,16 @@ def audit_spec_first_diff_impl(
     _all_bindings, unspecd_governed_nodes = compute_node_spec_bindings(
         nodes_by_id, caps_by_id, decs_by_id, spec_first_tiers=cfg.spec.spec_first_tiers
     )
-    graph_rel = f"{spec_rel}/architecture/system_graph.json"
     node_cap_paths, node_all_paths = compute_node_cap_and_all_paths(nodes_by_id, caps_by_id, decs_by_id)
 
     for prev_rev, curr_rev, step_label, strict_added in precomputed_segments:
         base_spec_files, ls_err = _git_ls_tree_files(root, prev_rev, [spec_rel])
         if ls_err is not None:
             return [f"[SpecFirstMissingSpec] {ls_err}"]
-        base_node_ids = load_git_base_node_ids(root, prev_rev, graph_rel, violations)
+        base_node_ids, base_specd_nodes = load_git_base_node_ids(
+            root, prev_rev, graph_rel, violations,
+            base_spec_files=base_spec_files, spec_rel=spec_rel, cfg=cfg, step_label=step_label,
+        )
         curr_spec_files: Optional[Set[str]] = None
         if curr_rev != "HEAD":
             curr_spec_files, cls_err = _git_ls_tree_files(root, curr_rev, [spec_rel])
@@ -1921,7 +1913,7 @@ def audit_spec_first_diff_impl(
                 if not preexisting:
                     if is_brownfield_exempt_unspecd_node(
                         nid, preexisting_specs=preexisting, unspecd_governed_nodes=unspecd_governed_nodes,
-                        base_node_ids=base_node_ids, cfg=cfg,
+                        base_node_ids=base_node_ids, base_specd_nodes=base_specd_nodes, cfg=cfg,
                     ):
                         continue
                     violations.append(
