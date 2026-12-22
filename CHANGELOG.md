@@ -2,6 +2,16 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
+## 0.22.1 (2026-12-21)
+
+- **PyPI `README.md` Link Integrity, PyPI-First Install Snippets & Mechanical `[SelfCheckReadmeLinks]` Guard (`README.md`, `HARNESS_INTEGRATION.md`, `skills/adopt-rule0/SKILL.md`, `scripts/rule0_self_checks.py`, `tests/test_self_checks.py`):**
+  - Converted all `19` relative file and directory links in `README.md` (`standards/SDID.md`, `HARNESS_INTEGRATION.md`, `examples/`, `skills/*/SKILL.md`, `spec/SPEC_INDEX.md`, `spec/decisions/DEC-005.md`, `spec/decisions/DEC-008.md`, `CONTRIBUTING.md`, `LICENSE`, `NOTICE`) to tag-pinned `https://github.com/rwalsh849/rule0/(blob|tree)/v0.22.1/...` URLs so links resolve cleanly on both PyPI (`https://pypi.org/project/rule0/`) and GitHub.
+  - Updated Option A onboarding commands in `README.md`, `HARNESS_INTEGRATION.md`, and `skills/adopt-rule0/SKILL.md` from pre-publish `git+https://` URLs to direct PyPI installs (`pip install "rule0==0.22.1"` and `uvx --from "rule0==0.22.1" rule0 verify --repo-root .`).
+  - Added fail-closed `[SelfCheckReadmeLinks]` and `rule0==X.Y.Z` pin parity checks in `scripts/rule0_self_checks.py` rejecting any relative non-anchor Markdown link, unpinned GitHub ref, or non-existent repo target in `README.md`, and allowed clean forward SemVer bumps in `pre-commit` when `HEAD` itself points at the prior release tag.
+
+### Upgrade Notes
+- **Drop-in compatible patch release (`0.22.0` → `0.22.1`):** Zero CLI, config, hook, or schema changes. Consumers can install or upgrade directly from PyPI via `pip install -U rule0` (or `pip install "rule0==0.22.1"`) followed by `rule0 sync --repo-root . --show-upgrade-notes`, or bump `.rule0` Git submodules to `v0.22.1`.
+
 ## 0.22.0 (2026-12-21)
 
 - **Token-Diet Verification, Surgical Upgrade Notes, Wakeup-Safe Swarm Briefs & `pip`-First Onboarding (`CAP-008`: `rule0/cli.py`, `skills/adopt-rule0/SKILL.md`, `skills/upgrade-rule0/SKILL.md`, `adapters/antigravity/skills/start-sdlc-session/SKILL.md`, `standards/WORK_QUEUE_AND_TRAIN.md`, `README.md`, `HARNESS_INTEGRATION.md`, `spec/capabilities/CAP-008.md`, `tests/test_cli.py` — PR #172, PR #173, closes #167, #171):**

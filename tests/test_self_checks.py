@@ -188,6 +188,13 @@ class TestRule0SelfChecks(unittest.TestCase):
             _write_minimal_repo(root, version="0.12.0", readme_pin="v0.12.0", harness_pin="v0.12.0")
             self.assertEqual(self.self_checks.audit_repo(root, None), [])
 
+            # Pre-commit forward bump (0.12.1 staged on top of valid v0.12.0-tagged HEAD) passes without false positive
+            subprocess.run(["git", "-C", str(root), "add", "-A"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(root), "commit", "-m", "release 0.12.0"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(root), "tag", "-f", "v0.12.0"], check=True, capture_output=True)
+            _write_minimal_repo(root, version="0.12.1", readme_pin="v0.12.1", harness_pin="v0.12.1")
+            self.assertEqual(self.self_checks.audit_repo(root, None), [])
+
     def test_layout_drift_catches_undocumented_module_profile_and_template(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -768,6 +775,59 @@ class TestRule0SelfChecks(unittest.TestCase):
             gitdir_viols = [v for v in viols if "[SelfCheckGitCommonDir]" in v]
             self.assertEqual(len(gitdir_viols), 1, viols)
             self.assertIn("rule0/guard.py:L1", gitdir_viols[0])
+
+    def test_readme_pypi_links_and_pypi_eq_pin_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write_minimal_repo(root, version="0.11.0", readme_pin="v0.11.0", harness_pin="v0.11.0")
+            base_readme = (root / "README.md").read_text(encoding="utf-8")
+
+            # 1. Relative file link in README.md breaks on PyPI and fails closed
+            (root / "README.md").write_text(
+                base_readme + "See [`HARNESS_INTEGRATION.md`](HARNESS_INTEGRATION.md).\n",
+                encoding="utf-8",
+            )
+            viols_rel = self.self_checks.audit_repo(root, None)
+            self.assertTrue(
+                any("[SelfCheckReadmeLinks]" in v and "'HARNESS_INTEGRATION.md'" in v for v in viols_rel),
+                viols_rel,
+            )
+
+            # 2. Unpinned main ref, missing file, or blob->directory mismatch fails closed
+            (root / "README.md").write_text(
+                base_readme
+                + "Unpinned: [doc](https://github.com/rwalsh849/rule0/blob/main/HARNESS_INTEGRATION.md)\n"
+                + "Missing: [gone](https://github.com/rwalsh849/rule0/blob/v0.11.0/missing.md)\n"
+                + "DirAsBlob: [ex](https://github.com/rwalsh849/rule0/blob/v0.11.0/examples)\n",
+                encoding="utf-8",
+            )
+            viols_gh = self.self_checks.audit_repo(root, None)
+            self.assertTrue(any("[SelfCheckReadmeLinks]" in v and "'main'" in v for v in viols_gh), viols_gh)
+            self.assertTrue(any("[SelfCheckReadmeLinks]" in v and "'missing.md'" in v for v in viols_gh), viols_gh)
+            self.assertTrue(any("[SelfCheckReadmeLinks]" in v and "'examples'" in v for v in viols_gh), viols_gh)
+
+            # 3. Stale rule0==X.Y.Z PyPI pin fails closed
+            (root / "README.md").write_text(
+                base_readme + 'Install: `pip install "rule0==0.10.0"`\n',
+                encoding="utf-8",
+            )
+            viols_eq = self.self_checks.audit_repo(root, None)
+            self.assertTrue(
+                any("[SelfCheckVersionPin]" in v and "rule0==0.10.0" in v for v in viols_eq),
+                viols_eq,
+            )
+
+            # 4. Tag-pinned HTTPS blob/tree links, same-page #anchors, and fenced code blocks pass cleanly
+            (root / "README.md").write_text(
+                base_readme
+                + 'Install: `pip install "rule0==0.11.0"`\n'
+                + "Anchor: [Section](#overview)\n"
+                + "File: [`HARNESS_INTEGRATION.md`](https://github.com/rwalsh849/rule0/blob/v0.11.0/HARNESS_INTEGRATION.md)\n"
+                + "Dir: [`examples/`](https://github.com/rwalsh849/rule0/tree/v0.11.0/examples)\n"
+                + "```markdown\n[example](relative/in/codeblock.md)\n```\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(self.self_checks.audit_repo(root, None), [])
 
 
 if __name__ == "__main__":
