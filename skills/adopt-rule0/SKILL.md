@@ -14,8 +14,8 @@ Run this modular workflow when attaching `rule0` to a new repository or an exist
 Unless the user explicitly asks for Level 2 (`spec/` + `DOMAIN_PROBES.md`) or Level 3 (`queue` + `train`), execute **only** this 4-command Level-1 fast path in-process:
 
 ```bash
-# 1. Install rule0 from PyPI (or attach .rule0 submodule at v0.23.1) & materialize Level-1 config, hooks, and harness rules:
-pip install "rule0==0.23.1"
+# 1. Install rule0 from PyPI (or attach .rule0 submodule at v0.24.0) & materialize Level-1 config, hooks, and harness rules:
+pip install "rule0==0.24.0"
 rule0 init --repo-root . --level 1 --harness auto
 
 # 2. Inspect brownfield baseline (rule0 init already writes suggested locked_clean_paths & ratchet_caps):
@@ -92,6 +92,6 @@ python3 .rule0/rule0/guard.py --repo-root . --list-data-swallowers <scan_dirs>
 
 ## Step 4 — Wire Enforcement & Dev-Governance Air-Gap
 
-1. Install portable Git hooks (`sh .rule0/enforcement/git-hooks/install_hooks.sh` — refuses to clobber an existing `core.hooksPath` without `--force`) and wire CI via `uses: rwalsh849/rule0/.github/workflows/rule0-ci.yml@v0.23.1` (or copy `.rule0/enforcement/github-actions/rule0-ci.yml` into your own `.github/workflows/`; ensure `submodules: recursive` on `actions/checkout`).
+1. Install portable Git hooks (`sh .rule0/enforcement/git-hooks/install_hooks.sh` — refuses to clobber an existing `core.hooksPath` without `--force`) and wire CI via `uses: rwalsh849/rule0/.github/workflows/rule0-ci.yml@v0.24.0` (or copy `.rule0/enforcement/github-actions/rule0-ci.yml` into your own `.github/workflows/`; ensure `submodules: recursive` on `actions/checkout`).
 2. Add `.rule0/`, `.agents/`, and `docs/agents/` to `.dockerignore` (set `check_dockerignore_airgap: true` when a `Dockerfile` exists) and any deploy archive exclusion list (verify via `--check-bundle <archive_or_dir>`).
 3. Add a compact **Thin-Router** root `AGENTS.md` (`< 8 KB` target, `< 24,000` bytes hard cap), starting from `.rule0/examples/agents-md/minimal-root-AGENTS.md`: keep entries as 1-line stop-rules or 1-line `<trigger> → <pointer>` rows, and **replace** duplicated local prose instead of appending summaries of `.rule0/standards/*.md` (at Level 3, optionally append `.rule0/examples/agents-md/level3-sdlc.md`). Run `rule0/guard.py --repo-root . --check --no-cache` to verify exit code `0`.
