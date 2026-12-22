@@ -968,6 +968,13 @@ def _discover_src_root_packages(
         pkgs.add(top)
         cand = (repo_root / norm).resolve()
         if cand.is_dir():
+            if (cand / "__init__.py").is_file():
+                pkgs.add(cand.name)
+                cur = cand.parent
+                root_res = repo_root.resolve()
+                while cur != root_res and (cur / "__init__.py").is_file():
+                    pkgs.add(cur.name)
+                    cur = cur.parent
             for child in cand.iterdir():
                 if child.is_dir() and (child / "__init__.py").is_file():
                     pkgs.add(child.name)

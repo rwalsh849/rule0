@@ -453,7 +453,7 @@ def _render_cursor_rule_mdc(level: int) -> str:
         "# Rule 0 Guardrails",
         "",
         "- Follow `.agents/rule0/standards/RULE0.md` (zero hacks, fail-closed defaults, zero shims).",
-        "- Before committing, follow `.agents/rule0/skills/rule0-diff-audit/SKILL.md` and run `rule0 guard --check` (and `rule0 guard --check-diff`).",
+        "- Before committing, follow `.agents/rule0/skills/rule0-diff-audit/SKILL.md` and run `rule0 verify --repo-root .` (1-line token-lean check; wraps `rule0 guard --check` and `rule0 guard --check-diff`).",
     ]
     if level >= 2:
         lines.append(
@@ -494,7 +494,7 @@ def _render_codex_agents_md(repo_name: str, level: int) -> str:
         [
             "",
             "## Verify",
-            "- `rule0 guard --repo-root . --check --check-diff`",
+            "- `rule0 verify --repo-root .` *(1-line token-lean check; wraps `rule0 guard --repo-root . --check --check-diff`)*",
         ]
     )
     if level >= 2:
@@ -511,7 +511,7 @@ def _render_antigravity_rule_md(level: int) -> str:
         "",
         "## Always-On Rules",
         "1. **Rule 0:** Zero hacks, fail-closed defaults, zero shims -> `.agents/rule0/standards/RULE0.md`",
-        "2. **Pre-Commit Diff Audit:** Follow `.agents/rule0/skills/rule0-diff-audit/SKILL.md` and run `rule0 guard --repo-root . --check --check-diff`.",
+        "2. **Pre-Commit Diff Audit:** Follow `.agents/rule0/skills/rule0-diff-audit/SKILL.md` and run `rule0 verify --repo-root .` (1-line token-lean check).",
     ]
     if level >= 2:
         lines.append(
@@ -796,6 +796,33 @@ def _discover_starter_scan_dirs(repo_root: Path) -> Tuple[List[str], List[str]]:
     return ["src", "scripts"], ["src"]
 
 
+def _detect_repo_default_branch(repo_root: Path) -> str:
+    """Detect `repo_root`'s actual default branch name, falling back to `'main'` only when undetected."""
+    if not (repo_root / ".git").exists():
+        return "main"
+    rc_sym, sym_ref, _ = _run_git(repo_root, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
+    if rc_sym == 0 and sym_ref:
+        clean_sym = sym_ref.removeprefix("origin/").strip()
+        if clean_sym and clean_sym != "HEAD":
+            return clean_sym
+
+    for ref_prefix in ("refs/remotes/origin", "refs/heads"):
+        for cand in ("main", "master", "trunk", "develop"):
+            rc_ref, _, _ = _run_git(repo_root, ["show-ref", "--verify", "--quiet", f"{ref_prefix}/{cand}"])
+            if rc_ref == 0:
+                return cand
+
+    rc_head, head_branch, _ = _run_git(repo_root, ["symbolic-ref", "--quiet", "--short", "HEAD"])
+    if rc_head == 0 and head_branch:
+        clean_hb = head_branch.strip()
+        ephemeral_prefixes = (
+            "feat/", "fix/", "chore/", "docs/", "refactor/", "test/", "ci/", "build/", "hotfix/", "bugfix/", "integrate/",
+        )
+        if clean_hb and clean_hb != "HEAD" and not clean_hb.startswith(ephemeral_prefixes):
+            return clean_hb
+    return "main"
+
+
 def _build_starter_config_dict(
     repo_root: Path,
     *,
@@ -839,7 +866,7 @@ def _build_starter_config_dict(
             "compileall_targets": list(scan_dirs),
         }
         cfg_dict["worktree"] = {
-            "protected_branches": ["main"],
+            "protected_branches": [_detect_repo_default_branch(repo_root)],
         }
     return cfg_dict
 
@@ -1315,15 +1342,58 @@ def _resolve_verify_diff_target(
         if loc not in local_branch_candidates:
             local_branch_candidates.append(loc)
 
+    rc_cb, cur_branch, _ = _run_git(repo_root, ["symbolic-ref", "--quiet", "--short", "HEAD"])
+    active_branch = cur_branch if rc_cb == 0 else ""
+
+    default_cand: Optional[str] = None
     for cand in remote_candidates:
         rc_c, _, _ = _run_git(repo_root, ["rev-parse", "--verify", f"{cand}^{{commit}}"])
         if rc_c == 0:
-            return ("base_ref", cand, None)
+            default_cand = cand
+            break
 
-    for cand in local_branch_candidates:
-        rc_c, cand_sha, _ = _run_git(repo_root, ["rev-parse", "--verify", f"{cand}^{{commit}}"])
-        if rc_c == 0 and cand_sha and cand_sha != head_sha:
-            return ("base_ref", cand, None)
+    if default_cand is None:
+        for cand in local_branch_candidates:
+            rc_c, cand_sha, _ = _run_git(repo_root, ["rev-parse", "--verify", f"{cand}^{{commit}}"])
+            if rc_c == 0 and cand_sha and (cand_sha != head_sha or active_branch != cand):
+                default_cand = cand
+                break
+
+    # Prefer configured rolling integration branch (`origin/<queue.integration_branch>` or local)
+    # when HEAD is on or branched from an active train ahead of the default branch.
+    int_branch = str(getattr(cfg.queue, "integration_branch", "") or "").strip()
+    if int_branch:
+        clean_int = (
+            int_branch.removeprefix("refs/remotes/")
+            .removeprefix("origin/")
+            .removeprefix("refs/heads/")
+            .strip()
+        )
+        if clean_int:
+            train_candidates = [(f"origin/{clean_int}", True), (clean_int, False)]
+            default_mb: Optional[str] = None
+            if default_cand is not None:
+                rc_dmb, out_dmb, _ = _run_git(repo_root, ["merge-base", default_cand, "HEAD"])
+                default_mb = out_dmb if rc_dmb == 0 and out_dmb else None
+            for t_cand, is_remote_t in train_candidates:
+                rc_tc, tc_sha, _ = _run_git(repo_root, ["rev-parse", "--verify", f"{t_cand}^{{commit}}"])
+                if rc_tc != 0 or not tc_sha:
+                    continue
+                if not is_remote_t and tc_sha == head_sha and active_branch == t_cand:
+                    continue
+                rc_tmb, train_mb, _ = _run_git(repo_root, ["merge-base", t_cand, "HEAD"])
+                if rc_tmb != 0 or not train_mb:
+                    continue
+                if default_cand is None or default_mb is None:
+                    return ("base_ref", t_cand, None)
+                if train_mb != default_mb:
+                    rc_anc, _, _ = _run_git(repo_root, ["merge-base", "--is-ancestor", default_mb, train_mb])
+                    if rc_anc == 0:
+                        return ("base_ref", t_cand, None)
+                break
+
+    if default_cand is not None:
+        return ("base_ref", default_cand, None)
 
     rc_p, _, _ = _run_git(repo_root, ["rev-parse", "--verify", "HEAD~1^{commit}"])
     if rc_p == 0:
@@ -1369,10 +1439,11 @@ def run_verify(
         diff_status = "skipped"
     else:
         diff_applicable = True
+        guard_base_arg = base_ref if base_ref is not None else resolved_base_ref
         try:
             diff_violations = list(
                 guard.audit_diff_rule0_invariants(
-                    root, base_ref=resolved_base_ref, config=cfg, staged=(diff_mode == "staged")
+                    root, base_ref=guard_base_arg, config=cfg, staged=(diff_mode == "staged")
                 )
             )
         except RuntimeError as exc:
@@ -1453,8 +1524,17 @@ def run_verify(
     existing_test_dirs = tuple(
         d for d in tcfg.test_dirs if (Path(d).resolve() if Path(d).is_absolute() else (root / d).resolve()).is_dir()
     )
+    diff_test_dirs: List[str] = list(existing_test_dirs)
+    if resolved_base_ref is not None:
+        for raw_td in tcfg.test_dirs:
+            if raw_td in diff_test_dirs or Path(raw_td).is_absolute():
+                continue
+            rc_td, out_td, _ = _run_git(root, ["ls-tree", "-r", "--name-only", resolved_base_ref, "--", raw_td])
+            if rc_td == 0 and out_td:
+                diff_test_dirs.append(raw_td)
     has_junit = bool(tcfg.junit_xml_paths)
     static_test_violations: List[str] = []
+    diff_test_violations: List[str] = []
     test_failure_messages: List[str] = []
     budget_violations: List[str] = []
     test_violations: List[str] = []
@@ -1462,7 +1542,7 @@ def run_verify(
     tests_run_count = test_failures_count = test_errors_count = test_skipped_count = 0
     suite_elapsed_s = 0.0
 
-    if not existing_test_dirs and not has_junit:
+    if not existing_test_dirs and not diff_test_dirs and not has_junit:
         if with_tests:
             tests_applicable = True
             test_violations.append(
@@ -1474,6 +1554,7 @@ def run_verify(
             tests_status = "n/a"
     else:
         tests_applicable = True
+        seen_parse_errs: set[str] = set()
         if existing_test_dirs:
             timing_static = test_audit.audit_test_files_static(
                 root,
@@ -1496,6 +1577,27 @@ def run_verify(
                 for v in quality_report["violations"]
                 if not (v.startswith("[TestAuditParseError]") and v.split(":", 1)[0] in seen_parse_errs)
             ]
+            seen_parse_errs.update(
+                v.split(":", 1)[0] for v in static_test_violations if v.startswith("[TestAuditParseError]")
+            )
+
+        if resolved_base_ref is not None and diff_test_dirs:
+            try:
+                tdiff_rep = test_audit.audit_test_diff(
+                    root,
+                    base_ref=resolved_base_ref,
+                    test_dirs=tuple(diff_test_dirs),
+                    skip_dirs=cfg.rule0.skip_dirs,
+                    strict_src_dirs=cfg.rule0.strict_src_dirs,
+                    scan_dirs=cfg.rule0.scan_dirs,
+                )
+                diff_test_violations = list(tdiff_rep["violations"])
+            except ValueError as exc:
+                err_txt = str(exc)
+                if not (err_txt.startswith("[TestAuditParseError]") and seen_parse_errs):
+                    diff_test_violations = [
+                        err_txt if err_txt.startswith("[") else f"[TestDiffError] {err_txt}"
+                    ]
 
         if with_tests:
             timings: List[Any] = []
@@ -1555,7 +1657,7 @@ def run_verify(
                 )
                 budget_violations.extend(budget_report["violations"])
 
-            test_violations = [*static_test_violations, *test_failure_messages, *budget_violations]
+            test_violations = [*static_test_violations, *diff_test_violations, *test_failure_messages, *budget_violations]
             passed_n = max(0, tests_run_count - test_failures_count - test_errors_count)
             tests_status = (
                 f"{passed_n}/{tests_run_count} ({suite_elapsed_s:.1f}s)"
@@ -1563,7 +1665,7 @@ def run_verify(
                 else f"fail({passed_n}/{tests_run_count}, {len(test_violations)})"
             )
         else:
-            test_violations = list(static_test_violations)
+            test_violations = [*static_test_violations, *diff_test_violations]
             tests_status = "static-ok" if not test_violations else f"static-fail({len(test_violations)})"
 
         record_friction_event(
@@ -1595,7 +1697,8 @@ def run_verify(
             "with_tests": with_tests, "tests_run": tests_run_count, "failures": test_failures_count,
             "errors": test_errors_count, "skipped": test_skipped_count,
             "suite_elapsed_seconds": round(suite_elapsed_s, 4) if (with_tests and tests_applicable) else None,
-            "static_violations": static_test_violations, "failure_messages": test_failure_messages,
+            "static_violations": static_test_violations, "diff_violations": diff_test_violations,
+            "failure_messages": test_failure_messages,
             "budget_violations": budget_violations,
             "top_slowest": budget_report["top_slowest"] if budget_report is not None else [],
             "top_n_share_pct": budget_report["top_n_share_pct"] if budget_report is not None else 0.0,

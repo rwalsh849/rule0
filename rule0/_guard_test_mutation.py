@@ -601,6 +601,24 @@ def enumerate_file_mutants(
     return deduped
 
 
+def _resolve_import_root_rel(repo_root: Path, raw_sd: str) -> Optional[str]:
+    """Resolve the enclosing non-package import root (e.g. `'src'` for `'src/mypkg'`) relative to `repo_root`."""
+    sd = str(raw_sd).replace("\\", "/").strip("/")
+    if not sd or sd == ".":
+        return None
+    root_res = repo_root.resolve()
+    cur = (root_res / sd).resolve()
+    try:
+        cur.relative_to(root_res)
+    except ValueError:
+        return None
+    while cur != root_res and (cur / "__init__.py").is_file():
+        cur = cur.parent
+    if cur == root_res:
+        return None
+    return cur.relative_to(root_res).as_posix()
+
+
 def _module_names_for_relpath(
     rel_posix: str,
     strict_src_dirs: Sequence[str],
@@ -617,9 +635,15 @@ def _module_names_for_relpath(
         names.add(no_ext.replace("/", "."))
     for raw_sd in strict_src_dirs:
         sd = str(raw_sd).replace("\\", "/").strip("/")
-        if sd and sd != "." and no_ext.startswith(f"{sd}/"):
-            if repo_root is not None and (repo_root / sd / "__init__.py").is_file():
-                continue
+        if not sd or sd == ".":
+            continue
+        if repo_root is not None:
+            imp_root = _resolve_import_root_rel(repo_root, sd)
+            if imp_root and no_ext.startswith(f"{imp_root}/"):
+                stripped = no_ext[len(imp_root) + 1 :]
+                if stripped:
+                    names.add(stripped.replace("/", "."))
+        elif no_ext.startswith(f"{sd}/"):
             stripped = no_ext[len(sd) + 1 :]
             if stripped:
                 names.add(stripped.replace("/", "."))
@@ -1134,12 +1158,9 @@ def _build_overlay_env(
 
     non_pkg_roots: List[str] = []
     for raw_sd in strict_src_dirs:
-        sd = str(raw_sd).replace("\\", "/").strip("/")
-        if not sd or sd == ".":
-            continue
-        sd_path = repo_root / sd
-        if sd_path.is_dir() and not (sd_path / "__init__.py").is_file():
-            non_pkg_roots.append(sd)
+        imp_root = _resolve_import_root_rel(repo_root, raw_sd)
+        if imp_root and imp_root not in non_pkg_roots and (repo_root / imp_root).is_dir():
+            non_pkg_roots.append(imp_root)
 
     path_entries: List[str] = []
     if overlay_root is not None:

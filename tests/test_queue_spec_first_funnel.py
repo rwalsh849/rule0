@@ -779,6 +779,141 @@ class TestGuardSpecFirstPrBackstop(unittest.TestCase):
             [],
         )
 
+    def test_no_ff_multi_wave_train_and_adapter_outside_scan_dirs_pass_against_origin_main_while_bundled_wave_fails(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            _seed_guard_backstop_repo(
+                root,
+                scan_dirs=["src", "scripts"],
+                strict_src_dirs=["src"],
+                code_glob="src/*.py",
+                seed_code_rel="src/handler.py",
+                source_extensions=[".py"],
+            )
+            _git(root, "update-ref", "refs/remotes/origin/main", "main")
+            _git(root, "checkout", "-b", "integrate/train", "main")
+
+            # Wave 1 (--no-ff merge M1): land provisional CAP-002 + DEC-002 + new report_svc node
+            _git(root, "checkout", "-b", "wave1/provisional-specs")
+            sg_path = root / "spec/architecture/system_graph.json"
+            sg_data = json.loads(sg_path.read_text(encoding="utf-8"))
+            sg_data["nodes"].append(
+                {
+                    "id": "report_svc",
+                    "name": "Report Service",
+                    "tier": "service",
+                    "purpose": "Generate quota reports.",
+                    "depends_on": ["svc_kernel"],
+                    "forbidden_deps": [],
+                    "capabilities": ["CAP-002"],
+                    "module_globs": ["src/report/*.py"],
+                }
+            )
+            sg_path.write_text(json.dumps(sg_data, indent=2), encoding="utf-8")
+            (root / "spec/capabilities/CAP-002.md").write_text(
+                "---\nid: CAP-002\ntitle: Quota Report Capability\nstatus: provisional\nowner_node: report_svc\n"
+                "tier: service\nschemas: []\ndecisions: [DEC-002]\ncontracts: []\nsource_issues: [42]\nsource_prs: []\n---\n"
+                "## Purpose & Behavior\nReport.\n## Fail-Closed Invariants\nStrict.\n## Abstract Operator Affordances\nCLI.\n",
+                encoding="utf-8",
+            )
+            (root / "spec/decisions/DEC-002.md").write_text(
+                "---\nid: DEC-002\ntitle: Quota Report ADR\nstatus: provisional\nevidence_refs: [issue:42]\n"
+                'reopen_triggers: ["Format shift"]\nanti_specs: []\ncapabilities: [CAP-002]\nsource_issues: [42]\nsource_prs: []\n---\n'
+                "## Context & Evidence\nWave 1.\n## Decision\nBuild report.\n## Anti-Specs (Do Not Rebuild)\nNone.\n",
+                encoding="utf-8",
+            )
+            _git(root, "add", ".")
+            _git(root, "-c", "user.name=Test", "-c", "user.email=t@example.com", "commit", "-m", "docs(spec): wave 1 CAP-002 and DEC-002")
+            _git(root, "checkout", "integrate/train")
+            _git(root, "merge", "--no-ff", "-m", "Merge PR #1 into integrate/train", "wave1/provisional-specs")
+
+            # Wave 2 (--no-ff merge M2): implement src/report/builder.py + adapter helper outside scan_dirs citing Closes #42
+            _git(root, "checkout", "-b", "wave2/impl-report")
+            (root / "src/report").mkdir(parents=True, exist_ok=True)
+            (root / "src/report/builder.py").write_text(
+                "def build_summary(n: int) -> str:\n    return f'total={n}'\n",
+                encoding="utf-8",
+            )
+            (root / "adapters/antigravity").mkdir(parents=True, exist_ok=True)
+            (root / "adapters/antigravity/quota_audit.py").write_text(
+                "def inspect_local_quota() -> dict:\n    return {'ok': True}\n",
+                encoding="utf-8",
+            )
+            _git(root, "add", ".")
+            _git(
+                root,
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=t@example.com",
+                "commit",
+                "-m",
+                "feat(report): implement report builder and adapter helper\n\nSpec-Ref: DEC-002\nCloses #42",
+            )
+            _git(root, "checkout", "integrate/train")
+            _git(root, "merge", "--no-ff", "-m", "Merge PR #2 into integrate/train", "wave2/impl-report")
+            _git(root, "update-ref", "refs/remotes/origin/integrate/train", "HEAD")
+
+            # Full --check-diff --base-ref origin/main passes cleanly across the multi-wave --no-ff train!
+            self.assertEqual(audit_diff_rule0_invariants(root, base_ref="origin/main"), [])
+            out_ok = io.StringIO()
+            with redirect_stdout(out_ok):
+                rc_ok = guard_main(["--repo-root", str(root), "--check-diff", "--base-ref", "origin/main"])
+            self.assertEqual(rc_ok, 0, out_ok.getvalue())
+
+            # Negative 1: unmapped .py file INSIDE scan_dirs (`scripts/unmapped_tool.py`) with Closes #42 still fails closed!
+            _git(root, "checkout", "-b", "feat/unmapped-scan-dir", "origin/integrate/train")
+            (root / "scripts/unmapped_tool.py").write_text("def run() -> int:\n    return 1\n", encoding="utf-8")
+            _git(root, "add", ".")
+            _git(
+                root,
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=t@example.com",
+                "commit",
+                "-m",
+                "feat: sneak unmapped scan_dirs script\n\nCloses #42",
+            )
+            viols_scan = audit_diff_rule0_invariants(root, base_ref="origin/main")
+            self.assertTrue(
+                any("[SpecFirstMissingSpec]" in v and "scripts/unmapped_tool.py" in v for v in viols_scan),
+                viols_scan,
+            )
+
+            # Negative 2: an illegal bundled wave (new CAP-003 + governed code in the SAME --no-ff merge) cannot be laundered by a subsequent merge!
+            _git(root, "checkout", "integrate/train")
+            _git(root, "checkout", "-b", "wave3/illegal-bundle")
+            sg_data2 = json.loads(sg_path.read_text(encoding="utf-8"))
+            sg_data2["nodes"][1]["capabilities"].append("CAP-003")
+            sg_path.write_text(json.dumps(sg_data2, indent=2), encoding="utf-8")
+            (root / "spec/capabilities/CAP-003.md").write_text(
+                "---\nid: CAP-003\ntitle: Bundled Same-Wave Cap\nstatus: active\nowner_node: report_svc\n"
+                "tier: service\nschemas: []\ndecisions: []\ncontracts: []\nsource_issues: [99]\nsource_prs: []\n---\n"
+                "## Purpose & Behavior\nBundled.\n## Fail-Closed Invariants\nStrict.\n## Abstract Operator Affordances\nCLI.\n",
+                encoding="utf-8",
+            )
+            (root / "src/report/bundled.py").write_text("def bundled_fn() -> int:\n    return 3\n", encoding="utf-8")
+            _git(root, "add", ".")
+            _git(root, "-c", "user.name=Test", "-c", "user.email=t@example.com", "commit", "-m", "feat: bundle CAP-003 and code")
+            _git(root, "checkout", "integrate/train")
+            _git(root, "merge", "--no-ff", "-m", "Merge PR #3 into integrate/train", "wave3/illegal-bundle")
+
+            _git(root, "checkout", "-b", "wave4/innocent-docs")
+            (root / "docs/NOTES.md").write_text("# Notes\n", encoding="utf-8")
+            _git(root, "add", ".")
+            _git(root, "-c", "user.name=Test", "-c", "user.email=t@example.com", "commit", "-m", "docs: add notes")
+            _git(root, "checkout", "integrate/train")
+            _git(root, "merge", "--no-ff", "-m", "Merge PR #4 into integrate/train", "wave4/innocent-docs")
+
+            viols_bundled = audit_diff_rule0_invariants(root, base_ref="origin/main")
+            self.assertTrue(
+                any("[SpecFirstMissingSpec]" in v and "CAP-003.md" in v for v in viols_bundled),
+                viols_bundled,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

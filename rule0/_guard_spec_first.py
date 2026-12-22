@@ -129,6 +129,43 @@ def _resolve_merge_base_sha(root: Path, ref: str, resolved_base: Optional[str] =
     return None, detail
 
 
+def _collect_committed_diff_entries(
+    root: Path,
+    prev_rev: str,
+    curr_rev: str,
+) -> Tuple[List[Tuple[str, Optional[str], str]], Optional[str]]:
+    proc = subprocess.run(
+        ["git", "-C", str(root), "-c", "core.quotepath=false", "diff", "--name-status", "-z", "-M", prev_rev, curr_rev],
+        capture_output=True,
+        check=False,
+        timeout=20.0,
+    )
+    if proc.returncode != 0:
+        detail = proc.stderr.decode("utf-8", errors="replace").strip()
+        return [], f"git diff --name-status failed ({prev_rev[:12]}..{curr_rev[:12]}): {detail}"
+
+    tokens = [tok.decode("utf-8", errors="replace") for tok in proc.stdout.split(b"\x00") if tok]
+    entries: List[Tuple[str, Optional[str], str]] = []
+    idx = 0
+    while idx < len(tokens):
+        status = tokens[idx]
+        idx += 1
+        if status.startswith(("R", "C")):
+            if idx + 1 >= len(tokens):
+                return [], f"Malformed git diff --name-status -z rename record for {status!r}"
+            old_p = _normalize_rel(tokens[idx])
+            new_p = _normalize_rel(tokens[idx + 1])
+            idx += 2
+            entries.append((status, old_p, new_p))
+        else:
+            if idx >= len(tokens):
+                return [], f"Malformed git diff --name-status -z record for {status!r}"
+            path_p = _normalize_rel(tokens[idx])
+            idx += 1
+            entries.append((status, None if status == "A" else path_p, path_p))
+    return entries, None
+
+
 def _collect_diff_entries_against_base(
     root: Path,
     merge_base: str,
@@ -270,10 +307,17 @@ def _parse_metadata_spec_refs_and_closes(texts: Sequence[str]) -> Tuple[List[str
     return spec_refs, spec_errors, closing_ids
 
 
-def _resolve_pr_metadata_texts(root: Path, merge_base: str, pr_body: Optional[str]) -> List[str]:
+def _resolve_pr_metadata_texts(
+    root: Path,
+    prev_rev: str,
+    pr_body: Optional[str],
+    *,
+    curr_rev: str = "HEAD",
+    include_pr_body: bool = True,
+) -> List[str]:
     texts: List[str] = []
     log_proc = subprocess.run(
-        ["git", "-C", str(root), "log", "--format=%B", f"{merge_base}..HEAD"],
+        ["git", "-C", str(root), "log", "--format=%B", f"{prev_rev}..{curr_rev}"],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -283,6 +327,9 @@ def _resolve_pr_metadata_texts(root: Path, merge_base: str, pr_body: Optional[st
     )
     if log_proc.returncode == 0 and log_proc.stdout.strip():
         texts.append(log_proc.stdout)
+
+    if not include_pr_body:
+        return texts
 
     if pr_body is not None and str(pr_body).strip():
         texts.append(str(pr_body))
@@ -446,16 +493,9 @@ def audit_spec_first_pr_backstop(
     if not validated["ok"]:
         return []
 
-    diff_entries, diff_err = _collect_diff_entries_against_base(root, merge_base, cfg)
-    if diff_err is not None:
-        return [f"[SpecFirstMissingSpec] {diff_err}"]
-
     tree_paths = [spec_rel]
     if hazards_rel != spec_rel and not hazards_rel.startswith(spec_rel + "/"):
         tree_paths.append(hazards_rel)
-    base_spec_files, ls_err = _git_ls_tree_set(root, merge_base, tree_paths)
-    if ls_err is not None:
-        return [f"[SpecFirstMissingSpec] {ls_err}"]
 
     nodes_by_id, caps_by_id, decs_by_id = validated["nodes"], validated["capabilities"], validated["decisions"]
     enforced_tiers = set(cfg.spec.spec_first_tiers)
@@ -465,14 +505,15 @@ def audit_spec_first_pr_backstop(
     exempt_prefixes = (spec_rel, hazards_rel, pending_rel, *cfg.test_audit.test_dirs)
     strict_dirs = tuple(cfg.rule0.strict_src_dirs)
     scan_dirs = tuple(cfg.rule0.scan_dirs)
+    governed_code_dirs = (*strict_dirs, *scan_dirs)
     node_globs = {
         nid: tuple(n.get("module_globs") or ())
         for nid, n in sorted(nodes_by_id.items())
         if n.get("module_globs")
     }
 
-    preexisting_node_specs: Dict[str, Set[str]] = {}
-    new_node_caps: Dict[str, Set[str]] = {}
+    node_cap_paths: Dict[str, Set[str]] = {}
+    node_all_paths: Dict[str, Set[str]] = {}
     for nid, node in nodes_by_id.items():
         cap_ids = set(node.get("capabilities") or ()) | {
             cid for cid, c in caps_by_id.items() if c.get("owner_node") == nid
@@ -488,133 +529,229 @@ def audit_spec_first_pr_backstop(
             all_paths.update(cap.get("contracts") or ())
             all_paths.update(decs_by_id[did]["path"] for did in (cap.get("decisions") or ()) if did in decs_by_id)
         all_paths.update(dec["path"] for dec in decs_by_id.values() if set(dec.get("capabilities") or ()) & cap_ids)
-        preexisting_node_specs[nid] = all_paths & base_spec_files
-        new_node_caps[nid] = cap_paths - base_spec_files
+        node_cap_paths[nid] = cap_paths
+        node_all_paths[nid] = all_paths
 
-    governed_edits: List[Tuple[str, str, List[str]]] = []
-    for status, _old_p, new_p in diff_entries:
-        if status == "D" or not new_p:
-            continue
-        if any(part in skip_dirs for part in Path(new_p).parts):
-            continue
-        if _is_under_any_prefix(new_p, exempt_prefixes):
-            continue
-        suffix = Path(new_p).suffix.lower()
-        if suffix == ".md" and ".md" not in source_exts:
-            continue
-        if any(match_module_glob(new_p, pat) for pat in ignore_globs):
-            continue
-
-        owning_nodes = sorted(
-            nid for nid, globs in node_globs.items() if any(match_module_glob(new_p, g) for g in globs)
+    head_proc = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "--verify", "HEAD^{commit}"],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10.0,
+    )
+    head_sha = head_proc.stdout.strip().lower() if head_proc.returncode == 0 else ""
+    merges: List[str] = []
+    if head_sha and merge_base.lower() != head_sha:
+        merges_proc = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(root),
+                "log",
+                "--first-parent",
+                "--merges",
+                "--reverse",
+                "--format=%H",
+                f"{merge_base}..{head_sha}",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=15.0,
         )
-        if owning_nodes:
-            gov_owners = [
-                nid for nid in owning_nodes if not enforced_tiers or str(nodes_by_id[nid].get("tier") or "") in enforced_tiers
+        if merges_proc.returncode == 0:
+            merges = [
+                ln.strip().lower()
+                for ln in merges_proc.stdout.splitlines()
+                if _SHA40_RE.match(ln.strip().lower())
             ]
-            if not gov_owners:
-                continue
-            governed_edits.append((status, new_p, gov_owners))
-        elif suffix in source_exts:
-            governed_edits.append((status, new_p, []))
 
-    # Spec-only / doc-only / test-only PRs (0 governed code edits) always pass cleanly!
-    if not governed_edits:
-        return []
+    # Segment tuple: (prev_rev, curr_rev_or_None_for_worktree, step_base_label, include_pr_body, precomputed_entries)
+    segments: List[Tuple[str, Optional[str], str, bool, Optional[List[Tuple[str, Optional[str], str]]]]] = []
+    if not merges:
+        segments.append((merge_base, None, base_label, True, None))
+    else:
+        last_merge = merges[-1]
+        wt_entries, wt_err = _collect_diff_entries_against_base(root, last_merge, cfg)
+        if wt_err is not None:
+            return [f"[SpecFirstMissingSpec] {wt_err}"]
+        has_trailing = (head_sha != last_merge) or bool(wt_entries)
+        merge_chain = list(zip([merge_base.lower(), *merges[:-1]], merges))
+        for idx_m, (p_sha, c_sha) in enumerate(merge_chain):
+            is_final_step = (not has_trailing) and (idx_m == len(merge_chain) - 1)
+            lbl = base_label if idx_m == 0 else p_sha[:12]
+            segments.append((p_sha, c_sha, lbl, is_final_step, None))
+        if has_trailing:
+            segments.append((last_merge, None, last_merge[:12], True, wt_entries))
 
     violations: List[str] = []
-    sample_gov = ", ".join(p for _st, p, _ow in governed_edits[:3])
-
-    # 1. Newly added source files under scan_dirs (outside strict_src_dirs already checked by audit_spec_first_diff)
-    for status, new_p, gov_owners in governed_edits:
-        if status != "A":
-            continue
-        if _is_under_any_prefix(new_p, strict_dirs):
-            continue
-        if not _is_under_any_prefix(new_p, scan_dirs):
-            continue
-        if not gov_owners:
-            violations.append(
-                f"[SpecFirstMissingSpec] {new_p} (new module) under scan_dirs has no owning node/spec "
-                f"pre-existing at {base_label} (spec.workflow_mode='spec_first')"
-            )
-            continue
-        for nid in gov_owners:
-            tier = str(nodes_by_id[nid].get("tier") or "")
-            if not preexisting_node_specs.get(nid):
-                violations.append(
-                    f"[SpecFirstMissingSpec] {new_p} (new module, node '{nid}', tier '{tier}') has no "
-                    f"pre-existing owning CAP-*/DEC-*/CONTRACT-* at {base_label} (spec.workflow_mode='spec_first')"
-                )
-            elif new_node_caps.get(nid):
-                violations.append(
-                    f"[SpecFirstMissingSpec] {new_p} (new module, node '{nid}', tier '{tier}') introduces "
-                    f"new capability spec(s) {sorted(new_node_caps[nid])} in the same diff instead of landing "
-                    f"the spec first at {base_label} (spec.workflow_mode='spec_first')"
-                )
-
-    # 2. Commit messages (<merge-base>..HEAD) & PR body Spec-Ref / Closes|Fixes|Resolves checks
-    meta_texts = _resolve_pr_metadata_texts(root, merge_base, pr_body)
-    meta_spec_refs, meta_spec_errs, closing_ids = _parse_metadata_spec_refs_and_closes(meta_texts)
-
-    for err_detail in meta_spec_errs:
-        violations.append(
-            f"[SpecFirstMissingSpec] Diff modifies governed code ({sample_gov}) with invalid Spec-Ref metadata ({err_detail})"
-        )
-
-    valid_landed_meta_refs = 0
-    for ref_id in meta_spec_refs:
-        exists, expected = _spec_ref_exists_in_tree(ref_id, spec_rel, hazards_rel, base_spec_files)
-        if not exists:
-            violations.append(
-                f"[SpecFirstMissingSpec] Diff modifies governed code ({sample_gov}) citing Spec-Ref {ref_id!r} "
-                f"({expected}), which does not exist at {base_label}; land the Stage-1 provisional spec PR first"
-            )
+    for prev_rev, curr_rev, step_label, inc_pr_body, pre_entries in segments:
+        if pre_entries is not None:
+            diff_entries = pre_entries
+        elif curr_rev is None:
+            diff_entries, diff_err = _collect_diff_entries_against_base(root, prev_rev, cfg)
+            if diff_err is not None:
+                return [f"[SpecFirstMissingSpec] {diff_err}"]
         else:
-            valid_landed_meta_refs += 1
+            diff_entries, diff_err = _collect_committed_diff_entries(root, prev_rev, curr_rev)
+            if diff_err is not None:
+                return [f"[SpecFirstMissingSpec] {diff_err}"]
 
-    # 3. Closing issue reference backstop (Closes / Fixes / Resolves #<N> or LOCAL-<N>)
-    if closing_ids:
-        for _status, new_p, gov_owners in governed_edits:
+        governed_edits: List[Tuple[str, str, List[str]]] = []
+        for status, _old_p, new_p in diff_entries:
+            if status == "D" or not new_p:
+                continue
+            if any(part in skip_dirs for part in Path(new_p).parts):
+                continue
+            if _is_under_any_prefix(new_p, exempt_prefixes):
+                continue
+            suffix = Path(new_p).suffix.lower()
+            if suffix == ".md" and ".md" not in source_exts:
+                continue
+            if any(match_module_glob(new_p, pat) for pat in ignore_globs):
+                continue
+
+            owning_nodes = sorted(
+                nid for nid, globs in node_globs.items() if any(match_module_glob(new_p, g) for g in globs)
+            )
+            if owning_nodes:
+                gov_owners = [
+                    nid
+                    for nid in owning_nodes
+                    if not enforced_tiers or str(nodes_by_id[nid].get("tier") or "") in enforced_tiers
+                ]
+                if not gov_owners:
+                    continue
+                governed_edits.append((status, new_p, gov_owners))
+            elif suffix in source_exts and _is_under_any_prefix(new_p, governed_code_dirs):
+                governed_edits.append((status, new_p, []))
+
+        # Spec-only / doc-only / test-only steps (0 governed code edits) always pass cleanly!
+        if not governed_edits:
+            continue
+
+        base_spec_files, ls_err = _git_ls_tree_set(root, prev_rev, tree_paths)
+        if ls_err is not None:
+            return [f"[SpecFirstMissingSpec] {ls_err}"]
+        curr_spec_files: Optional[Set[str]] = None
+        if curr_rev is not None:
+            curr_spec_files, curr_ls_err = _git_ls_tree_set(root, curr_rev, tree_paths)
+            if curr_ls_err is not None:
+                return [f"[SpecFirstMissingSpec] {curr_ls_err}"]
+
+        preexisting_node_specs = {
+            nid: node_all_paths[nid] & base_spec_files for nid in nodes_by_id
+        }
+        new_node_caps = {
+            nid: (
+                ((node_cap_paths[nid] & curr_spec_files) - base_spec_files)
+                if curr_spec_files is not None
+                else (node_cap_paths[nid] - base_spec_files)
+            )
+            for nid in nodes_by_id
+        }
+
+        sample_gov = ", ".join(p for _st, p, _ow in governed_edits[:3])
+
+        # 1. Newly added source files under scan_dirs (outside strict_src_dirs already checked by audit_spec_first_diff)
+        for status, new_p, gov_owners in governed_edits:
+            if status != "A":
+                continue
+            if _is_under_any_prefix(new_p, strict_dirs):
+                continue
+            if not _is_under_any_prefix(new_p, scan_dirs):
+                continue
             if not gov_owners:
                 violations.append(
-                    f"[SpecFirstMissingSpec] Diff closing {closing_ids} modifies unmapped governed source path "
-                    f"{new_p} with no owning system_graph.json node or spec at {base_label}"
+                    f"[SpecFirstMissingSpec] {new_p} (new module) under scan_dirs has no owning node/spec "
+                    f"pre-existing at {step_label} (spec.workflow_mode='spec_first')"
                 )
                 continue
             for nid in gov_owners:
                 tier = str(nodes_by_id[nid].get("tier") or "")
                 if not preexisting_node_specs.get(nid):
                     violations.append(
-                        f"[SpecFirstMissingSpec] Diff closing {closing_ids} modifies {new_p} (node '{nid}', "
-                        f"tier '{tier}') with no pre-existing CAP-*/DEC-*/CONTRACT-* at {base_label}"
+                        f"[SpecFirstMissingSpec] {new_p} (new module, node '{nid}', tier '{tier}') has no "
+                        f"pre-existing owning CAP-*/DEC-*/CONTRACT-* at {step_label} (spec.workflow_mode='spec_first')"
                     )
-        # Block bundling a brand-new DEC-*.md for the closed issue in the same PR as governed code
-        closing_set = {c.upper() for c in closing_ids}
-        for did, dec in sorted(decs_by_id.items()):
-            dec_path = str(dec.get("path") or "")
-            if dec_path and dec_path not in base_spec_files:
-                dec_issues = {str(si).strip().upper() for si in (dec.get("source_issues") or ()) if str(si).strip()}
-                if dec_issues & closing_set:
+                elif new_node_caps.get(nid):
                     violations.append(
-                        f"[SpecFirstMissingSpec] Diff closing {closing_ids} bundles new decision spec "
-                        f"{dec_path} ({did}) alongside governed code ({sample_gov}); land the Stage-1 "
-                        f"provisional spec PR at {base_label} before Stage-2 implementation"
+                        f"[SpecFirstMissingSpec] {new_p} (new module, node '{nid}', tier '{tier}') introduces "
+                        f"new capability spec(s) {sorted(new_node_caps[nid])} in the same diff instead of landing "
+                        f"the spec first at {step_label} (spec.workflow_mode='spec_first')"
                     )
 
-        violations.extend(
-            _audit_local_queue_closing_issues(
-                root,
-                cfg,
-                closing_ids=closing_ids,
-                spec_rel=spec_rel,
-                hazards_rel=hazards_rel,
-                base_spec_files=base_spec_files,
-                metadata_has_valid_landed_spec_ref=(valid_landed_meta_refs > 0 and not meta_spec_errs),
-                base_label=base_label,
-                sample_gov=sample_gov,
-            )
+        # 2. Commit messages (<prev_rev>..<curr_rev_or_HEAD>) & PR body Spec-Ref / Closes|Fixes|Resolves checks
+        meta_texts = _resolve_pr_metadata_texts(
+            root,
+            prev_rev,
+            pr_body,
+            curr_rev=curr_rev if curr_rev is not None else "HEAD",
+            include_pr_body=inc_pr_body,
         )
+        meta_spec_refs, meta_spec_errs, closing_ids = _parse_metadata_spec_refs_and_closes(meta_texts)
+
+        for err_detail in meta_spec_errs:
+            violations.append(
+                f"[SpecFirstMissingSpec] Diff modifies governed code ({sample_gov}) with invalid Spec-Ref metadata ({err_detail})"
+            )
+
+        valid_landed_meta_refs = 0
+        for ref_id in meta_spec_refs:
+            exists, expected = _spec_ref_exists_in_tree(ref_id, spec_rel, hazards_rel, base_spec_files)
+            if not exists:
+                violations.append(
+                    f"[SpecFirstMissingSpec] Diff modifies governed code ({sample_gov}) citing Spec-Ref {ref_id!r} "
+                    f"({expected}), which does not exist at {step_label}; land the Stage-1 provisional spec PR first"
+                )
+            else:
+                valid_landed_meta_refs += 1
+
+        # 3. Closing issue reference backstop (Closes / Fixes / Resolves #<N> or LOCAL-<N>)
+        if closing_ids:
+            for _status, new_p, gov_owners in governed_edits:
+                if not gov_owners:
+                    violations.append(
+                        f"[SpecFirstMissingSpec] Diff closing {closing_ids} modifies unmapped governed source path "
+                        f"{new_p} with no owning system_graph.json node or spec at {step_label}"
+                    )
+                    continue
+                for nid in gov_owners:
+                    tier = str(nodes_by_id[nid].get("tier") or "")
+                    if not preexisting_node_specs.get(nid):
+                        violations.append(
+                            f"[SpecFirstMissingSpec] Diff closing {closing_ids} modifies {new_p} (node '{nid}', "
+                            f"tier '{tier}') with no pre-existing CAP-*/DEC-*/CONTRACT-* at {step_label}"
+                        )
+            # Block bundling a brand-new DEC-*.md for the closed issue in the same PR step as governed code
+            closing_set = {c.upper() for c in closing_ids}
+            for did, dec in sorted(decs_by_id.items()):
+                dec_path = str(dec.get("path") or "")
+                in_curr = True if curr_spec_files is None else (dec_path in curr_spec_files)
+                if dec_path and in_curr and dec_path not in base_spec_files:
+                    dec_issues = {
+                        str(si).strip().upper() for si in (dec.get("source_issues") or ()) if str(si).strip()
+                    }
+                    if dec_issues & closing_set:
+                        violations.append(
+                            f"[SpecFirstMissingSpec] Diff closing {closing_ids} bundles new decision spec "
+                            f"{dec_path} ({did}) alongside governed code ({sample_gov}); land the Stage-1 "
+                            f"provisional spec PR at {step_label} before Stage-2 implementation"
+                        )
+
+            violations.extend(
+                _audit_local_queue_closing_issues(
+                    root,
+                    cfg,
+                    closing_ids=closing_ids,
+                    spec_rel=spec_rel,
+                    hazards_rel=hazards_rel,
+                    base_spec_files=base_spec_files,
+                    metadata_has_valid_landed_spec_ref=(valid_landed_meta_refs > 0 and not meta_spec_errs),
+                    base_label=step_label,
+                    sample_gov=sample_gov,
+                )
+            )
 
     # Deduplicate while preserving deterministic order
     deduped: List[str] = []

@@ -643,6 +643,99 @@ class TestTestAuditDiffGuard(unittest.TestCase):
                 },
             )
 
+    def test_pep517_src_pkg_catches_zero_assertion_verify_named_sut_and_check_diff_fails_closed_by_default(
+        self,
+    ) -> None:
+        # 1. PEP 517 `strict_src_dirs=["src/mypkg"]`: 0-assertion test calling `from mypkg.x import verify_limit`
+        #    must NOT be misclassified as an external test assertion helper!
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            (root / ".agents").mkdir()
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "repo_name": "pep517-quality-demo",
+                        "rule0": {
+                            "scan_dirs": ["src/mypkg"],
+                            "strict_src_dirs": ["src/mypkg"],
+                        },
+                        "test_audit": {"test_dirs": ["tests"]},
+                    },
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            (root / "src" / "mypkg").mkdir(parents=True)
+            (root / "tests").mkdir()
+            (root / "src" / "mypkg" / "__init__.py").write_text("", encoding="utf-8")
+            (root / "src" / "mypkg" / "x.py").write_text(
+                "def verify_limit(val: int) -> bool:\n    return val <= 10\n\n"
+                "def check_quota(val: int) -> bool:\n    return val >= 0\n",
+                encoding="utf-8",
+            )
+            (root / "tests" / "test_x.py").write_text(
+                "from mypkg.x import check_quota, verify_limit\n\n"
+                "def test_hollow_pep517_verify_call() -> None:\n"
+                "    verify_limit(5)\n"
+                "    check_quota(5)\n",
+                encoding="utf-8",
+            )
+
+            q_rep = audit_test_quality_static(
+                root,
+                test_dirs=("tests",),
+                strict_src_dirs=("src/mypkg",),
+                scan_dirs=("src/mypkg",),
+            )
+            self.assertFalse(q_rep["ok"])
+            self.assertEqual(len(q_rep["no_assertion_violations"]), 1)
+            self.assertEqual(q_rep["no_assertion_violations"][0]["symbol"], "test_hollow_pep517_verify_call")
+
+        # 2. `test_audit.py --check-diff --base-ref <ref>` fails closed (exit 1, ok=false) BY DEFAULT
+        #    without `--fail-on-diff`, while keeping `--fail-on-diff` and `--report-only`/`--no-fail-on-diff`.
+        with tempfile.TemporaryDirectory() as td2:
+            root2 = Path(td2).resolve()
+            _init_git_repo(root2)
+            _write_profile_a_config(root2)
+            (root2 / "tests" / "test_gate.py").write_text(
+                "import unittest\n\n"
+                "class TestGate(unittest.TestCase):\n"
+                "    def test_exact_status(self) -> None:\n"
+                "        self.assertEqual('ready', 'ready')\n",
+                encoding="utf-8",
+            )
+            _commit_all(root2, "baseline test")
+
+            (root2 / "tests" / "test_gate.py").write_text(
+                "import unittest\n\n"
+                "class TestGate(unittest.TestCase):\n"
+                "    def test_exact_status(self) -> None:\n"
+                "        self.assertIsNotNone('ready')\n",
+                encoding="utf-8",
+            )
+            _commit_all(root2, "downgrade exact assertion to non-None")
+
+            # Default `--check-diff` (no `--fail-on-diff` flag) MUST exit 1 with `"ok": false`
+            rc_def, out_def, err_def = _run_cli(
+                ["--repo-root", str(root2), "--check-diff", "--base-ref", "HEAD~1", "--json"]
+            )
+            self.assertEqual(rc_def, 1, err_def)
+            doc_def = json.loads(out_def)
+            self.assertFalse(doc_def["ok"])
+            self.assertEqual(doc_def["counts_by_rule"], {"TestAssertionWeakened": 1})
+
+            # Explicit `--report-only` and `--no-fail-on-diff` allow non-blocking reporting when requested
+            for opt_flag in ("--report-only", "--no-fail-on-diff"):
+                rc_rep, out_rep, err_rep = _run_cli(
+                    ["--repo-root", str(root2), "--check-diff", "--base-ref", "HEAD~1", opt_flag, "--json"]
+                )
+                self.assertEqual(rc_rep, 0, err_rep)
+                doc_rep = json.loads(out_rep)
+                self.assertTrue(doc_rep["ok"])
+                self.assertEqual(doc_rep["counts_by_rule"], {"TestAssertionWeakened": 1})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -357,6 +357,225 @@ class TestRule0VerifySubcommand(unittest.TestCase):
             self.assertIn("spec=fail(", out_stale)
             self.assertIn("[IndexFreshness]", out_stale)
 
+    def test_verify_without_base_ref_prefers_active_integration_train_branch(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            (root / "src").mkdir()
+            (root / "tests").mkdir()
+            (root / "src" / "core.py").write_text("def base_val() -> int:\n    return 1\n", encoding="utf-8")
+            (root / "tests" / "test_core.py").write_text(
+                "import unittest\nfrom src.core import base_val\n\n"
+                "class CoreTests(unittest.TestCase):\n"
+                "    def test_base_val(self) -> None:\n"
+                "        self.assertEqual(base_val(), 1)\n",
+                encoding="utf-8",
+            )
+            for sub in ("architecture", "schemas", "capabilities", "decisions", "contracts"):
+                (root / "spec" / sub).mkdir(parents=True)
+            sg_path = root / "spec" / "architecture" / "system_graph.json"
+            sg_doc = {
+                "schema_version": "1.0",
+                "nodes": [
+                    {
+                        "id": "core_node",
+                        "name": "Core Node",
+                        "tier": "core",
+                        "purpose": "Core logic.",
+                        "depends_on": [],
+                        "forbidden_deps": [],
+                        "capabilities": ["CAP-001"],
+                        "module_globs": ["src/*.py"],
+                    }
+                ],
+            }
+            sg_path.write_text(json.dumps(sg_doc, indent=2) + "\n", encoding="utf-8")
+            (root / "spec" / "capabilities" / "CAP-001.md").write_text(
+                "---\nid: CAP-001\ntitle: Core Capability\nstatus: active\nowner_node: core_node\ntier: core\n"
+                "schemas: []\ndecisions: [DEC-001]\ncontracts: []\nsource_issues: [1]\nsource_prs: []\n---\n\n"
+                "## Purpose & Behavior\nCore.\n\n## Fail-Closed Invariants\n- Fail closed.\n\n"
+                "## Abstract Operator Affordances\n- CLI.\n",
+                encoding="utf-8",
+            )
+            (root / "spec" / "decisions" / "DEC-001.md").write_text(
+                "---\nid: DEC-001\ntitle: Baseline ADR\nstatus: provisional\ncapabilities: [CAP-001]\n"
+                "evidence_refs: [issue:1]\nreopen_triggers: ['Scope shift']\nanti_specs: []\n"
+                "source_issues: [1]\nsource_prs: []\n---\n\n"
+                "## Context & Evidence\nBase.\n\n## Decision\nKeep pure.\n\n"
+                "## Anti-Specs (Do Not Rebuild)\nNone.\n",
+                encoding="utf-8",
+            )
+            (root / ".agents").mkdir()
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "repo_name": "train-verify-demo",
+                        "rule0": {"scan_dirs": ["src"], "strict_src_dirs": ["src"], "enforce_dependabot_gate": False},
+                        "queue": {"integration_branch": "integrate/train"},
+                        "spec": {
+                            "spec_dir": "spec",
+                            "workflow_mode": "spec_first",
+                            "enforce_module_coverage": True,
+                        },
+                        "test_audit": {"test_dirs": ["tests"]},
+                    },
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            self.assertTrue(spec.compile_index(root)["ok"])
+
+            _git(root, "init", "-b", "main")
+            _git(root, "config", "user.email", "test@example.com")
+            _git(root, "config", "user.name", "Test")
+            _git(root, "add", "-A")
+            _git(root, "commit", "-m", "chore: baseline main")
+            _git(root, "update-ref", "refs/remotes/origin/main", "HEAD")
+
+            # Advance integrate/train via Wave 1 (provisional spec) + Wave 2 (code citing Wave-1 spec)
+            _git(root, "checkout", "-b", "integrate/train")
+            _git(root, "checkout", "-b", "wave1/spec")
+            (root / "spec" / "capabilities" / "CAP-001.md").write_text(
+                (root / "spec" / "capabilities" / "CAP-001.md")
+                .read_text(encoding="utf-8")
+                .replace("decisions: [DEC-001]", "decisions: [DEC-001, DEC-002]"),
+                encoding="utf-8",
+            )
+            (root / "spec" / "decisions" / "DEC-002.md").write_text(
+                "---\nid: DEC-002\ntitle: Train Wave-1 Spec\nstatus: provisional\ncapabilities: [CAP-001]\n"
+                "evidence_refs: [issue:2]\nreopen_triggers: ['API shift']\nanti_specs: []\n"
+                "source_issues: [2]\nsource_prs: []\n---\n\n"
+                "## Context & Evidence\nWave 1.\n\n## Decision\nAdd helper.\n\n"
+                "## Anti-Specs (Do Not Rebuild)\nNone.\n",
+                encoding="utf-8",
+            )
+            self.assertTrue(spec.compile_index(root)["ok"])
+            _git(root, "add", "-A")
+            _git(root, "commit", "-m", "docs(spec): wave 1 DEC-002")
+            _git(root, "checkout", "integrate/train")
+            _git(root, "merge", "--no-ff", "-m", "Merge PR #1 into integrate/train", "wave1/spec")
+            _git(root, "update-ref", "refs/remotes/origin/integrate/train", "HEAD")
+
+            # Branch Stage-2 implementation from origin/integrate/train and run `rule0 verify` with NO --base-ref
+            _git(root, "checkout", "-b", "feat/wave2-impl", "origin/integrate/train")
+            (root / "src" / "extra.py").write_text("def extra_val() -> int:\n    return 2\n", encoding="utf-8")
+            _git(root, "add", "-A")
+            _git(root, "commit", "-m", "feat: implement DEC-002\n\nSpec-Ref: DEC-002\nCloses #2")
+
+            rc_v, out_v, err_v = _run_cli(["verify", "--repo-root", str(root), "--json"])
+            self.assertEqual(rc_v, 0, err_v or out_v)
+            v_doc = json.loads(out_v)
+            self.assertTrue(v_doc["ok"], v_doc["violations"])
+            self.assertEqual(v_doc["diff"]["base_ref"], "origin/integrate/train")
+
+            # A hotfix branch cut directly from origin/main still resolves diff.base_ref == 'origin/main'
+            _git(root, "checkout", "-b", "hotfix/off-main", "origin/main")
+            (root / "src" / "core.py").write_text("def base_val() -> int:\n    return 10\n", encoding="utf-8")
+            _git(root, "add", "-A")
+            _git(root, "commit", "-m", "fix: hotfix off main")
+            rc_hf, out_hf, err_hf = _run_cli(["verify", "--repo-root", str(root), "--json"])
+            self.assertEqual(rc_hf, 0, err_hf or out_hf)
+            hf_doc = json.loads(out_hf)
+            self.assertEqual(hf_doc["diff"]["base_ref"], "origin/main")
+
+    def test_verify_runs_audit_test_diff_and_fails_closed_on_weakened_assertions(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            (root / "src").mkdir()
+            (root / "tests").mkdir()
+            (root / "src" / "math_ops.py").write_text(
+                "def add(a: int, b: int) -> int:\n    return a + b\n",
+                encoding="utf-8",
+            )
+            (root / "tests" / "test_math_ops.py").write_text(
+                "import unittest\nfrom src.math_ops import add\n\n"
+                "class MathTests(unittest.TestCase):\n"
+                "    def test_add_exact(self) -> None:\n"
+                "        self.assertEqual(add(2, 3), 5)\n\n"
+                "    def test_add_negative(self) -> None:\n"
+                "        self.assertEqual(add(-1, 1), 0)\n",
+                encoding="utf-8",
+            )
+            rc_init, _o, err_i = _run_cli(["init", "--repo-root", str(root), "--level", "1", "--skip-hooks"])
+            self.assertEqual(rc_init, 0, err_i)
+
+            _git(root, "init", "-b", "main")
+            _git(root, "config", "user.email", "test@example.com")
+            _git(root, "config", "user.name", "Test")
+            _git(root, "add", "-A")
+            _git(root, "commit", "-m", "baseline tests")
+            _git(root, "checkout", "-b", "feat/weaken-test")
+
+            # Delete test_add_negative and weaken test_add_exact to assertIsNotNone
+            (root / "tests" / "test_math_ops.py").write_text(
+                "import unittest\nfrom src.math_ops import add\n\n"
+                "class MathTests(unittest.TestCase):\n"
+                "    def test_add_exact(self) -> None:\n"
+                "        self.assertIsNotNone(add(2, 3))\n",
+                encoding="utf-8",
+            )
+            rc_fail, out_fail, _err_f = _run_cli(["verify", "--repo-root", str(root), "--json"])
+            self.assertEqual(rc_fail, 1)
+            payload = json.loads(out_fail)
+            self.assertFalse(payload["ok"])
+            self.assertFalse(payload["tests"]["ok"])
+            self.assertEqual(len(payload["tests"]["diff_violations"]), 2)
+            self.assertTrue(all("[TestAssertionWeakened]" in v for v in payload["tests"]["diff_violations"]))
+
+    def test_adapter_templates_recommend_rule0_verify_and_level3_init_detects_default_branch(self) -> None:
+        # 1. Generated Cursor, Codex, and Antigravity adapter snippets all recommend `rule0 verify --repo-root .`
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            (root / "src").mkdir()
+            (root / "src" / "app.py").write_text("def run() -> int:\n    return 1\n", encoding="utf-8")
+            _git(root, "init", "-b", "master")
+            _git(root, "config", "user.email", "test@example.com")
+            _git(root, "config", "user.name", "Test")
+            _git(root, "add", "-A")
+            _git(root, "commit", "-m", "initial commit on master")
+
+            rc_i, _out_i, err_i = _run_cli(
+                [
+                    "init",
+                    "--repo-root",
+                    str(root),
+                    "--level",
+                    "3",
+                    "--harness",
+                    "cursor,codex,antigravity",
+                    "--skip-hooks",
+                ]
+            )
+            self.assertEqual(rc_i, 0, err_i)
+            for rel_adapter in (".cursor/rules/rule0.mdc", "AGENTS.md", ".agents/rules/rule0.md"):
+                text = (root / rel_adapter).read_text(encoding="utf-8")
+                self.assertIn("rule0 verify --repo-root .", text, rel_adapter)
+
+            cfg_doc = json.loads((root / ".agents" / "rule0.json").read_text(encoding="utf-8"))
+            self.assertEqual(cfg_doc["worktree"]["protected_branches"], ["master"])
+
+        # 2. Remote origin/HEAD symbolic-ref (`origin/trunk`) takes precedence even when checked out on a feature branch
+        with tempfile.TemporaryDirectory() as td2:
+            root2 = Path(td2).resolve()
+            (root2 / "src").mkdir()
+            (root2 / "src" / "app.py").write_text("def run() -> int:\n    return 1\n", encoding="utf-8")
+            _git(root2, "init", "-b", "trunk")
+            _git(root2, "config", "user.email", "test@example.com")
+            _git(root2, "config", "user.name", "Test")
+            _git(root2, "add", "-A")
+            _git(root2, "commit", "-m", "initial trunk")
+            _git(root2, "update-ref", "refs/remotes/origin/trunk", "HEAD")
+            _git(root2, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+            _git(root2, "checkout", "-b", "feat/onboarding")
+
+            rc_i2, _out_i2, err_i2 = _run_cli(
+                ["init", "--repo-root", str(root2), "--level", "3", "--skip-hooks"]
+            )
+            self.assertEqual(rc_i2, 0, err_i2)
+            cfg_doc2 = json.loads((root2 / ".agents" / "rule0.json").read_text(encoding="utf-8"))
+            self.assertEqual(cfg_doc2["worktree"]["protected_branches"], ["trunk"])
+
 
 class TestSurgicalUpgradeNotes(unittest.TestCase):
     def _write_sample_changelog(self, path: Path) -> None:

@@ -584,13 +584,45 @@ def build_review_receipt(
     return receipt
 
 
+_VERIFY_RECEIPT_OPTION_KEYS: frozenset[str] = frozenset(
+    {
+        "config",
+        "config_path",
+        "spec_dir",
+        "hazards_dir",
+        "no_spec_change_manifest",
+        "with_static_test_audit",
+        "ledger_path",
+        "baseline_run_id",
+        "candidate_run_id",
+        "require_eval",
+    }
+)
+
+
 def verify_review_receipt(
     repo_root: Path,
     receipt_path: Path,
     *,
     expected_base_ref: Optional[str] = None,
+    **options: Any,
 ) -> Dict[str, Any]:
-    """Fail-closed verification of a JSON or Markdown PR review receipt against live committed Git state."""
+    """Fail-closed verification of a JSON or Markdown PR review receipt against live committed Git & SDID state."""
+    unknown_opts = set(options) - _VERIFY_RECEIPT_OPTION_KEYS
+    if unknown_opts:
+        raise TypeError(
+            f"verify_review_receipt() got unexpected keyword argument(s): {', '.join(sorted(unknown_opts))}"
+        )
+    config: Optional[ProjectConfig] = options.get("config")
+    config_path: Optional[Path] = options.get("config_path")
+    spec_dir: Optional[str] = options.get("spec_dir")
+    hazards_dir: Optional[str] = options.get("hazards_dir")
+    no_spec_change_manifest: Optional[Path | str] = options.get("no_spec_change_manifest")
+    with_static_test_audit: bool = bool(options.get("with_static_test_audit", True))
+    ledger_path: Optional[str] = options.get("ledger_path")
+    baseline_run_id: Optional[str] = options.get("baseline_run_id")
+    candidate_run_id: Optional[str] = options.get("candidate_run_id")
+    require_eval: bool = bool(options.get("require_eval", False))
     root = Path(repo_root).resolve()
     rpath = Path(receipt_path).resolve() if Path(receipt_path).is_absolute() else (root / receipt_path).resolve()
     errors: List[str] = []
@@ -626,6 +658,13 @@ def verify_review_receipt(
             f"[ReceiptTampered] Canonical receipt_sha256 mismatch: "
             f"recorded={receipt['receipt_sha256']} vs computed={expected_receipt_sha}"
         )
+
+    cfg: Optional[ProjectConfig] = config
+    if cfg is None:
+        try:
+            cfg = load_config(root, config_path=config_path)
+        except ConfigError as exc:
+            errors.append(f"[ConfigError] {exc}")
 
     rel_receipt = resolve_repo_confined_relpath(root, rpath)
     try:
@@ -667,8 +706,9 @@ def verify_review_receipt(
             f"does not match receipt merge_base_sha ({receipt['merge_base_sha']})"
         )
 
+    live_diff_matched = False
+    exclude_rels = (rel_receipt,) if rel_receipt is not None else ()
     if live_head and live_mb:
-        exclude_rels = (rel_receipt,) if rel_receipt is not None else ()
         try:
             live_diff_sha = compute_commit_range_diff_sha256(
                 root,
@@ -681,6 +721,8 @@ def verify_review_receipt(
                     f"[ReceiptDiffMismatch] Live diff_sha256 ({live_diff_sha}) does not match "
                     f"receipt diff_sha256 ({receipt['diff_sha256']})"
                 )
+            else:
+                live_diff_matched = True
         except ValueError as exc:
             errors.append(str(exc))
 
@@ -696,6 +738,155 @@ def verify_review_receipt(
             f"[ReceiptTierTampered] Recorded risk_tier ({receipt['risk_tier']}) is lower than "
             f"required minimum tier ({min_expected_tier}) for recorded hotspots/pillars"
         )
+
+    # Recompute live Pillar 1, Pillar 2 (static + diff), hotspots, touched_any_spec, Pillar 3, and risk_tier
+    if cfg is not None and live_head and live_mb and live_head == receipt["git_head_sha"] and live_diff_matched:
+        mb_lower = live_mb.lower()
+        try:
+            live_diff_entries = collect_diff_name_status(
+                root,
+                mb_lower,
+                live_head,
+                exclude_relpaths=exclude_rels,
+            )
+            (
+                live_design,
+                design_hotspots,
+                nodes_by_id,
+                linked_pos_tests,
+                linked_neg_tests,
+                spec_test_errs,
+                live_touched_any_spec,
+            ) = compute_pillar_design_and_spec_links(
+                root,
+                cfg,
+                eff_base_ref=recorded_base_ref,
+                merge_base_sha=mb_lower,
+                git_head_sha=live_head,
+                diff_entries=live_diff_entries,
+                spec_dir_override=spec_dir,
+                hazards_dir_override=hazards_dir,
+                no_spec_change_manifest=no_spec_change_manifest,
+            )
+            live_testing, testing_hotspots = compute_pillar_testing(
+                root,
+                cfg,
+                eff_base_ref=recorded_base_ref,
+                merge_base_sha=mb_lower,
+                git_head_sha=live_head,
+                diff_entries=live_diff_entries,
+                linked_pos_tests=linked_pos_tests,
+                linked_neg_tests=linked_neg_tests,
+                spec_test_errs=spec_test_errs,
+                with_static_test_audit=with_static_test_audit,
+                include_mutation=False,
+                max_mutants=DEFAULT_MAX_MUTANTS,
+                mutant_timeout_s=None,
+                min_mutation_score=None,
+                mutation_test_cmd=None,
+            )
+            boundary_hotspots = classify_boundary_hotspots(
+                root,
+                merge_base_sha=mb_lower,
+                git_head_sha=live_head,
+                diff_entries=live_diff_entries,
+                nodes_by_id=nodes_by_id,
+                test_dirs=cfg.test_audit.test_dirs,
+            )
+            live_hotspots = dedup_and_sort_hotspots([*testing_hotspots, *design_hotspots, *boundary_hotspots])
+            live_added_ok = sum(1 for h in live_hotspots if h["kind"] == "rule0_ok_exemption")
+            live_testing["added_rule0_ok_count"] = live_added_ok
+
+            rec_eval = receipt["pillar_evaluation"]
+            eff_base_run = baseline_run_id if baseline_run_id is not None else rec_eval.get("baseline_run_id")
+            eff_cand_run = candidate_run_id if candidate_run_id is not None else rec_eval.get("candidate_run_id")
+            if baseline_run_id is not None and rec_eval.get("baseline_run_id") != baseline_run_id:
+                errors.append(
+                    f"[ReceiptTampered] Recorded baseline_run_id ({rec_eval.get('baseline_run_id')!r}) "
+                    f"does not match requested --baseline-run ({baseline_run_id!r})"
+                )
+            if candidate_run_id is not None and rec_eval.get("candidate_run_id") != candidate_run_id:
+                errors.append(
+                    f"[ReceiptTampered] Recorded candidate_run_id ({rec_eval.get('candidate_run_id')!r}) "
+                    f"does not match requested --candidate-run ({candidate_run_id!r})"
+                )
+            eff_req_eval = bool(require_eval or rec_eval.get("applicable"))
+            live_eval: Dict[str, Any] = dict(rec_eval)
+            if eff_req_eval or eff_base_run is not None or eff_cand_run is not None:
+                try:
+                    live_eval = compute_pillar_evaluation(
+                        root,
+                        cfg,
+                        baseline_run_id=eff_base_run,
+                        candidate_run_id=eff_cand_run,
+                        ledger_path_override=ledger_path,
+                        require_eval=eff_req_eval,
+                    )
+                    if bool(rec_eval.get("ok")) and not bool(live_eval.get("ok")):
+                        errors.append(
+                            f"[ReceiptTampered] Receipt claims pillar_evaluation.ok=true, "
+                            f"but live Pillar 3 failed (status={live_eval.get('status')})"
+                        )
+                    elif not bool(rec_eval.get("applicable")) and bool(live_eval.get("applicable")):
+                        errors.append(
+                            "[ReceiptTampered] Receipt omitted applicable Pillar 3 evaluation comparison"
+                        )
+                except (FileNotFoundError, ValueError, KeyError) as exc:
+                    errors.append(f"[ReceiptTampered] Live Pillar 3 verification failed: {exc}")
+
+            rec_mut = receipt["pillar_testing"].get("mutation_audit")
+            rec_mut_ok = True if not isinstance(rec_mut, dict) else bool(rec_mut.get("ok", False))
+            eff_testing_for_tier = dict(live_testing, ok=bool(live_testing["ok"] and rec_mut_ok))
+            live_risk_tier, _live_reasons = compute_risk_tier(
+                pillar_design=live_design,
+                pillar_testing=eff_testing_for_tier,
+                pillar_evaluation=live_eval,
+                attention_hotspots=live_hotspots,
+                touched_any_spec=live_touched_any_spec,
+            )
+
+            if int(receipt["risk_tier"]) < live_risk_tier and not any(
+                e.startswith("[ReceiptTierTampered]") for e in errors
+            ):
+                errors.append(
+                    f"[ReceiptTierTampered] Recorded risk_tier ({receipt['risk_tier']}) is lower than "
+                    f"live required risk_tier ({live_risk_tier}) for committed diff {mb_lower[:12]}..{live_head[:12]}"
+                )
+
+            if int(receipt["pillar_testing"]["added_rule0_ok_count"]) != live_added_ok:
+                errors.append(
+                    f"[ReceiptTampered] Recorded pillar_testing.added_rule0_ok_count "
+                    f"({receipt['pillar_testing']['added_rule0_ok_count']}) does not match live diff ({live_added_ok})"
+                )
+            if list(receipt["pillar_testing"]["deleted_or_skipped_tests"]) != list(
+                live_testing["deleted_or_skipped_tests"]
+            ):
+                errors.append(
+                    "[ReceiptTampered] Recorded pillar_testing.deleted_or_skipped_tests does not match live diff"
+                )
+            if receipt["pillar_design"]["tamper_alerts"] != live_design["tamper_alerts"]:
+                errors.append("[ReceiptTampered] Recorded pillar_design.tamper_alerts does not match live diff")
+            if receipt["pillar_design"]["api_drift"] != live_design["api_drift"]:
+                errors.append("[ReceiptTampered] Recorded pillar_design.api_drift does not match live diff")
+            if receipt["pillar_design"]["boundaries"] != live_design["boundaries"]:
+                errors.append("[ReceiptTampered] Recorded pillar_design.boundaries does not match live diff")
+            if receipt["attention_hotspots"] != live_hotspots:
+                errors.append(
+                    f"[ReceiptTampered] Recorded attention_hotspots ({len(receipt['attention_hotspots'])}) "
+                    f"does not match live diff hotspots ({len(live_hotspots)})"
+                )
+            if bool(receipt["pillar_design"]["ok"]) and not bool(live_design["ok"]):
+                errors.append(
+                    f"[ReceiptTampered] Receipt claims pillar_design.ok=true, but live Pillar 1 failed "
+                    f"({len(live_design['violations'])} violation(s): {live_design['violations'][0]})"
+                )
+            if bool(receipt["pillar_testing"]["ok"]) and not bool(live_testing["ok"]):
+                errors.append(
+                    f"[ReceiptTampered] Receipt claims pillar_testing.ok=true, but live Pillar 2 failed "
+                    f"({len(live_testing['violations'])} violation(s): {live_testing['violations'][0]})"
+                )
+        except ValueError as exc:
+            errors.append(str(exc))
 
     if not receipt["pillar_design"]["ok"]:
         errors.append("[ReceiptPillarFailed] Pillar 1 (Proof of Design) recorded ok=false")
@@ -860,11 +1051,33 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     root = Path(args.repo_root).resolve()
 
     if args.verify_receipt is not None:
-        res = verify_review_receipt(
-            root,
-            Path(args.verify_receipt),
-            expected_base_ref=args.base_ref,
-        )
+        try:
+            ver_base_run, ver_cand_run = _resolve_compare_run_pair(args)
+        except ValueError as exc:
+            res = {
+                "ok": False,
+                "receipt_path": str(
+                    Path(args.verify_receipt).resolve()
+                    if Path(args.verify_receipt).is_absolute()
+                    else (root / args.verify_receipt).resolve()
+                ),
+                "errors": [str(exc)],
+            }
+        else:
+            res = verify_review_receipt(
+                root,
+                Path(args.verify_receipt),
+                expected_base_ref=args.base_ref,
+                config_path=Path(args.config) if args.config else None,
+                spec_dir=args.spec_dir,
+                hazards_dir=args.hazards_dir,
+                no_spec_change_manifest=args.no_spec_change_manifest,
+                with_static_test_audit=bool(args.with_static_test_audit),
+                ledger_path=args.ledger_path,
+                baseline_run_id=ver_base_run,
+                candidate_run_id=ver_cand_run,
+                require_eval=bool(args.require_eval),
+            )
         if emit_json:
             print(json.dumps(res, indent=2, sort_keys=True, allow_nan=False))
         elif res["ok"]:
