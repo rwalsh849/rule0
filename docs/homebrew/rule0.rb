@@ -6,7 +6,7 @@ class Rule0 < Formula
 
   desc "Zero-dependency Rule 0 AST/diff enforcement, SDID spec guard, and SDLC tooling"
   homepage "https://github.com/rwalsh849/rule0"
-  url "https://github.com/rwalsh849/rule0/releases/download/v0.21.0/rule0-0.21.0.tar.gz" # rule0-version-exempt
+  url "https://github.com/rwalsh849/rule0/releases/download/v0.22.0/rule0-0.22.0.tar.gz" # rule0-version-exempt
   sha256 "<SDIST_SHA256_FROM_RELEASE_SHA256SUMS_TXT>"
   license "Apache-2.0"
   head "https://github.com/rwalsh849/rule0.git", branch: "main"
