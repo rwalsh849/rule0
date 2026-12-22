@@ -173,10 +173,6 @@ TYPED_EVIDENCE_PREFIXES: Tuple[str, ...] = (
     "assumption:",
 )
 
-_ISSUE_OR_PR_REF_RE = re.compile(r"^(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#?([1-9][0-9]*)$")
-_TICKET_KEY_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*-[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*$")
-_COMMIT_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
-
 CAP_REQUIRED_FRONTMATTER_KEYS: Tuple[str, ...] = (
     "id",
     "title",
