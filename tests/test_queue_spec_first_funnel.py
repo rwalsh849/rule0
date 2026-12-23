@@ -15,7 +15,7 @@ import subprocess
 import tempfile
 import unittest
 
-from rule0._guard_spec_first import audit_spec_first_pr_backstop, resolve_spec_first_diff_base
+from rule0._spec_pr_backstop import audit_spec_first_pr_backstop, resolve_spec_first_diff_base
 from rule0.config import ProjectConfig, load_config
 from rule0.guard import audit_diff_rule0_invariants, main as guard_main
 from rule0.queue import (

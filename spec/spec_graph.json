@@ -434,6 +434,7 @@
         "168",
         "169",
         "197",
+        "212",
         "35",
         "38",
         "39",
@@ -487,6 +488,7 @@
         "18",
         "189",
         "197",
+        "212",
         "34",
         "38",
         "39",
@@ -692,7 +694,7 @@
     "spec/contracts/CONTRACT-005-sdid-frontmatter-and-defrag.md"
   ],
   "coverage": {
-    "issue_count": 37,
+    "issue_count": 38,
     "issues": {
       "111": {
         "capabilities": [
@@ -890,6 +892,13 @@
         "decisions": [
           "DEC-021"
         ]
+      },
+      "212": {
+        "capabilities": [
+          "CAP-002",
+          "CAP-003"
+        ],
+        "decisions": []
       },
       "216": {
         "capabilities": [
@@ -1128,6 +1137,7 @@
       "189",
       "197",
       "211",
+      "212",
       "216",
       "30",
       "34",
@@ -2159,11 +2169,11 @@
         "CAP-002"
       ],
       "depends_on": [
-        "config_core",
-        "spec_engine",
-        "ledger_engine"
+        "config_core"
       ],
       "forbidden_deps": [
+        "spec_engine",
+        "ledger_engine",
         "review_pack_engine",
         "queue_tracker",
         "train_engine",
@@ -2269,7 +2279,8 @@
       "id": "spec_engine",
       "module_globs": [
         "rule0/spec.py",
-        "rule0/_spec_*.py"
+        "rule0/_spec_*.py",
+        "rule0/_sdid_plugin.py"
       ],
       "name": "SDID Clean-Room Spec Engine",
       "purpose": "Validate 5-layer clean-room `spec/` repositories plus optional Layer 6 Hazard / FMEA registries (`spec/hazards/HAZ-*.md`), compile deterministic indexes, fold and prune `spec/pending/` delta fragments in Git merge order, elicit pending ADR decisions (`--elicit-decision`), enforce architectural import boundaries and module coverage, and retrieve minimal `--context-for` subgraphs.",

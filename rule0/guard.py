@@ -39,7 +39,6 @@ from rule0._guard_advise import (
     build_adoption_advice,
     build_brownfield_baseline_report,
     collect_ast_category_findings,
-    discover_ledger_files,
     find_dockerfiles,
     is_under_any_dir,
     iter_agents_md_files,
@@ -48,8 +47,6 @@ from rule0._guard_advise import (
 )
 from rule0._guard_assets import (
     check_materialized_asset_version_drift,
-    evaluate_pre_edit_context_gate,
-    filter_unmapped_new_strict_modules,
     format_claude_hook_response,
     is_claude_hook_payload,
     load_turn_baseline,
@@ -71,8 +68,8 @@ from rule0._guard_hooks import (
     check_pr_integration_command_guard,
     classify_diff_guard_mode,
     classify_release_cmd,
+    extract_issue_create_targets,
 )
-from rule0._guard_spec_first import audit_spec_first_pr_backstop, resolve_spec_first_diff_base
 from rule0.config import (
     ConfigError,
     DEFAULT_FORBIDDEN_RUNTIME_PREFIXES,
@@ -80,6 +77,12 @@ from rule0.config import (
     infer_friction_source,
     load_config,
     record_friction_event,
+)
+from rule0.plugins import (
+    PluginLoadError,
+    run_plugin_checks,
+    run_plugin_diff_checks,
+    run_plugin_pre_tool_use,
 )
 
 _WORKAROUND_AUTH_RE = re.compile(
@@ -345,67 +348,10 @@ def audit_repo_rule0_invariants(
             )
             violations.extend(ratcheted_items)
 
-    if cfg.spec.enforce_graph_imports:
-        from rule0.spec import audit_spec_graph_imports
-
-        violations.extend(audit_spec_graph_imports(root, config=cfg))
-
-    if cfg.spec.enforce_module_coverage:
-        from rule0.spec import audit_spec_module_coverage
-
-        violations.extend(audit_spec_module_coverage(root, config=cfg))
-
-    if cfg.spec.enforce_polyglot_roots:
-        from rule0.spec import audit_unmapped_source_roots
-
-        violations.extend(audit_unmapped_source_roots(root, config=cfg))
-
-    ledger_files = discover_ledger_files(root, cfg)
-    if ledger_files:
-        from rule0.ledger import (
-            LOCKED_CHECKPOINTS_FILENAME,
-            audit_ledger_env_provenance,
-            audit_ledger_prf1,
-            audit_ledger_split_provenance,
-            verify_locked_checkpoints,
-        )
-
-        env_vault = os.environ.get(cfg.ledger.vault_root_env_var, "").strip()
-        for lp in ledger_files:
-            try:
-                if cfg.ledger.require_split_audit_for_promoted:
-                    violations.extend(
-                        audit_ledger_split_provenance(
-                            lp,
-                            legacy_run_ids=cfg.ledger.split_audit_legacy_run_ids,
-                            required_phases=cfg.ledger.split_audit_required_phases,
-                            exempt_phases=cfg.ledger.split_audit_exempt_phases,
-                            required_run_kinds=cfg.ledger.split_audit_required_run_kinds,
-                            exempt_run_kinds=cfg.ledger.split_audit_exempt_run_kinds,
-                        )
-                    )
-                violations.extend(
-                    audit_ledger_env_provenance(
-                        lp,
-                        require_env_provenance_for_promoted=cfg.ledger.require_env_provenance_for_promoted,
-                        forbid_dirty_tree_for_promoted=cfg.ledger.forbid_dirty_tree_for_promoted,
-                    )
-                )
-                if cfg.ledger.check_prf1_consistency:
-                    violations.extend(audit_ledger_prf1(lp))
-                if (lp.parent / LOCKED_CHECKPOINTS_FILENAME).is_file():
-                    lock_res = verify_locked_checkpoints(
-                        lp.parent,
-                        vault_root=Path(env_vault) if env_vault else (lp.parent / ".vault_unset"),
-                        ledger_filename=lp.name,
-                        require_vault_files=bool(env_vault),
-                    )
-                    for issue in lock_res.get("issues", ()):
-                        violations.append(f"[LockedCheckpointIntegrity] {issue}")
-            except (OSError, UnicodeDecodeError, ValueError, json.JSONDecodeError) as exc:
-                violations.append(
-                    f"[LedgerAuditFailClosed] Failed auditing ledger {lp.relative_to(root).as_posix()}: {exc}"
-                )
+    try:
+        violations.extend(run_plugin_checks(root, cfg, use_cache=use_cache))
+    except PluginLoadError as exc:
+        violations.append(f"[Rule0PluginFailClosed] {exc}")
 
     if r0.extra_checks_module:
         try:
@@ -617,218 +563,6 @@ def compute_code_diff_sha256(root: Path, *, config: Optional[ProjectConfig] = No
     return h.hexdigest()
 
 
-def _audit_diff_new_module_spec_touch(
-    root: Path,
-    cfg: ProjectConfig,
-    *,
-    eff_base: Optional[str],
-    staged: bool = False,
-) -> List[str]:
-    """Fail closed when a diff adds a new `strict_src_dirs` module without updating `spec/`."""
-    from rule0.spec import SpecGuardError, match_module_glob, resolve_inside_root
-
-    try:
-        spec_path = resolve_inside_root(cfg.spec.spec_dir, root, field="spec_dir", source="diff_spec_touch")
-    except SpecGuardError as exc:
-        return [f"[Diff SpecDrift] {exc}"]
-    spec_rel = spec_path.relative_to(root).as_posix()
-    spec_pathspecs = [spec_rel]
-    custom_haz_rel: Optional[str] = None
-    if cfg.spec.hazards_dir is not None:
-        try:
-            haz_path = resolve_inside_root(cfg.spec.hazards_dir, root, field="hazards_dir", source="diff_spec_touch")
-        except SpecGuardError as exc:
-            return [f"[Diff SpecDrift] {exc}"]
-        custom_haz_rel = haz_path.relative_to(root).as_posix()
-        if custom_haz_rel not in spec_pathspecs:
-            spec_pathspecs.append(custom_haz_rel)
-    pending_rel: Optional[str] = None
-    if cfg.spec.pending_dir and cfg.spec.pending_dir.strip():
-        try:
-            pend_path = resolve_inside_root(cfg.spec.pending_dir, root, field="pending_dir", source="diff_spec_touch")
-        except SpecGuardError as exc:
-            return [f"[Diff SpecDrift] {exc}"]
-        pending_rel = pend_path.relative_to(root).as_posix()
-        if pending_rel not in spec_pathspecs and not pending_rel.startswith(f"{spec_rel}/"):
-            spec_pathspecs.append(pending_rel)
-
-    if staged or eff_base is None:
-        added_cmd = ["git", "-C", str(root), "-c", "core.quotepath=false", "diff", "--cached", "--name-only", "--diff-filter=A"]
-    else:
-        added_cmd = ["git", "-C", str(root), "-c", "core.quotepath=false", "diff", "--name-only", "--diff-filter=A", eff_base]
-    added_proc = subprocess.run(
-        added_cmd,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=False,
-        timeout=30.0,
-    )
-    if added_proc.returncode != 0:
-        raise RuntimeError(f"git diff (added files) failed: {added_proc.stderr.strip()}")
-
-    untracked_lines: Sequence[str] = ()
-    if not staged:
-        untracked_proc = subprocess.run(
-            ["git", "-C", str(root), "-c", "core.quotepath=false", "ls-files", "--others", "--exclude-standard"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
-            timeout=15.0,
-        )
-        if untracked_proc.returncode != 0:
-            raise RuntimeError(f"git ls-files (untracked files) failed: {untracked_proc.stderr.strip()}")
-        untracked_lines = untracked_proc.stdout.splitlines()
-
-    skip_dirs = set(cfg.rule0.skip_dirs)
-    ignore_globs = cfg.spec.module_coverage_ignore_globs
-    source_exts = {ext.lower() for ext in cfg.spec.source_extensions}
-    new_strict_modules: Set[str] = set()
-    for raw_line in (*added_proc.stdout.splitlines(), *untracked_lines):
-        rel = raw_line.strip().replace("\\", "/")
-        if not rel:
-            continue
-        if any(part in skip_dirs for part in Path(rel).parts):
-            continue
-        fp = (root / rel).resolve()
-        if not fp.is_file() or fp.suffix.lower() not in source_exts:
-            continue
-        if not is_under_any_dir(fp, root, cfg.rule0.strict_src_dirs):
-            continue
-        try:
-            canon_rel = fp.relative_to(root).as_posix()
-        except ValueError:
-            continue
-        if any(match_module_glob(canon_rel, pat) for pat in ignore_globs):
-            continue
-        new_strict_modules.add(canon_rel)
-
-    new_strict_modules = filter_unmapped_new_strict_modules(
-        root, new_strict_modules, f"{spec_rel}/architecture/system_graph.json",
-        eff_base=eff_base, staged=staged, unique_ownership=cfg.spec.enforce_unique_module_ownership,
-    )
-    if not new_strict_modules:
-        return []
-
-    if staged or eff_base is None:
-        spec_cmd = [
-            "git",
-            "-C",
-            str(root),
-            "-c",
-            "core.quotepath=false",
-            "diff",
-            "--cached",
-            "--name-only",
-            "--diff-filter=ACMR",
-            "--",
-            *spec_pathspecs,
-        ]
-    else:
-        spec_cmd = [
-            "git",
-            "-C",
-            str(root),
-            "-c",
-            "core.quotepath=false",
-            "diff",
-            "--name-only",
-            "--diff-filter=ACMR",
-            eff_base,
-            "--",
-            *spec_pathspecs,
-        ]
-    spec_proc = subprocess.run(
-        spec_cmd,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=False,
-        timeout=30.0,
-    )
-    if spec_proc.returncode != 0:
-        raise RuntimeError(f"git diff (spec files) failed: {spec_proc.stderr.strip()}")
-
-    spec_untracked_lines: Sequence[str] = ()
-    if not staged:
-        spec_untracked_proc = subprocess.run(
-            [
-                "git",
-                "-C",
-                str(root),
-                "-c",
-                "core.quotepath=false",
-                "ls-files",
-                "--others",
-                "--exclude-standard",
-                "--",
-                *spec_pathspecs,
-            ],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
-            timeout=15.0,
-        )
-        if spec_untracked_proc.returncode != 0:
-            raise RuntimeError(f"git ls-files (untracked spec files) failed: {spec_untracked_proc.stderr.strip()}")
-        spec_untracked_lines = spec_untracked_proc.stdout.splitlines()
-
-    spec_touched = {
-        ln.strip().replace("\\", "/").lstrip("./")
-        for ln in (*spec_proc.stdout.splitlines(), *spec_untracked_lines)
-        if ln.strip()
-    }
-    graph_rel = f"{spec_rel}/architecture/system_graph.json"
-    has_graph_touch = graph_rel in spec_touched
-    layer_prefixes_list = [
-        f"{spec_rel}/capabilities/",
-        f"{spec_rel}/contracts/",
-        f"{spec_rel}/decisions/",
-        f"{spec_rel}/schemas/",
-        f"{spec_rel}/hazards/",
-    ]
-    if custom_haz_rel is not None:
-        haz_pref = custom_haz_rel.rstrip("/") + "/"
-        if haz_pref not in layer_prefixes_list:
-            layer_prefixes_list.append(haz_pref)
-    if pending_rel is not None:
-        pend_pref = pending_rel.rstrip("/") + "/"
-        if pend_pref not in layer_prefixes_list:
-            layer_prefixes_list.append(pend_pref)
-    layer_prefixes = tuple(layer_prefixes_list)
-    has_layer_touch = any(p.startswith(layer_prefixes) for p in spec_touched)
-    if has_graph_touch and has_layer_touch:
-        return []
-
-    mods_str = ", ".join(sorted(new_strict_modules))
-    layers_desc = (
-        f"{spec_rel}/capabilities/, {spec_rel}/contracts/, "
-        f"{spec_rel}/decisions/, {spec_rel}/schemas/, "
-        + (
-            f"{spec_rel}/hazards/, or {pending_rel.rstrip('/')}/"
-            if pending_rel is not None
-            else f"or {spec_rel}/hazards/"
-        )
-    )
-    if not has_graph_touch and not has_layer_touch:
-        return [
-            f"[Diff SpecDrift] New strict_src module(s) added ({mods_str}) without updating "
-            f"{graph_rel} AND at least one of {layers_desc}"
-        ]
-    if not has_graph_touch:
-        return [f"[Diff SpecDrift] New strict_src module(s) added ({mods_str}) without updating {graph_rel}"]
-    return [
-        f"[Diff SpecDrift] New strict_src module(s) added ({mods_str}) without updating "
-        f"at least one of {layers_desc}"
-    ]
-
-
 def audit_diff_rule0_invariants(
     repo_root: Path,
     *,
@@ -954,23 +688,25 @@ def audit_diff_rule0_invariants(
                         f"[Diff SubprocessNoTimeout] {rel}:{item['line']} `{item.get('call', 'subprocess.run')}()` must specify an explicit finite `timeout=`"
                     )
 
-    if cfg.spec.require_spec_touch_on_new_module:
-        violations.extend(_audit_diff_new_module_spec_touch(root, cfg, eff_base=eff_base, staged=staged))
-
-    if cfg.spec.workflow_mode == "spec_first" and not staged:
-        from rule0.spec import audit_spec_first_diff
-
-        sf_base = resolve_spec_first_diff_base(root, cfg, base_ref=base_ref, resolved_base=eff_base)
-        seen_sf = set(violations)
-        for sv in (
-            *audit_spec_first_diff(root, base_ref=sf_base, config=cfg, use_cache=use_cache),
-            *audit_spec_first_pr_backstop(
-                root, base_ref=base_ref, resolved_base=sf_base, config=cfg, pr_body=pr_body, use_cache=use_cache
-            ),
-        ):
-            if sv not in seen_sf:
-                seen_sf.add(sv)
-                violations.append(sv)
+    try:
+        plugin_diff_viols = run_plugin_diff_checks(
+            root,
+            cfg,
+            staged=staged,
+            base_ref=base_ref,
+            resolved_base=eff_base,
+            diff_files=sorted(touched_files),
+            diff_entries=[("M", rel) for rel in sorted(touched_files)],
+            pr_body=pr_body,
+            use_cache=use_cache,
+        )
+        seen_pv = set(violations)
+        for pv in plugin_diff_viols:
+            if pv not in seen_pv:
+                seen_pv.add(pv)
+                violations.append(pv)
+    except PluginLoadError as exc:
+        violations.append(f"[Rule0PluginFailClosed] {exc}")
 
     if r0.extra_checks_module:
         try:
@@ -1146,15 +882,25 @@ def handle_hook_payload(
         if leak_violation:
             return {"decision": "deny", "reason": record_hook_block(hook_root, source="pre_tool_use", reason=leak_violation, config=hook_cfg)}
 
-        pre_edit_violation = evaluate_pre_edit_context_gate(
-            payload,
-            repo_root=root,
-            hook_root=hook_root,
-            config=hook_cfg,
-            cmd_worktree=cmd_worktree,
+        issue_targets = (
+            extract_issue_create_targets(cmd_line, cmd_worktree, config=hook_cfg, source_root=hook_root)
+            if cmd_line.strip()
+            else []
         )
-        if pre_edit_violation:
-            return {"decision": "deny", "reason": record_hook_block(hook_root, source="pre_tool_use", reason=pre_edit_violation, config=hook_cfg)}
+        plugin_payload = {
+            **payload,
+            "_rule0_hook_root": str(hook_root),
+            "_rule0_repo_root": str(root),
+            "_rule0_cmd_worktree": str(cmd_worktree),
+            "_rule0_issue_create_targets": issue_targets,
+        }
+        try:
+            plugin_decision = run_plugin_pre_tool_use(hook_root, hook_cfg, plugin_payload)
+        except PluginLoadError as exc:
+            plugin_decision = {"decision": "deny", "reason": f"[Rule0PluginFailClosed] {exc}"}
+        if plugin_decision is not None and plugin_decision.get("decision") == "deny":
+            reason_msg = str(plugin_decision.get("reason") or "[Rule0Plugin] Blocked by plugin")
+            return {"decision": "deny", "reason": record_hook_block(hook_root, source="pre_tool_use", reason=reason_msg, config=hook_cfg)}
 
         if is_mutating_release:
             audit_cfg = cfg if audit_root == root else load_config(audit_root)

@@ -69,7 +69,8 @@
       ],
       "module_globs": [
         "rule0/spec.py",
-        "rule0/_spec_*.py"
+        "rule0/_spec_*.py",
+        "rule0/_sdid_plugin.py"
       ]
     },
     {
@@ -78,11 +79,11 @@
       "tier": "service",
       "purpose": "Enforce deterministic AST/diff invariants, brownfield one-way ratchets, dev-governance air-gap, unit-test timing bloat & inefficiency audits (`rule0/test_audit.py`), external check commands, lifecycle hooks, and read-only `--advise` discovery.",
       "depends_on": [
-        "config_core",
-        "spec_engine",
-        "ledger_engine"
+        "config_core"
       ],
       "forbidden_deps": [
+        "spec_engine",
+        "ledger_engine",
         "review_pack_engine",
         "queue_tracker",
         "train_engine",

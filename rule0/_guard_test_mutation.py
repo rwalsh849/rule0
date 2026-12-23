@@ -38,10 +38,8 @@ import tokenize
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from rule0._guard_test_quality import resolve_git_merge_base, run_git
-from rule0._spec_parity import parse_test_ref
-from rule0._spec_yaml import SpecGuardError, parse_yaml_subset_frontmatter
 from rule0.config import DEFAULT_MODULE_COVERAGE_IGNORE_GLOBS, DEFAULT_SKIP_DIRS, ProjectConfig, load_config
-from rule0.spec import match_module_glob, validate_spec
+from rule0.plugins import PluginLoadError, run_plugin_mutation_tests
 
 DEFAULT_MAX_MUTANTS: int = 25
 _BASELINE_DEFAULT_TIMEOUT_SECONDS: float = 60.0
@@ -161,6 +159,18 @@ def parse_unified_diff_added_lines(diff_text: str) -> Dict[str, Set[int]]:
     return added_by_file
 
 
+def _matches_rel_glob(rel_posix: str, pattern: str) -> bool:
+    norm_rel = rel_posix.replace("\\", "/").lstrip("./")
+    norm_pat = pattern.replace("\\", "/").lstrip("./")
+    if not norm_pat:
+        return False
+    if fnmatch.fnmatchcase(norm_rel, norm_pat):
+        return True
+    if norm_pat.startswith("**/") and fnmatch.fnmatchcase(norm_rel, norm_pat[3:]):
+        return True
+    return False
+
+
 def _is_governed_strict_py(
     rel_posix: str,
     *,
@@ -173,7 +183,7 @@ def _is_governed_strict_py(
     parts = [p for p in rel_posix.split("/") if p]
     if not parts or any(p in skip_dirs for p in parts[:-1]):
         return False
-    if any(match_module_glob(rel_posix, pat) for pat in ignore_globs):
+    if any(_matches_rel_glob(rel_posix, pat) for pat in ignore_globs):
         return False
     return any(sd == "." or rel_posix == sd or rel_posix.startswith(f"{sd}/") for sd in norm_strict_dirs)
 
@@ -658,13 +668,26 @@ def _file_imports_any_target(file_imports: Set[str], target_mod_names: Set[str])
     return False
 
 
-def _test_ref_to_unittest_target(root: Path, raw_ref: str) -> Optional[Tuple[str, str]]:
-    """Convert a `DEC-009` `verification_tests` ref into `(file_rel_posix, unittest_cli_arg)`."""
+def _parse_test_node_ref(raw_ref: str) -> Tuple[Optional[str], Tuple[str, ...]]:
     ref = raw_ref.strip()
     if ref.startswith("test:"):
         ref = ref[5:].strip()
-    file_part, node_parts, err = parse_test_ref(ref)
-    if err is not None or not file_part or not file_part.endswith(".py"):
+    if not ref or "\x00" in ref:
+        return None, ()
+    parts = ref.split("::")
+    file_part = parts[0].strip()
+    if not file_part or not file_part.endswith(".py"):
+        return None, ()
+    node_parts = tuple(p.strip() for p in parts[1:])
+    if any(not p or not p.isidentifier() for p in node_parts):
+        return None, ()
+    return file_part, node_parts
+
+
+def _test_ref_to_unittest_target(root: Path, raw_ref: str) -> Optional[Tuple[str, str]]:
+    """Convert a plugin test reference into `(file_rel_posix, unittest_cli_arg)`."""
+    file_part, node_parts = _parse_test_node_ref(raw_ref)
+    if not file_part:
         return None
     rel_posix = file_part.replace("\\", "/").lstrip("./")
     fp = (root / rel_posix).resolve()
@@ -691,106 +714,19 @@ def _collect_spec_linked_targets(
     reachable_mod_names: Set[str],
     test_imports_cache: Dict[str, Set[str]],
 ) -> List[Tuple[str, str]]:
-    """Collect `(file_rel, unittest_target)` from `DEC-009` `verification_tests` / `negative_verification_tests`."""
-    spec_dir_path = root / cfg.spec.spec_dir
-    if not (spec_dir_path / "architecture" / "system_graph.json").is_file():
+    """Collect `(file_rel, unittest_target)` from registered `Rule0Plugin.on_discover_mutation_tests` hooks."""
+    try:
+        plugin_refs = run_plugin_mutation_tests(root, cfg, [rel_posix])
+    except PluginLoadError:
         return []
-    validated = validate_spec(root, config=cfg)
-    nodes_by_id = validated.get("nodes") or {}
-    if not nodes_by_id:
+    if not plugin_refs:
         return []
-
-    caps_by_id = validated.get("capabilities") or {}
-    decs_by_id = validated.get("decisions") or {}
-    hazards_by_id = validated.get("hazards") or {}
-
-    owning_nodes = {
-        nid
-        for nid, nd in nodes_by_id.items()
-        if any(match_module_glob(rel_posix, g) for g in (nd.get("module_globs") or ()))
-    }
-    if not owning_nodes:
-        return []
-
-    diff_spec_proc = run_git(root, ["diff", "--name-only", "--no-renames", merge_base, "--", cfg.spec.spec_dir])
-    touched_spec_rels: Set[str] = (
-        {ln.strip().replace("\\", "/") for ln in diff_spec_proc.stdout.splitlines() if ln.strip()}
-        if diff_spec_proc.returncode == 0
-        else set()
-    )
-    untracked_spec_proc = run_git(
-        root,
-        ["ls-files", "--others", "--exclude-standard", "--", cfg.spec.spec_dir],
-    )
-    if untracked_spec_proc.returncode == 0:
-        touched_spec_rels.update(
-            ln.strip().replace("\\", "/") for ln in untracked_spec_proc.stdout.splitlines() if ln.strip()
-        )
-
-    owning_caps = {
-        cid
-        for cid, cap in caps_by_id.items()
-        if cap.get("owner_node") in owning_nodes
-        or any(cid in (nodes_by_id[nid].get("capabilities") or ()) for nid in owning_nodes)
-    }
-
-    direct_refs: List[str] = []
-    node_wide_refs: List[str] = []
-
-    def _gather_doc_refs(doc: Mapping[str, Any], is_touched: bool) -> None:
-        refs = [*(doc.get("verification_tests") or ()), *(doc.get("negative_verification_tests") or ())]
-        if is_touched:
-            for ev in doc.get("evidence_refs") or ():
-                if isinstance(ev, str) and ev.startswith("test:"):
-                    refs.append(ev[5:])
-            direct_refs.extend(refs)
-        else:
-            node_wide_refs.extend(refs)
-
-    for cid in sorted(owning_caps):
-        cap = caps_by_id[cid]
-        _gather_doc_refs(cap, cap.get("path") in touched_spec_rels)
-
-    for did, dec in sorted(decs_by_id.items()):
-        if set(dec.get("capabilities") or ()) & owning_caps:
-            _gather_doc_refs(dec, dec.get("path") in touched_spec_rels)
-
-    for hid, haz in sorted(hazards_by_id.items()):
-        if (set(haz.get("affected_nodes") or ()) & owning_nodes) or (set(haz.get("capabilities") or ()) & owning_caps):
-            _gather_doc_refs(haz, haz.get("path") in touched_spec_rels)
-
-    # Also inspect `spec/pending/*.md` delta fragments targeting owning CAP/DEC IDs
-    pending_dir = root / cfg.spec.pending_dir
-    if pending_dir.is_dir():
-        for frag_fp in sorted(pending_dir.glob("*.md")):
-            if not frag_fp.is_file() or frag_fp.is_symlink():
-                continue
-            frag_rel = frag_fp.relative_to(root).as_posix()
-            try:
-                parsed = parse_yaml_subset_frontmatter(
-                    frag_fp.read_text(encoding="utf-8"),
-                    source=frag_rel,
-                )
-            except (OSError, UnicodeDecodeError, SpecGuardError):
-                continue
-            targets = {str(t).strip() for t in (parsed.frontmatter.get("targets") or ()) if isinstance(t, str)}
-            if targets & (owning_nodes | owning_caps | {did for did, d in decs_by_id.items() if set(d.get("capabilities") or ()) & owning_caps}):
-                frag_bucket = direct_refs if frag_rel in touched_spec_rels else node_wide_refs
-                for ev in parsed.frontmatter.get("evidence_refs") or ():
-                    if isinstance(ev, str) and ev.startswith("test:"):
-                        frag_bucket.append(ev[5:])
 
     resolved_targets: List[Tuple[str, str]] = []
     seen_targets: Set[str] = set()
     mod_stem = Path(rel_posix).stem
 
-    for ref in direct_refs:
-        conv = _test_ref_to_unittest_target(root, ref)
-        if conv is not None and conv[1] not in seen_targets:
-            seen_targets.add(conv[1])
-            resolved_targets.append(conv)
-
-    for ref in node_wide_refs:
+    for ref in plugin_refs:
         conv = _test_ref_to_unittest_target(root, ref)
         if conv is None or conv[1] in seen_targets:
             continue
@@ -808,9 +744,8 @@ def _collect_spec_linked_targets(
             seen_targets.add(u_arg)
             resolved_targets.append(conv)
 
-    # If no filtered match existed on a single-purpose owning node, keep all owning-node verification tests
-    if not resolved_targets and node_wide_refs:
-        for ref in node_wide_refs:
+    if not resolved_targets:
+        for ref in plugin_refs:
             conv = _test_ref_to_unittest_target(root, ref)
             if conv is not None and conv[1] not in seen_targets:
                 seen_targets.add(conv[1])
