@@ -1030,10 +1030,10 @@ def _discover_spec_mutation_test_refs(
 
     for cid in sorted(owning_caps):
         _gather_doc_refs(caps_by_id[cid])
-    for did, dec in sorted(decs_by_id.items()):
+    for _did, dec in sorted(decs_by_id.items()):
         if set(dec.get("capabilities") or ()) & owning_caps:
             _gather_doc_refs(dec)
-    for hid, haz in sorted(hazards_by_id.items()):
+    for _hid, haz in sorted(hazards_by_id.items()):
         if (set(haz.get("affected_nodes") or ()) & owning_nodes) or (set(haz.get("capabilities") or ()) & owning_caps):
             _gather_doc_refs(haz)
 

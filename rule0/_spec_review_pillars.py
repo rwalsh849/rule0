@@ -164,7 +164,7 @@ def _extract_public_api_snapshot(
         offset = len(pos_args) - len(pos_defs)
         for idx_d, d_expr in enumerate(pos_defs):
             defs[pos_args[offset + idx_d].arg] = ast.dump(d_expr, include_attributes=False)
-        for kw_arg, kw_def in zip(fn_node.args.kwonlyargs, fn_node.args.kw_defaults):
+        for kw_arg, kw_def in zip(fn_node.args.kwonlyargs, fn_node.args.kw_defaults, strict=True):
             if kw_def is not None:
                 defs[kw_arg.arg] = ast.dump(kw_def, include_attributes=False)
         func_defaults[qualname] = (defs, fn_node.lineno)
@@ -626,7 +626,7 @@ def _audit_spec_first_train_aware(
         node_all_spec_paths[nid] = a_paths
 
     step_violations: List[str] = []
-    for prev_sha, curr_sha in zip(checkpoints[:-1], checkpoints[1:]):
+    for prev_sha, curr_sha in zip(checkpoints[:-1], checkpoints[1:], strict=True):
         step_entries = collect_diff_name_status(root, prev_sha, curr_sha)
         prev_spec_files: Optional[Set[str]] = None
         curr_spec_files: Optional[Set[str]] = None

@@ -991,7 +991,7 @@ def build_spec_first_diff_segments(root: Path, merge_base: str, base_ref: str) -
         return [(merge_base, "HEAD", str(base_ref))]
     segments = [
         (p_rev, c_rev, str(base_ref) if idx == 0 else p_rev[:12])
-        for idx, (p_rev, c_rev) in enumerate(zip([eff_base, *merges[:-1]], merges))
+        for idx, (p_rev, c_rev) in enumerate(zip([eff_base, *merges[:-1]], merges, strict=True))
     ]
     if eff_head == head_sha:
         segments.append((merges[-1], "HEAD", merges[-1][:12]))
