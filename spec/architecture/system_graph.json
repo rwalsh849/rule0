@@ -43,7 +43,8 @@
       "module_globs": [
         "rule0/guard.py",
         "rule0/_guard_*.py",
-        "rule0/test_audit.py"
+        "rule0/test_audit.py",
+        "scripts/rule0_self_checks.py"
       ]
     },
     {
