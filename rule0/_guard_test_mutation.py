@@ -37,14 +37,13 @@ import time
 import tokenize
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
-from rule0._spec_analysis import match_module_glob
+from rule0._guard_test_quality import resolve_git_merge_base, run_git
 from rule0._spec_parity import parse_test_ref
 from rule0._spec_yaml import SpecGuardError, parse_yaml_subset_frontmatter
 from rule0.config import DEFAULT_MODULE_COVERAGE_IGNORE_GLOBS, DEFAULT_SKIP_DIRS, ProjectConfig, load_config
-from rule0.spec import validate_spec
+from rule0.spec import match_module_glob, validate_spec
 
 DEFAULT_MAX_MUTANTS: int = 25
-_GIT_TIMEOUT_SECONDS: float = 15.0
 _BASELINE_DEFAULT_TIMEOUT_SECONDS: float = 60.0
 
 _VALID_RULE0_OK_RE = re.compile(r"#\s*rule0-ok\s*:\s*(\S.*)$", re.IGNORECASE)
@@ -129,36 +128,6 @@ class MutantCandidate:
         return rec
 
 
-def _run_git(root: Path, args: Sequence[str]) -> subprocess.CompletedProcess[str]:
-    try:
-        return subprocess.run(
-            ["git", "-C", str(root), "-c", "core.quotepath=false", *args],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
-            timeout=_GIT_TIMEOUT_SECONDS,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise ValueError(f"Git command failed ({' '.join(args[:2])}): {exc}") from exc
-
-
-def _resolve_git_merge_base(root: Path, base_ref: str) -> str:
-    clean_ref = str(base_ref or "").strip()
-    if not clean_ref or clean_ref.startswith("-"):
-        raise ValueError(f"Invalid --base-ref value: {base_ref!r}")
-    verify = _run_git(root, ["rev-parse", "--verify", f"{clean_ref}^{{commit}}"])
-    if verify.returncode != 0:
-        detail = (verify.stderr or verify.stdout or "unknown ref").strip()
-        raise ValueError(f"Cannot resolve --base-ref {clean_ref!r}: {detail}")
-    mb = _run_git(root, ["merge-base", clean_ref, "HEAD"])
-    if mb.returncode != 0 or not mb.stdout.strip():
-        detail = (mb.stderr or mb.stdout or "no common ancestor").strip()
-        raise ValueError(f"Cannot compute git merge-base between {clean_ref!r} and HEAD: {detail}")
-    return mb.stdout.strip()
-
-
 def parse_unified_diff_added_lines(diff_text: str) -> Dict[str, Set[int]]:
     """Extract `{rel_posix: {1-based added/modified line numbers}}` from `git diff -U0` output."""
     added_by_file: Dict[str, Set[int]] = {}
@@ -219,13 +188,13 @@ def collect_diff_changed_src_lines(
 ) -> Tuple[str, Dict[str, Set[int]]]:
     """Return `(merge_base_sha, {rel_posix: changed_line_numbers})` across `strict_src_dirs`."""
     root = Path(repo_root).resolve()
-    merge_base = _resolve_git_merge_base(root, base_ref)
+    merge_base = resolve_git_merge_base(root, base_ref)
     norm_strict = [str(d).replace("\\", "/").strip("/") or "." for d in strict_src_dirs if str(d).strip()]
     if not norm_strict:
         return merge_base, {}
 
     eff_skip = set(skip_dirs)
-    diff_proc = _run_git(
+    diff_proc = run_git(
         root,
         ["diff", "-U0", "--no-color", "--no-ext-diff", "--no-renames", merge_base, "--", *norm_strict],
     )
@@ -236,7 +205,7 @@ def collect_diff_changed_src_lines(
     raw_added = parse_unified_diff_added_lines(diff_proc.stdout)
 
     # Also include brand-new untracked (non-ignored) Python files under `strict_src_dirs`
-    untracked_proc = _run_git(
+    untracked_proc = run_git(
         root,
         ["ls-files", "--others", "--exclude-standard", "--", *norm_strict],
     )
@@ -743,13 +712,13 @@ def _collect_spec_linked_targets(
     if not owning_nodes:
         return []
 
-    diff_spec_proc = _run_git(root, ["diff", "--name-only", "--no-renames", merge_base, "--", cfg.spec.spec_dir])
+    diff_spec_proc = run_git(root, ["diff", "--name-only", "--no-renames", merge_base, "--", cfg.spec.spec_dir])
     touched_spec_rels: Set[str] = (
         {ln.strip().replace("\\", "/") for ln in diff_spec_proc.stdout.splitlines() if ln.strip()}
         if diff_spec_proc.returncode == 0
         else set()
     )
-    untracked_spec_proc = _run_git(
+    untracked_spec_proc = run_git(
         root,
         ["ls-files", "--others", "--exclude-standard", "--", cfg.spec.spec_dir],
     )
@@ -949,13 +918,13 @@ def select_mutation_test_command(
                     all_test_files.append(fp.relative_to(root).as_posix())
     all_test_files = sorted(set(all_test_files))
 
-    diff_test_proc = _run_git(root, ["diff", "--name-only", "--no-renames", merge_base, "--", *existing_test_dirs])
+    diff_test_proc = run_git(root, ["diff", "--name-only", "--no-renames", merge_base, "--", *existing_test_dirs])
     diff_changed_tests: Set[str] = (
         {ln.strip().replace("\\", "/") for ln in diff_test_proc.stdout.splitlines() if ln.strip()}
         if diff_test_proc.returncode == 0
         else set()
     )
-    untracked_test_proc = _run_git(
+    untracked_test_proc = run_git(
         root,
         ["ls-files", "--others", "--exclude-standard", "--", *existing_test_dirs],
     )

@@ -21,7 +21,7 @@ import platform
 import re
 import subprocess
 import sys
-from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -54,7 +54,6 @@ from rule0._queue_spec_first import (
 )
 from rule0.config import ProjectConfig, load_config
 from rule0.tracker import (
-    IssueRecord,
     IssueTrackerBackend,
     LocalJsonlTrackerBackend,
     WorkQueueError,

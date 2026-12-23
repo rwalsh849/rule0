@@ -41,7 +41,7 @@ def _reject_bad_json_constant(const_str: str) -> Any:
     raise ValueError(f"Non-finite JSON constant forbidden: {const_str!r}")
 
 
-def _atomic_write_text(path: Path, content: str) -> None:
+def atomic_write_text(path: Path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path: Optional[Path] = None
     try:
@@ -588,7 +588,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             }
         rendered = json.dumps(result, indent=2, ensure_ascii=False) + "\n"
         if args.output is not None:
-            _atomic_write_text(args.output, rendered)
+            atomic_write_text(args.output, rendered)
         sys.stdout.write(rendered)
         return 0 if result["ok"] else 1
 
@@ -612,7 +612,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     )
     rendered = json.dumps(audit, indent=2, ensure_ascii=False) + "\n"
     if args.output is not None:
-        _atomic_write_text(args.output, rendered)
+        atomic_write_text(args.output, rendered)
     sys.stdout.write(rendered)
     return 0 if audit["zero_leakage_verified"] else 1
 

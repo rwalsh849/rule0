@@ -42,7 +42,7 @@ from rule0._spec_analysis import (
     audit_unmapped_source_roots_impl,
     build_spec_context_from_validated,
     group_hazards_by_node as _group_hazards_by_node,
-    match_module_glob,
+    match_module_glob as match_module_glob,
     render_compiled_index,
     render_context_markdown,
     render_hazards_markdown,
@@ -54,7 +54,7 @@ from rule0._spec_brownfield import (
 )
 from rule0._spec_decision_meta import (
     build_reopen_triggers_from_validated,
-    compute_spec_fingerprint,
+    compute_spec_fingerprint as compute_spec_fingerprint,
     record_cli_context_receipts as _record_cli_context_receipts,
     render_reopen_triggers_markdown,
     validate_decision_evidence_refs as _validate_decision_evidence_refs,
@@ -68,8 +68,8 @@ from rule0._spec_parity import (
 )
 from rule0._spec_pending import (
     check_no_pending_fragments_impl,
-    compute_pending_diff_sha256,
-    compute_spec_diff_sha256,
+    compute_pending_diff_sha256 as compute_pending_diff_sha256,
+    compute_spec_diff_sha256 as compute_spec_diff_sha256,
     defrag_pending_fragments_impl,
     elicit_decision_impl,
     render_elicit_decision_markdown,
@@ -77,19 +77,14 @@ from rule0._spec_pending import (
 )
 from rule0._spec_snapshot import (
     add_snapshot_args,
-    compute_spec_tree_sha256,
-    export_sdid_snapshot,
     handle_snapshot_cli,
     load_ledger_outcomes,
     parse_semver,
     validate_snapshot_args,
     validate_snapshot_ledger_if_present,
-    verify_snapshot_ledger,
-    verify_spec_version,
 )
 from rule0._spec_yaml import (
     DEC_FLAT_MAPPING_KEYS,
-    ParsedMarkdownSpec,
     SpecGuardError,
     VALID_BLOCKING_FOR,
     VALID_OPEN_QUESTION_KEYS,

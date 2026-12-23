@@ -11,7 +11,6 @@ Supports:
 from __future__ import annotations
 
 import argparse
-import ast
 import fnmatch
 import glob
 import hashlib
@@ -44,7 +43,6 @@ from rule0._guard_assets import (
     filter_unmapped_new_strict_modules,
     format_claude_hook_response,
     is_claude_hook_payload,
-    is_pre_edit_context_enforced,
     load_turn_baseline,
     normalize_claude_hook_payload,
     resolve_stamp_paths,

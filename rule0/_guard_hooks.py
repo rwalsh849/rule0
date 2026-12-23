@@ -159,10 +159,6 @@ def _tokenize_shell_segment_meta(seg: str) -> Tuple[List[str], List[bool]]:
     return tokens, cmd_substs
 
 
-def _tokenize_shell_segment(seg: str) -> List[str]:
-    return _tokenize_shell_segment_meta(seg)[0]
-
-
 def _split_shell_commands_with_env(
     cmd_line: str,
 ) -> List[Tuple[Dict[str, Optional[str]], List[str], List[bool]]]:

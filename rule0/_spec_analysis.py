@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import ast
 import difflib
-import fnmatch
 import json
 import os
 from pathlib import Path
@@ -31,6 +30,7 @@ from rule0._spec_brownfield import (
     diff_touches_any_spec_prefix,
     is_brownfield_exempt_unspecd_node,
     load_git_base_node_ids,
+    match_module_glob,
     read_worktree_or_git_text,
 )
 from rule0._spec_parity import validate_verification_test_refs
@@ -126,33 +126,6 @@ def render_hazards_markdown(validated: Mapping[str, Any]) -> str:
     return "\n".join(lines).rstrip()
 
 
-
-def _glob_star_repl(match: re.Match[str]) -> str:
-    tok = match.group(0)
-    if tok == r"\*\*/":
-        return r"(?:[^/]+/)*"
-    if tok == r"\*\*":
-        return r".*"
-    if tok == r"\*":
-        return r"[^/]*"
-    return r"[^/]"
-
-
-def match_module_glob(rel_posix: str, pattern: str) -> bool:
-    """Match a repo-relative POSIX path against a glob pattern (`**/`, `/**`, `*`, `?`)."""
-    norm = rel_posix.replace("\\", "/").lstrip("./")
-    pat = pattern.replace("\\", "/").strip().lstrip("./")
-    if not pat:
-        return False
-    if pat.endswith("/**"):
-        prefix = pat[:-3].rstrip("/")
-        return norm == prefix or norm.startswith(prefix + "/")
-    if "**" in pat:
-        regex = "^" + re.sub(r"\\\*\\\*/|\\\*\\\*|\\\*|\\\?", _glob_star_repl, re.escape(pat)) + "$"
-        return bool(re.match(regex, norm))
-    return fnmatch.fnmatch(norm, pat)
-
-
 def _walk_spec_source_files(
     base_dir: Path,
     skip_dirs: Set[str],
@@ -172,10 +145,6 @@ def _walk_spec_source_files(
                 if not cand.is_symlink():
                     found.append(cand)
     return found
-
-
-def _walk_spec_py_files(base_dir: Path, skip_dirs: Set[str]) -> List[Path]:
-    return _walk_spec_source_files(base_dir, skip_dirs, (".py",))
 
 
 def _is_non_package_source_root(root: Path, norm_root: str) -> bool:
