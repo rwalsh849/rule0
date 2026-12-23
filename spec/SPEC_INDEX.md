@@ -8,10 +8,10 @@
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | `cli_entrypoint` | Unified Top-Level CLI & Option A Asset Materializer | `interface` | config_core, guard_engine, spec_engine, ledger_engine, review_pack_engine, queue_tracker, train_engine, worktree_runtime | - | CAP-008 | Provide the unified `rule0` CLI entrypoint (`rule0 --help`, `rule0 --version`, zero-duplication subcommand dispatch) and Option A `rule0 init` / `rule0 sync` asset materialization from bundled wheel resources. |
 | `config_core` | Fail-Closed Config Core | `core` | - | ledger_engine, spec_engine, guard_engine, review_pack_engine, queue_tracker, train_engine, worktree_runtime | CAP-001 | Load and strictly validate `.agents/rule0.json` / `.rule0.json` manifests into immutable typed dataclasses, and provide the zero-dependency Python 3.9->3.12 hook re-exec bootstrap (`rule0/hook_python.py`). |
-| `guard_engine` | Rule 0 AST/Diff Guard & Advisor | `service` | config_core, spec_engine, ledger_engine | review_pack_engine, queue_tracker, train_engine, worktree_runtime | CAP-002 | Enforce deterministic AST/diff invariants, brownfield one-way ratchets, dev-governance air-gap, unit-test timing bloat & inefficiency audits (`rule0/test_audit.py`), external check commands, lifecycle hooks, and read-only `--advise` discovery. |
+| `guard_engine` | Rule 0 AST/Diff Guard & Advisor | `service` | config_core | spec_engine, ledger_engine, review_pack_engine, queue_tracker, train_engine, worktree_runtime | CAP-002 | Enforce deterministic AST/diff invariants, brownfield one-way ratchets, dev-governance air-gap, unit-test timing bloat & inefficiency audits (`rule0/test_audit.py`), external check commands, lifecycle hooks, and read-only `--advise` discovery. |
 | `ledger_engine` | Experiment Ledger & Checkpoint Vault | `data` | - | config_core, spec_engine, guard_engine, review_pack_engine, queue_tracker, train_engine, worktree_runtime | CAP-004 | Maintain append-only finite JSONL experiment ledgers, split-leakage provenance audits (`rule0/split_audit.py`), deterministic Markdown summaries, and SHA-256 integrity-checked checkpoint vaults with zero internal dependencies. |
 | `queue_tracker` | Pluggable Issue Tracker & Work Queue | `service` | config_core | guard_engine, spec_engine, ledger_engine, review_pack_engine, train_engine, worktree_runtime | CAP-005 | Coordinate parallel local and remote workers using normalized issue records, target-file overlap locking, `blocked_by` DAG enforcement, and pluggable GitHub/local/custom backends. |
-| `review_pack_engine` | Commit-Bound 3-Pillar PR Review Pack & Risk Router | `service` | config_core, guard_engine, spec_engine, ledger_engine | queue_tracker, train_engine, worktree_runtime | CAP-009 | Assemble and verify commit-bound 3-pillar PR review receipts (SDID design proof, AST test/hotspot proof, and ledger evaluation proof) with deterministic Tier 0/1/2 risk-tiered review routing and `--verify-receipt` digest validation (`rule0/review_pack.py`, `rule0 review-pack` / `rule0 pr-receipt`). |
+| `review_pack_engine` | Commit-Bound 3-Pillar PR Review Pack & Risk Router | `service` | config_core, guard_engine | spec_engine, ledger_engine, queue_tracker, train_engine, worktree_runtime | CAP-009 | Assemble and verify commit-bound 3-pillar PR review receipts (core Pillar 2 AST test/hotspot proof, Tier 0/1/2 risk-tiered review routing, `--verify-receipt` digest validation, and plugin-contributed Pillar 1 SDID design / Pillar 3 ledger evaluation proofs via `Rule0Plugin.on_review_pack`). |
 | `spec_engine` | SDID Clean-Room Spec Engine | `domain` | config_core, ledger_engine | guard_engine, review_pack_engine, queue_tracker, train_engine, worktree_runtime | CAP-003 | Validate 5-layer clean-room `spec/` repositories plus optional Layer 6 Hazard / FMEA registries (`spec/hazards/HAZ-*.md`), compile deterministic indexes, fold and prune `spec/pending/` delta fragments in Git merge order, elicit pending ADR decisions (`--elicit-decision`), enforce architectural import boundaries and module coverage, and retrieve minimal `--context-for` subgraphs. |
 | `train_engine` | Rolling Integration Train | `service` | config_core | guard_engine, spec_engine, ledger_engine, review_pack_engine, queue_tracker, worktree_runtime | CAP-006 | Run safe `--no-ff` integration train sweeps against a configured integration branch with drift-cap enforcement, validation gates, and automatic rollback on failure. |
 | `worktree_runtime` | Cross-Platform Hook Runtime & Worktrees | `runtime` | config_core | guard_engine, spec_engine, ledger_engine, review_pack_engine, queue_tracker, train_engine | CAP-007 | Provide symlink/junction-safe worktree cleanup preserving shared Git config and fail-safe session start bootstrap. |
@@ -25,7 +25,7 @@
 | `spec/schemas/ledger_row.schema.json` | Experiment Ledger Row Record (ledger.jsonl) | `object` | code_diff_sha256, env_provenance, finding, git_branch, git_commit_sha, git_tree_dirty, hypothesis, metrics, model_artifact_sha256s, notes, outcome, params, phase, run_id, run_kind, schema_version, split_audit, status, suite, timestamp_utc, title |
 | `spec/schemas/locked_checkpoints.schema.json` | Locked Checkpoint Vault Manifest (locked_checkpoints.json) | `object` | locks, schema_version, suite |
 | `spec/schemas/review_receipt.schema.json` | Commit-Bound 3-Pillar PR Review Receipt (review_receipt) | `object` | attention_hotspots, base_ref, diff_sha256, git_head_sha, merge_base_sha, pillar_design, pillar_evaluation, pillar_testing, receipt_sha256, risk_reasons, risk_tier, schema_version |
-| `spec/schemas/rule0_config.schema.json` | Rule 0 Project Configuration Manifest (.agents/rule0.json) | `object` | github_repo, ledger, queue, repo_name, rule0, schema_version, spec, test_audit, train, venv_candidates, worktree |
+| `spec/schemas/rule0_config.schema.json` | Rule 0 Project Configuration Manifest (.agents/rule0.json) | `object` | github_repo, ledger, plugins, queue, repo_name, rule0, schema_version, spec, test_audit, train, venv_candidates, worktree |
 | `spec/schemas/sdid_ack.schema.json` | SDID No-Spec-Change Acknowledgement Manifest (spec/.sdid_ack.json) | `object` | diff_sha256, no_spec_change, nodes, rationale, source_fragments |
 | `spec/schemas/spec_graph.schema.json` | Compiled SDID Spec Graph Index (spec/spec_graph.json) | `object` | anti_specs, capabilities, contracts, coverage, decisions, hazards, nodes, pending_decisions, schema_version, schemas, spec_dir |
 | `spec/schemas/split_audit.schema.json` | Split-Leakage Audit Provenance Block (split_audit) | `object` | audit_sha256, content_hash_overlaps, eval_count, eval_groups, eval_split_manifest_sha256, group_overlaps, hash_algorithm, issues, overlap_samples, perceptual_overlaps, schema_version, train_count, train_groups, train_split_manifest_sha256, zero_leakage_verified |
@@ -35,7 +35,7 @@
 
 | ID | Title | Status | Owner Node | Tier | Schemas | Decisions | Contracts |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `CAP-001` | Fail-Closed Config & Manifest Validation | `active` | `config_core` | `core` | spec/schemas/rule0_config.schema.json | DEC-001, DEC-002, DEC-004, DEC-006, DEC-011, DEC-016, DEC-017, DEC-018 | spec/contracts/CONTRACT-001-plugin-security.md |
+| `CAP-001` | Fail-Closed Config & Manifest Validation | `active` | `config_core` | `core` | spec/schemas/rule0_config.schema.json | DEC-001, DEC-002, DEC-004, DEC-006, DEC-011, DEC-016, DEC-017, DEC-018, DEC-021 | spec/contracts/CONTRACT-001-plugin-security.md |
 | `CAP-002` | Rule 0 AST/Diff Guard, Air-Gap & Non-Intrusive Advisor | `active` | `guard_engine` | `service` | spec/schemas/rule0_config.schema.json | DEC-001, DEC-002, DEC-003, DEC-004, DEC-005, DEC-006, DEC-010, DEC-013, DEC-014, DEC-015, DEC-016, DEC-017, DEC-018, DEC-020 | spec/contracts/CONTRACT-001-plugin-security.md, spec/contracts/CONTRACT-002-release-and-upgrade.md, spec/contracts/CONTRACT-003-ast-invariants.md, spec/contracts/CONTRACT-004-hook-protocols.md |
 | `CAP-003` | Clean-Room SDID Validator, Compiler & Surgical Context Retrieval | `active` | `spec_engine` | `domain` | spec/schemas/rule0_config.schema.json, spec/schemas/sdid_ack.schema.json, spec/schemas/spec_graph.schema.json | DEC-001, DEC-002, DEC-004, DEC-005, DEC-007, DEC-008, DEC-009, DEC-017, DEC-018, DEC-019, DEC-020 | spec/contracts/CONTRACT-005-sdid-frontmatter-and-defrag.md |
 | `CAP-004` | Append-Only Experiment Ledger & Integrity-Checked Checkpoint Vault | `active` | `ledger_engine` | `data` | spec/schemas/env_provenance.schema.json, spec/schemas/ledger_row.schema.json, spec/schemas/locked_checkpoints.schema.json, spec/schemas/split_audit.schema.json | DEC-001, DEC-004, DEC-011 | - |
@@ -69,12 +69,22 @@
 | `DEC-018` | Brownfield spec_first One-Way Unspec'd-Node Ratchet, --advise Readiness Probe, and Provisional Capability Scaffolder | `accepted` | CAP-001, CAP-002, CAP-003 | doc:spec/capabilities/CAP-001.md, doc:spec/capabilities/CAP-002.md, doc:spec/capabilities/CAP-003.md, doc:spec/contracts/CONTRACT-005-sdid-frontmatter-and-defrag.md, doc:standards/SDID.md, issue:169, pr:178, pr:179, test:tests/test_spec_brownfield_ratchet.py | Repositories with hundreds of fine-grained microservice nodes require per-team or per-directory unspecd_node_cap budgets rather than a repository-wide cap plus explicit spec_first_legacy_nodes allowlist; Polyglot non-Python test runners standardize a cross-language AST test-discovery manifest that --scaffold-missing-caps can consume alongside Python tests/test_*.py import matching |
 | `DEC-019` | Structured Tradeoff Matrices, Non-Empirical Evidence Prefixes, Operating Envelopes, and Decision Lineage on DEC-*.md | `accepted` | CAP-003 | doc:spec/capabilities/CAP-003.md, doc:spec/contracts/CONTRACT-005-sdid-frontmatter-and-defrag.md, doc:spec/schemas/spec_graph.schema.json, doc:standards/SDID.md, issue:189, pr:192, pr:193, test:tests/test_spec_dec_019.py | Multi-option hardware/architecture evaluations require numeric scoring weights or multi-dimensional Pareto tables beyond flat {option, status, tradeoffs, rejected_reason} mappings; Downstream audit tooling requires automated cross-node or cross-decision budget-sum aggregation on operating_envelope beyond per-decision flat numeric/unit bounds |
 | `DEC-020` | PreToolUse --context-for Gate, All-Issue-Type Queue Context Injection & --reopen-triggers Export | `accepted` | CAP-002, CAP-003, CAP-005 | doc:spec/capabilities/CAP-002.md, doc:spec/capabilities/CAP-003.md, doc:spec/capabilities/CAP-005.md, doc:spec/contracts/CONTRACT-004-hook-protocols.md, doc:spec/schemas/rule0_config.schema.json, doc:standards/SDID.md, issue:197, pr:198, pr:199, test:tests/test_spec_dec_020.py | Antigravity or Claude Code adds native PreToolUse non-blocking context injection across all file-editing tools without requiring a 1-bounce receipt gate; Cross-language or multi-repo issue trackers require asynchronous background --context-for resolution beyond local subprocess calls in queue create |
+| `DEC-021` | Pure-Stdlib Rule0Plugin Extension Seam, Dual Plugin Discovery & Top-Level plugins Config Passthrough | `accepted` | CAP-001 | doc:spec/architecture/system_graph.json, doc:spec/capabilities/CAP-001.md, doc:spec/contracts/CONTRACT-001-plugin-security.md, doc:spec/schemas/rule0_config.schema.json, issue:211, issue:216, test:tests/test_plugins.py | External plugins require asynchronous or parallel execution ordering guarantees (explicit priority weights or dependency ordering between multiple co-installed plugins) beyond deterministic alphabetical discovery; A non-Python plugin host protocol (JSON-RPC over stdin/stdout) is required so compiled Rust/Go/TypeScript extensions can participate in Rule0Plugin hooks without a Python shim |
 
 ### Decision Lineage & Operating Envelopes
 
 | Decision ID | Extends | Supersedes | Operating Envelope |
 | :--- | :--- | :--- | :--- |
 | `DEC-020` | DEC-015, DEC-016 | - | - |
+| `DEC-021` | DEC-001, DEC-002, DEC-004, DEC-006 | - | - |
+
+### Decision Alternatives & Tradeoffs
+
+| Decision ID | Option | Status | Tradeoffs | Rejected Reason |
+| :--- | :--- | :--- | :--- | :--- |
+| `DEC-021` | Hardcode optional try/except imports of external packages (e.g. try: import sdid) directly inside guard.py and review_pack.py | `rejected` | Quick to wire for one package, but couples rule0 core to a specific external package name and blocks zero-install Git submodule consumers | Violates clean extension-seam stewardship (DEC-006) and breaks zero-install submodule workflows |
+| `DEC-021` | Use pluggy or stevedore for plugin registration | `rejected` | Established ecosystems, but adds third-party runtime dependencies violating DEC-001 zero-dependency 0s startup | Violates DEC-001 pure-stdlib invariant |
+| `DEC-021` | Pure-stdlib Rule0Plugin base class + importlib.metadata.entry_points('rule0.plugins') + repo-confined rule0.plugin_modules + top-level plugins config passthrough | `selected` | Zero third-party dependencies, 0s startup when unused, works identically for pip-installed wheels and zero-install Git submodules, and eliminates lockstep config releases | - |
 
 ## Pending Decisions & Open Questions
 
@@ -151,6 +161,11 @@
 | `DEC-020` | `accepted` | Never introduce a queue_tracker -> spec_engine Python import inside rule0/_queue_spec_first.py or rule0/queue.py (invoke rule0/spec.py via subprocess or keep boundaries clean) |
 | `DEC-020` | `accepted` | Never require bug/fix/ops issues in spec_first mode to author brand-new CAP-* specs when injecting pre-create --context-for context |
 | `DEC-020` | `accepted` | Never silently allow unmapped strict_src_dirs / module_globs source targets in PreToolUse when enforce_pre_edit_context is active (fail closed with [SpecUnmappedTarget]) |
+| `DEC-021` | `accepted` | Never allow rule0.plugin_modules paths to escape repo_root via '..', absolute paths, or symlinks (CONTRACT-001) |
+| `DEC-021` | `accepted` | Never break backwards compatibility for existing .agents/rule0.json manifests omitting 'plugins' or 'rule0.plugin_modules' |
+| `DEC-021` | `accepted` | Never import spec_engine, ledger_engine, or any external plugin package statically inside config_core (rule0/config.py or rule0/plugins.py) |
+| `DEC-021` | `accepted` | Never introduce third-party plugin-loading libraries (pluggy, stevedore) into rule0/plugins.py — stay strictly on Python >= 3.12 stdlib |
+| `DEC-021` | `accepted` | Never silently swallow plugin load failures, missing create_plugin factories, invalid plugin names, or duplicate plugin registrations |
 
 ## Historical PR / Issue Reconstruction Traceability
 
@@ -180,6 +195,10 @@
 | `issue` | `184` | CAP-008 | - |
 | `issue` | `189` | CAP-003 | DEC-019 |
 | `issue` | `197` | CAP-002, CAP-003, CAP-005 | DEC-020 |
+| `issue` | `211` | CAP-001 | DEC-021 |
+| `issue` | `212` | CAP-002, CAP-003 | - |
+| `issue` | `213` | CAP-009 | - |
+| `issue` | `216` | CAP-001 | DEC-021 |
 | `issue` | `30` | CAP-004 | - |
 | `issue` | `34` | CAP-003 | - |
 | `issue` | `35` | CAP-002 | - |

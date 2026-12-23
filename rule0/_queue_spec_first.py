@@ -15,6 +15,7 @@ import sys
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 from rule0.config import DEFAULT_MODULE_COVERAGE_IGNORE_GLOBS, DEFAULT_SPEC_SOURCE_EXTENSIONS, ProjectConfig
+from rule0.plugins import PluginLoadError, resolve_plugin_spec_cli
 from rule0.tracker import WorkQueueError
 
 _TARGET_PATH_RE = re.compile(r"`([^`\n]+)`")
@@ -696,10 +697,17 @@ def _invoke_spec_context_cli(
     *,
     cfg: ProjectConfig,
 ) -> Tuple[Optional[Dict[str, Any]], List[str]]:
-    spec_script = Path(__file__).resolve().with_name("spec.py")
+    try:
+        spec_cli_prefix = resolve_plugin_spec_cli(repo_root, cfg)
+    except PluginLoadError as exc:
+        return None, [f"[SpecContextQuery] Failed loading spec CLI plugin: {exc}"]
+    if not spec_cli_prefix:
+        spec_script = Path(__file__).resolve().with_name("spec.py")
+        if not spec_script.is_file():
+            return None, ["[SpecContextQuery] No SDID spec CLI provider available"]
+        spec_cli_prefix = (sys.executable, str(spec_script))
     cmd: List[str] = [
-        sys.executable,
-        str(spec_script),
+        *spec_cli_prefix,
         "--repo-root",
         str(repo_root),
         "--spec-dir",

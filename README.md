@@ -45,6 +45,7 @@ If your team already uses **OpenSpec**, **GitHub Spec Kit**, or **BMAD** to auth
 | :--- | :--- | :--- |
 | **Level 1** | `cli.py` | Unified `rule0` CLI entrypoint (`init`, `sync`, 1-line `verify`, `upgrade-notes`, `quota-audit`, `guard`/`check`, and subcommand dispatch) |
 | **Level 1** | `config.py` | Fail-closed `.agents/rule0.json` loader & schema contract |
+| **Level 1** | `plugins.py` | Pure-stdlib `Rule0Plugin` extension seam (`rule0.plugins` entry points & repo-confined `plugin_modules`) |
 | **Level 1** | `hook_python.py` | Python 3.9 → 3.12 re-exec bootstrap for hook environments |
 | **Level 1** | `guard.py` | AST/diff Rule 0 guard, air-gap, brownfield ratchets, `--baseline-report`, `--advise` |
 | **Level 1** | `test_audit.py` | Unit-test timing budgets, JUnit XML ingestion, baseline ratchet, static anti-patterns |
