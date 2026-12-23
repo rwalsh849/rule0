@@ -1,0 +1,756 @@
+"""AST cache, file walking, brownfield baseline report, and `--advise` probes for `rule0.guard`.
+
+Pure Python standard library; depends only on `rule0.config`, `rule0._guard_assets`,
+`rule0._guard_ast`, and `rule0._spec_brownfield` (plus lazy `rule0.ledger`).
+"""
+
+from __future__ import annotations
+
+import glob
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import sys
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+
+from rule0._guard_assets import advise_leaf_spec_doc_bloat
+from rule0._guard_ast import scan_python_file
+from rule0._spec_brownfield import build_spec_first_unspecd_advice
+from rule0.config import DEFAULT_SKIP_DIRS, ProjectConfig, load_config
+
+_AST_CACHE_VERSION = 6
+_AUX_SCAN_DIRS: frozenset[str] = frozenset({"tests", "test", "docs", "doc", "examples", "benchmarks"})
+_BASELINE_INFRA_SKIP_DIRS: frozenset[str] = frozenset(
+    {".git", "__pycache__", "node_modules", ".venv", "venv", ".local_env", ".pytest_cache", ".mypy_cache", ".next", "build", "dist"}
+)
+_NOQA_RE = re.compile(r"#\s*noqa\s*:", re.IGNORECASE)
+_POLYGLOT_SOURCE_EXTS: Tuple[str, ...] = (".ts", ".tsx", ".go", ".rs", ".java", ".kt")
+_AGENTS_MD_ADVISE_BYTES = 8000
+_AGENTS_MD_ADVISE_FENCES = 3
+
+
+def resolve_git_dir(repo_root: Path) -> Optional[Path]:
+    git_entry = Path(repo_root) / ".git"
+    if git_entry.is_dir():
+        return git_entry
+    if git_entry.is_file():
+        lines = git_entry.read_text(encoding="utf-8", errors="replace").splitlines()
+        if lines and lines[0].strip().lower().startswith("gitdir:"):
+            raw_dir = lines[0].split(":", 1)[1].strip()
+            cand = Path(raw_dir)
+            if not cand.is_absolute():
+                cand = (Path(repo_root) / cand).resolve()
+            if cand.exists():
+                return cand
+    return None
+
+
+def is_link_or_junction(path: Path) -> bool:
+    if path.is_symlink():
+        return True
+    try:
+        st = os.lstat(path)
+        attrs = getattr(st, "st_file_attributes", 0)
+        return bool(attrs & 0x0400)
+    except OSError:
+        return False
+
+
+def walk_py_files(base_dir: Path, skip_dirs: Set[str]) -> List[Path]:
+    root = Path(base_dir)
+    if not root.is_dir():
+        return []
+    out: List[Path] = []
+    for dirpath, dirs, files in os.walk(root, followlinks=False):
+        cur_dir = Path(dirpath)
+        dirs[:] = sorted(d for d in dirs if d not in skip_dirs and not is_link_or_junction(cur_dir / d))
+        for fname in sorted(files):
+            if fname.endswith(".py"):
+                fp = cur_dir / fname
+                if not is_link_or_junction(fp):
+                    out.append(fp)
+    return sorted(out)
+
+
+def iter_agents_md_files(repo_root: Path, skip_dirs: Set[str]) -> List[Path]:
+    """Return every `AGENTS.md` file under ``repo_root`` outside skipped directories."""
+    root = Path(repo_root).resolve()
+    out: List[Path] = []
+    for dirpath, dirs, files in os.walk(root, followlinks=False):
+        cur_dir = Path(dirpath)
+        dirs[:] = sorted(d for d in dirs if d not in skip_dirs and not is_link_or_junction(cur_dir / d))
+        for fname in sorted(files):
+            if fname == "AGENTS.md":
+                out.append(cur_dir / fname)
+    return sorted(out)
+
+
+def find_dockerfiles(root: Path, skip_dirs: Optional[Set[str]] = None) -> List[str]:
+    """Return sorted repo-relative paths of all `Dockerfile` / `Dockerfile.*` files (pruning `skip_dirs`)."""
+    eff_skip = set(DEFAULT_SKIP_DIRS) if skip_dirs is None else set(skip_dirs)
+    dockerfiles: List[str] = []
+    for cur_root, dirs, files in os.walk(root):
+        cur_dir = Path(cur_root)
+        dirs[:] = sorted(d for d in dirs if d not in eff_skip and not is_link_or_junction(cur_dir / d))
+        for fname in sorted(files):
+            if (fname == "Dockerfile" or fname.startswith("Dockerfile.")) and not fname.endswith(".dockerignore"):
+                dockerfiles.append((cur_dir / fname).relative_to(root).as_posix())
+    return dockerfiles
+
+
+def _guard_cache_key(cfg: ProjectConfig) -> str:
+    h = hashlib.sha256()
+    h.update(Path(__file__).read_bytes())
+    guard_mod_path = Path(__file__).with_name("guard.py")
+    if guard_mod_path.is_file():
+        h.update(guard_mod_path.read_bytes())
+    ast_mod_path = Path(__file__).with_name("_guard_ast.py")
+    if ast_mod_path.is_file():
+        h.update(ast_mod_path.read_bytes())
+    cfg_mod_path = Path(__file__).with_name("config.py")
+    if cfg_mod_path.is_file():
+        h.update(cfg_mod_path.read_bytes())
+    if cfg.config_path and cfg.config_path.is_file():
+        h.update(cfg.config_path.read_bytes())
+    return h.hexdigest()
+
+
+def _resolve_ast_cache_path(repo_root: Path) -> Optional[Path]:
+    git_dir = resolve_git_dir(repo_root)
+    if git_dir is not None:
+        return git_dir / "rule0_ast_cache.json"
+    return None
+
+
+def _file_sig(path: Path) -> List[int]:
+    st = path.stat()
+    return [int(st.st_mtime_ns), int(st.st_size)]
+
+
+def _load_ast_cache(cache_path: Optional[Path], cache_key: str) -> Tuple[Dict[str, Any], bool]:
+    if cache_path is None or not cache_path.is_file():
+        return {}, False
+    try:
+        doc = json.loads(cache_path.read_text(encoding="utf-8"))
+        if (
+            isinstance(doc, dict)
+            and doc.get("version") == _AST_CACHE_VERSION
+            and doc.get("cache_key") == cache_key
+            and doc.get("python_version") == list(sys.version_info[:2])
+            and isinstance(doc.get("files"), dict)
+        ):
+            return dict(doc["files"]), True
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        sys.stderr.write(f"WARNING: ignoring unreadable/corrupt AST cache {cache_path}: {exc}\n")
+        return {}, False
+    return {}, False
+
+
+def _save_ast_cache(cache_path: Optional[Path], cache_key: str, files_map: Dict[str, Any]) -> None:
+    if cache_path is None:
+        return
+    try:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = cache_path.with_name(f"{cache_path.name}.tmp.{os.getpid()}")
+        payload = {
+            "version": _AST_CACHE_VERSION,
+            "python_version": list(sys.version_info[:2]),
+            "cache_key": cache_key,
+            "files": files_map,
+        }
+        tmp_path.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
+        os.replace(tmp_path, cache_path)
+    except OSError:
+        pass
+
+
+def is_under_any_dir(fp: Path, repo_root: Path, dir_relpaths: Sequence[str]) -> bool:
+    for raw in dir_relpaths:
+        base = (repo_root / raw).resolve()
+        if fp == base or fp.is_relative_to(base):
+            return True
+    return False
+
+
+def collect_ast_category_findings(
+    root: Path,
+    cfg: ProjectConfig,
+    *,
+    use_cache: bool,
+) -> Tuple[List[str], Dict[str, List[Tuple[str, str]]], List[str]]:
+    r0 = cfg.rule0
+    skip_dirs = set(r0.skip_dirs)
+    syntax_violations: List[str] = []
+    by_category: Dict[str, List[Tuple[str, str]]] = {
+        "broad_except": [],
+        "silent_swallower": [],
+        "auto_default": [],
+        "private_import": [],
+        "hardcoded_path": [],
+        "runtime_airgap": [],
+        "subprocess_timeout": [],
+    }
+
+    cache_enabled = bool(use_cache and r0.use_ast_cache)
+    cache_path = _resolve_ast_cache_path(root) if cache_enabled else None
+    cache_key = _guard_cache_key(cfg) if cache_enabled else ""
+    cached_files, cache_loaded = _load_ast_cache(cache_path, cache_key) if cache_enabled else ({}, False)
+    next_cache: Dict[str, Any] = {}
+
+    seen_files: Set[Path] = set()
+    py_files: List[Path] = []
+    for raw_dir in r0.scan_dirs:
+        base = (root / raw_dir).resolve()
+        if base.is_file() and base.suffix == ".py":
+            if base not in seen_files:
+                seen_files.add(base)
+                py_files.append(base)
+        elif base.is_dir():
+            for fp in walk_py_files(base, skip_dirs):
+                if fp not in seen_files:
+                    seen_files.add(fp)
+                    py_files.append(fp)
+
+    scanned_rels: List[str] = []
+    for fp in sorted(py_files):
+        rel = fp.relative_to(root).as_posix()
+        scanned_rels.append(rel)
+        in_strict_src = is_under_any_dir(fp, root, r0.strict_src_dirs)
+        sig = _file_sig(fp)
+        cached = cached_files.get(rel)
+        if cache_enabled and isinstance(cached, dict) and cached.get("sig") == sig and cached.get("strict") == in_strict_src:
+            res = cached["res"]
+        else:
+            try:
+                res = scan_python_file(fp, rel, in_strict_src=in_strict_src, cfg=cfg)
+            except SyntaxError as exc:
+                syntax_violations.append(f"[SyntaxError] {rel}:{exc.lineno}: {exc.msg}")
+                continue
+        next_cache[rel] = {"sig": sig, "strict": in_strict_src, "res": res}
+
+        if r0.check_broad_except:
+            for item in res["broad"]:
+                by_category["broad_except"].append(
+                    (
+                        rel,
+                        f"[BroadExcept] {item['file']}:{item['line']} unannotated `{item['handler']}` -> `{item['body_preview']}`",
+                    )
+                )
+        if r0.check_data_swallowers:
+            for item in res["data_swallow"]:
+                by_category["silent_swallower"].append(
+                    (
+                        rel,
+                        f"[SilentSwallower] {item['file']}:{item['line']} `{item['handler']}` -> `{item['body_preview']}`",
+                    )
+                )
+        if r0.check_auto_defaults:
+            for item in res["auto_defaults"]:
+                by_category["auto_default"].append(
+                    (
+                        rel,
+                        f"[AutoDefault] {item['file']}:{item['line']} `{item['func']}({item['param']}='auto')`",
+                    )
+                )
+        if r0.check_private_imports:
+            for item in res["priv_imports"]:
+                by_category["private_import"].append(
+                    (
+                        rel,
+                        f"[PrivateImport] {item['file']}:{item['line']} `from {item['module']} import {item['symbol']}`",
+                    )
+                )
+        if r0.check_hardcoded_paths_in_src:
+            for item in res["hardcoded_paths"]:
+                by_category["hardcoded_path"].append(
+                    (
+                        rel,
+                        f"[HardcodedPath] {item['file']}:{item['line']} literal `{item['literal']!r}`",
+                    )
+                )
+        if r0.check_runtime_airgap:
+            for item in res.get("runtime_airgap", ()):
+                by_category["runtime_airgap"].append(
+                    (
+                        rel,
+                        f"[RuntimeAirgap] {item['file']}:{item['line']} production code must not import dev-governance package (`{item['stmt']}`)",
+                    )
+                )
+        if r0.check_subprocess_timeout:
+            for item in res.get("subprocess_timeouts", ()):
+                by_category["subprocess_timeout"].append(
+                    (
+                        rel,
+                        f"[SubprocessNoTimeout] {item['file']}:{item['line']} `{item.get('call', 'subprocess.run')}()` must specify an explicit finite `timeout=`",
+                    )
+                )
+
+    if cache_enabled and (not cache_loaded or next_cache != cached_files):
+        _save_ast_cache(cache_path, cache_key, next_cache)
+
+    return syntax_violations, by_category, scanned_rels
+
+
+def _count_py_files_in_dir(base_dir: Path) -> int:
+    count = 0
+    for dirpath, dirnames, filenames in os.walk(base_dir, followlinks=False):
+        cur_dir = Path(dirpath)
+        dirnames[:] = sorted(
+            d for d in dirnames if d not in _BASELINE_INFRA_SKIP_DIRS and not is_link_or_junction(cur_dir / d)
+        )
+        for fn in filenames:
+            if fn.endswith(".py") and not is_link_or_junction(cur_dir / fn):
+                count += 1
+    return count
+
+
+def _collect_skipped_python_dirs(root: Path, scan_dirs: Sequence[str], skip_dirs: Set[str]) -> Dict[str, int]:
+    """Return sorted ``{rel_dir: py_count}`` for skipped dirs under ``scan_dirs`` containing ``.py`` files."""
+    if not skip_dirs:
+        return {}
+    counts: Dict[str, int] = {}
+    seen_dirs: Set[Path] = set()
+    for raw_dir in scan_dirs:
+        base = (root / raw_dir).resolve()
+        if not base.is_dir():
+            continue
+        if base.is_relative_to(root) and any(p in _BASELINE_INFRA_SKIP_DIRS for p in base.relative_to(root).parts):
+            continue
+        for dirpath, dirs, _files in os.walk(base, followlinks=False):
+            cur_dir = Path(dirpath)
+            kept: List[str] = []
+            for d in sorted(dirs):
+                if d in _BASELINE_INFRA_SKIP_DIRS:
+                    continue
+                sub = cur_dir / d
+                if is_link_or_junction(sub):
+                    continue
+                if d in skip_dirs:
+                    resolved = sub.resolve()
+                    if resolved not in seen_dirs:
+                        seen_dirs.add(resolved)
+                        py_count = _count_py_files_in_dir(sub)
+                        if py_count > 0:
+                            try:
+                                rel = resolved.relative_to(root).as_posix()
+                            except ValueError:
+                                rel = str(resolved)
+                            counts[rel] = py_count
+                else:
+                    kept.append(d)
+            dirs[:] = kept
+    return dict(sorted(counts.items()))
+
+
+def _dir_contains_python_file(base_dir: Path, skip_dirs: Set[str]) -> bool:
+    for dirpath, dirnames, filenames in os.walk(base_dir, followlinks=False):
+        dirnames[:] = sorted(
+            d for d in dirnames if d not in skip_dirs and not (Path(dirpath) / d).is_symlink()
+        )
+        for fn in filenames:
+            if fn.endswith(".py") and not (Path(dirpath) / fn).is_symlink():
+                return True
+    return False
+
+
+def _discover_unscanned_python_dirs(root: Path, skip_dirs: Set[str]) -> List[str]:
+    """Discover top-level Python source roots when configured ``scan_dirs`` matched 0 files."""
+    eff_skip = skip_dirs | _BASELINE_INFRA_SKIP_DIRS
+    found: List[str] = []
+    has_root_py = False
+    for entry in sorted(root.iterdir(), key=lambda p: p.name):
+        name = entry.name
+        if name.startswith(".") or name in eff_skip or entry.is_symlink():
+            continue
+        if entry.is_file() and name.endswith(".py"):
+            has_root_py = True
+        elif entry.is_dir() and _dir_contains_python_file(entry, eff_skip):
+            found.append(name)
+    if has_root_py:
+        found.insert(0, ".")
+    non_aux = [d for d in found if d not in _AUX_SCAN_DIRS]
+    return non_aux if non_aux else found
+
+
+def build_brownfield_baseline_report(
+    repo_root: Path,
+    *,
+    config: Optional[ProjectConfig] = None,
+) -> Dict[str, Any]:
+    """Read-only brownfield onboarding baseline: counts, clean modules, and suggested one-way ratchet config."""
+    root = Path(repo_root).resolve()
+    cfg = config if config is not None else load_config(root)
+    r0 = cfg.rule0
+    if sys.version_info[:2] < r0.min_python_version:
+        raise RuntimeError(
+            f"rule0 guard requires Python >= {r0.min_python_version[0]}.{r0.min_python_version[1]} "
+            f"(configured in rule0.min_python_version); running {sys.version_info[0]}.{sys.version_info[1]}."
+        )
+
+    syntax_violations, by_category, scanned_rels = collect_ast_category_findings(root, cfg, use_cache=False)
+    counts_by_category = {cat: len(items) for cat, items in by_category.items()}
+
+    dirty_files: Dict[str, Dict[str, int]] = {}
+    flagged_lines_by_file: Dict[str, Set[int]] = {}
+    for cat, items in by_category.items():
+        for rel, msg in items:
+            dirty_files.setdefault(rel, {})
+            dirty_files[rel][cat] = dirty_files[rel].get(cat, 0) + 1
+            prefix = f"] {rel}:"
+            idx = msg.find(prefix)
+            if idx != -1:
+                line_token = msg[idx + len(prefix) :].split(" ", 1)[0]
+                if line_token.isdigit():
+                    flagged_lines_by_file.setdefault(rel, set()).add(int(line_token))
+
+    noqa_flagged_lines: List[str] = []
+    for rel, line_nos in sorted(flagged_lines_by_file.items()):
+        fp = (root / rel).resolve()
+        try:
+            src_lines = fp.read_text(encoding="utf-8-sig", errors="replace").splitlines()
+        except OSError:
+            continue
+        for ln in sorted(line_nos):
+            if 1 <= ln <= len(src_lines) and _NOQA_RE.search(src_lines[ln - 1]):
+                noqa_flagged_lines.append(f"{rel}:{ln}")
+
+    clean_files = [rel for rel in scanned_rels if rel not in dirty_files]
+    skipped_dirs = _collect_skipped_python_dirs(root, r0.scan_dirs, set(r0.skip_dirs))
+
+    # Identify clean parent directories (at depth <= 2) whose scanned files all have 0 violations
+    dir_files: Dict[str, List[str]] = {}
+    for rel in scanned_rels:
+        parts = rel.split("/")
+        if len(parts) >= 3:
+            key = "/".join(parts[:2])
+        elif len(parts) == 2:
+            key = parts[0]
+        else:
+            key = rel
+        dir_files.setdefault(key, []).append(rel)
+    suggested_locked_clean = sorted(
+        key for key, flist in dir_files.items() if all(f not in dirty_files for f in flist)
+    )
+
+    suggested_caps = {cat: cnt for cat, cnt in counts_by_category.items() if cnt > 0}
+    tighten_opportunities = {
+        cat: {"configured_cap": cap, "actual_count": counts_by_category.get(cat, 0)}
+        for cat, cap in r0.ratchet_caps.items()
+        if counts_by_category.get(cat, 0) < cap
+    }
+
+    warnings: List[str] = []
+    suggested_scan_dirs: List[str] = []
+    if not scanned_rels:
+        suggested_scan_dirs = _discover_unscanned_python_dirs(root, set(r0.skip_dirs))
+        if suggested_scan_dirs:
+            warnings.append(
+                f"0 Python files scanned under configured rule0.scan_dirs={list(r0.scan_dirs)}, "
+                f"but Python files exist under {suggested_scan_dirs}. "
+                "Configure `rule0.scan_dirs` and `rule0.strict_src_dirs` in `.agents/rule0.json`."
+            )
+
+    migration_hints: List[str] = []
+    if noqa_flagged_lines:
+        sample = ", ".join(noqa_flagged_lines[:5])
+        if len(noqa_flagged_lines) > 5:
+            sample += f" (+{len(noqa_flagged_lines) - 5} more)"
+        migration_hints.append(
+            f"{len(noqa_flagged_lines)} flagged line(s) already carry `# noqa:` ({sample}); "
+            "Rule 0 does NOT waive `# noqa:` — fix the issue or annotate intentional exceptions with `# rule0-ok: <reason>`."
+        )
+
+    probes_path = (root / r0.domain_probes_doc).resolve()
+    return {
+        "repo_root": str(root),
+        "configured_scan_dirs": list(r0.scan_dirs),
+        "suggested_scan_dirs": suggested_scan_dirs,
+        "skipped_dirs": skipped_dirs,
+        "warnings": warnings,
+        "migration_hints": migration_hints,
+        "noqa_flagged_lines": noqa_flagged_lines,
+        "total_files_scanned": len(scanned_rels),
+        "clean_file_count": len(clean_files),
+        "dirty_file_count": len(dirty_files),
+        "syntax_errors": syntax_violations,
+        "counts_by_category": counts_by_category,
+        "violations_by_file": dict(sorted(dirty_files.items())),
+        "suggested_locked_clean_paths": suggested_locked_clean,
+        "suggested_ratchet_caps": suggested_caps,
+        "configured_ratchet_caps": dict(r0.ratchet_caps),
+        "tighten_opportunities": tighten_opportunities,
+        "domain_probes_doc": r0.domain_probes_doc,
+        "domain_probes_exists": probes_path.is_file(),
+    }
+
+
+def _find_polyglot_extensions(root: Path, cfg: ProjectConfig) -> List[str]:
+    skip_dirs = set(cfg.rule0.skip_dirs)
+    found: Set[str] = set()
+    wanted = set(_POLYGLOT_SOURCE_EXTS)
+    search_dirs: List[str] = []
+    for raw in (*cfg.rule0.scan_dirs, *cfg.rule0.strict_src_dirs):
+        if raw not in search_dirs:
+            search_dirs.append(raw)
+    for raw_dir in search_dirs:
+        base = (root / raw_dir).resolve()
+        if not base.exists():
+            continue
+        if base.is_file():
+            ext = base.suffix.lower()
+            if ext in wanted:
+                found.add(ext)
+            continue
+        for dirpath, dirs, files in os.walk(base, followlinks=False):
+            cur_dir = Path(dirpath)
+            dirs[:] = sorted(d for d in dirs if d not in skip_dirs and not is_link_or_junction(cur_dir / d))
+            for fname in sorted(files):
+                ext = Path(fname).suffix.lower()
+                if ext in wanted:
+                    found.add(ext)
+                    if found == wanted:
+                        return sorted(found)
+    return sorted(found)
+
+
+def build_adoption_advice(
+    repo_root: Path,
+    *,
+    config: Optional[ProjectConfig] = None,
+) -> Dict[str, Any]:
+    """Read-only, non-intrusive advisor surfacing newly applicable `rule0` capabilities."""
+    root = Path(repo_root).resolve()
+    cfg = config if config is not None else load_config(root)
+    r0 = cfg.rule0
+    skip_dirs = set(r0.skip_dirs)
+    recommendations: List[Dict[str, Any]] = []
+
+    # 1. Container air-gap check
+    if not r0.check_dockerignore_airgap:
+        dockerfiles = find_dockerfiles(root, skip_dirs=skip_dirs)
+        if dockerfiles:
+            sample = ", ".join(dockerfiles[:3])
+            recommendations.append(
+                {
+                    "id": "dockerignore_airgap",
+                    "level": 1,
+                    "reason": f"Dockerfile(s) ({sample}) detected while rule0.check_dockerignore_airgap is false.",
+                    "suggestion": "Set `rule0.check_dockerignore_airgap: true` and exclude `.rule0`, `.agents`, and `docs/agents` in `.dockerignore`.",
+                }
+            )
+
+    # 2. Zero-file cold-scan & brownfield ratchet tightening opportunities
+    baseline = build_brownfield_baseline_report(root, config=cfg)
+    if baseline.get("total_files_scanned", 0) == 0 and baseline.get("suggested_scan_dirs"):
+        sug_dirs = baseline["suggested_scan_dirs"]
+        recommendations.append(
+            {
+                "id": "configure_scan_dirs",
+                "level": 1,
+                "reason": (
+                    f"0 Python files scanned under rule0.scan_dirs={baseline['configured_scan_dirs']}, "
+                    f"but Python files exist under {sug_dirs}."
+                ),
+                "suggestion": f"Set `rule0.scan_dirs` and `rule0.strict_src_dirs` in `.agents/rule0.json` to {sug_dirs}.",
+                "suggested_scan_dirs": sug_dirs,
+            }
+        )
+    if r0.ratchet_caps:
+        tighten = baseline.get("tighten_opportunities") or {}
+        if tighten:
+            recommendations.append(
+                {
+                    "id": "ratchet_tighten",
+                    "level": 1,
+                    "reason": f"Existing ratchet_caps can be tightened: {tighten}",
+                    "suggestion": "Lower `rule0.ratchet_caps` to actual counts (and delete keys that reached 0).",
+                    "tighten_opportunities": tighten,
+                }
+            )
+
+    # 3. Thin-Router AGENTS.md bloat check (soft warning below 24KB hard cap)
+    bloated_agents: List[Dict[str, Any]] = []
+    for am in iter_agents_md_files(root, skip_dirs):
+        raw_text = am.read_text(encoding="utf-8", errors="replace")
+        size_bytes = len(raw_text.encode("utf-8"))
+        fence_count = sum(1 for ln in raw_text.splitlines() if ln.strip().startswith("```")) // 2
+        if size_bytes > _AGENTS_MD_ADVISE_BYTES or fence_count >= _AGENTS_MD_ADVISE_FENCES:
+            bloated_agents.append(
+                {
+                    "file": am.relative_to(root).as_posix(),
+                    "bytes": size_bytes,
+                    "fenced_blocks": fence_count,
+                }
+            )
+    if bloated_agents:
+        recommendations.append(
+            {
+                "id": "agents_md_bloat",
+                "level": 1,
+                "reason": f"Large or playbook-heavy AGENTS.md file(s) detected: {bloated_agents}",
+                "suggestion": "Adopt the Thin-Router pattern (`examples/agents-md/minimal-root-AGENTS.md`): keep 1-line stop-rules and `<trigger> -> <pointer>` rows, moving inline playbooks into `docs/agents/` or `.rule0/`.",
+                "files": bloated_agents,
+            }
+        )
+
+    # 4. Polyglot extensibility
+    polyglot_exts = _find_polyglot_extensions(root, cfg)
+    if polyglot_exts and cfg.spec.source_extensions == (".py",) and not r0.extra_check_commands:
+        recommendations.append(
+            {
+                "id": "polyglot_extensibility",
+                "level": 1,
+                "reason": f"Non-Python source file(s) detected ({polyglot_exts}) with default Python-only settings.",
+                "suggestion": "Wire native linters via `rule0.extra_check_commands` (e.g. `[\"npx\", \"tsc\", \"--noEmit\"]`, `[\"golangci-lint\", \"run\"]`, `[\"cargo\", \"clippy\"]`) and optionally set `spec.source_extensions`.",
+                "extensions": polyglot_exts,
+            }
+        )
+
+    # 5. SDID module coverage drift gate
+    spec_dir = (root / cfg.spec.spec_dir).resolve()
+    graph_path = spec_dir / "architecture" / "system_graph.json"
+    if graph_path.is_file() and not cfg.spec.enforce_module_coverage:
+        try:
+            graph_doc = json.loads(graph_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            graph_doc = {}
+            recommendations.append(
+                {
+                    "id": "sdid_system_graph_corrupt",
+                    "level": 2,
+                    "reason": f"Failed parsing {graph_path.relative_to(root).as_posix()}: {exc}",
+                    "suggestion": "Run `rule0/spec.py --check` to diagnose and fix the corrupt system_graph.json.",
+                }
+            )
+        nodes = graph_doc.get("nodes") if isinstance(graph_doc, dict) else ()
+        has_globs = any(isinstance(n, dict) and bool(n.get("module_globs")) for n in (nodes or ()))
+        if has_globs:
+            recommendations.append(
+                {
+                    "id": "sdid_module_coverage",
+                    "level": 2,
+                    "reason": "system_graph.json declares `module_globs` while `spec.enforce_module_coverage` is false.",
+                    "suggestion": "Enable `spec.enforce_module_coverage: true` (and optionally `spec.require_spec_touch_on_new_module: true`) to prevent unmapped module drift.",
+                }
+            )
+
+    # 6. SDID ledger verification wiring & leaf-doc bloat nudge
+    ledger_path = (root / cfg.ledger.default_ledger_relpath).resolve()
+    if spec_dir.is_dir() and ledger_path.is_file() and not cfg.spec.ledger_paths:
+        recommendations.append(
+            {
+                "id": "sdid_ledger_verify",
+                "level": 2,
+                "reason": f"Both `{cfg.spec.spec_dir}/` and `{cfg.ledger.default_ledger_relpath}` exist, but `spec.ledger_paths` is empty.",
+                "suggestion": "Configure `spec.ledger_paths` so `rule0/spec.py --verify-ledger` validates ADR evidence references automatically.",
+            }
+        )
+    leaf_bloat_rec = advise_leaf_spec_doc_bloat(root, cfg)
+    if leaf_bloat_rec is not None:
+        recommendations.append(leaf_bloat_rec)
+    unspecd_rec = build_spec_first_unspecd_advice(root, cfg)
+    if unspecd_rec is not None:
+        recommendations.append(unspecd_rec)
+
+    # 7. Suspicious metric jump advisory (possible split leakage)
+    discovered_ledgers = discover_ledger_files(root, cfg)
+    if discovered_ledgers:
+        from rule0.ledger import detect_suspicious_metric_jumps
+
+        jump_msgs: List[str] = []
+        for lp in discovered_ledgers:
+            try:
+                jump_msgs.extend(
+                    detect_suspicious_metric_jumps(lp, jump_threshold_pp=cfg.ledger.jump_warning_pp)
+                )
+            except (OSError, UnicodeDecodeError, ValueError, json.JSONDecodeError) as exc:
+                recommendations.append(
+                    {
+                        "id": "ledger_corrupt",
+                        "level": 2,
+                        "reason": f"Failed reading ledger {lp.relative_to(root).as_posix()}: {exc}",
+                        "suggestion": "Run `rule0/ledger.py --ledger <path> --verify` to diagnose corrupt ledger rows.",
+                    }
+                )
+        if jump_msgs:
+            suffix = f" (+{len(jump_msgs) - 1} more)" if len(jump_msgs) > 1 else ""
+            recommendations.append(
+                {
+                    "id": "ledger_metric_jump",
+                    "level": 2,
+                    "reason": f"{jump_msgs[0]}{suffix}",
+                    "advisories": jump_msgs,
+                    "suggestion": "Run `rule0-split-audit` against train/eval manifests and lock `train_groups` on promoted checkpoints.",
+                }
+            )
+        if cfg.ledger.default_markdown_relpath and not (root / cfg.ledger.default_markdown_relpath).is_file():
+            recommendations.append(
+                {
+                    "id": "ledger_markdown_summary",
+                    "level": 2,
+                    "reason": (
+                        f"Experiment ledger(s) found but configured summary `{cfg.ledger.default_markdown_relpath}` is missing."
+                    ),
+                    "suggestion": (
+                        f"Render a deterministic summary with `rule0-ledger --ledger <path> --render-markdown {cfg.ledger.default_markdown_relpath}`."
+                    ),
+                }
+            )
+
+    # 8. Unit-test timing bloat & inefficiency audit
+    if cfg.test_audit.max_total_seconds is None and cfg.test_audit.max_test_seconds is None:
+        test_file_count = 0
+        for rel_td in cfg.test_audit.test_dirs:
+            td_path = (root / rel_td).resolve()
+            if not td_path.is_dir():
+                continue
+            for cur_root, dirs, files in os.walk(td_path):
+                cur_dir = Path(cur_root)
+                dirs[:] = sorted(d for d in dirs if d not in skip_dirs and not is_link_or_junction(cur_dir / d))
+                for fname in files:
+                    if fname.startswith("test_") or fname.endswith(("_test.py", ".test.ts", ".test.tsx", ".spec.ts", ".spec.tsx", "_test.go")):
+                        test_file_count += 1
+        if test_file_count >= 5:
+            recommendations.append(
+                {
+                    "id": "test_timing_audit",
+                    "level": 1,
+                    "reason": f"{test_file_count} test files detected without configured `test_audit` timing budgets.",
+                    "suggestion": "Add `test_audit` (`max_total_seconds`, `max_test_seconds`, or `baseline_path`) to `.agents/rule0.json` and run `rule0-test-audit` (`--run-unittest` or polyglot `--junit-xml`) with `--check-static` in CI.",
+                }
+            )
+
+    return {
+        "repo_root": str(root),
+        "recommendation_count": len(recommendations),
+        "recommendations": recommendations,
+    }
+
+
+def discover_ledger_files(root: Path, cfg: ProjectConfig) -> List[Path]:
+    found: List[Path] = []
+    seen: Set[Path] = set()
+    root_res = root.resolve()
+
+    def _add_if_inside(cand: Path) -> None:
+        resolved = cand.resolve()
+        try:
+            resolved.relative_to(root_res)
+        except ValueError:
+            return
+        if resolved.is_file() and resolved not in seen:
+            seen.add(resolved)
+            found.append(resolved)
+
+    for pattern in cfg.spec.ledger_paths:
+        if Path(pattern).is_absolute():
+            for match_str in sorted(glob.glob(pattern, recursive=True)):
+                _add_if_inside(Path(match_str))
+        else:
+            for match in sorted(root_res.glob(pattern)):
+                _add_if_inside(match)
+    if cfg.ledger.default_ledger_relpath:
+        _add_if_inside(root_res / cfg.ledger.default_ledger_relpath)
+    return found
