@@ -12,6 +12,7 @@ import re
 import subprocess
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
+from rule0._spec_brownfield import collect_first_parent_merges
 from rule0._spec_parity import parse_test_ref, test_node_has_negative_assertion, validate_verification_test_refs
 from rule0._spec_pending import (
     SDID_ACK_FILENAME,
@@ -583,19 +584,13 @@ def _audit_spec_first_train_aware(
     if not direct_viols:
         return []
 
-    merges_proc = run_git_review(
-        root,
-        ["log", "--first-parent", "--merges", "--reverse", "--format=%H", f"{merge_base_sha}..{git_head_sha}"],
-    )
-    if merges_proc.returncode != 0:
-        return direct_viols
-    merges = [ln.strip().lower() for ln in merges_proc.stdout.splitlines() if SHA40_RE.match(ln.strip().lower())]
+    eff_base_sha, eff_head_sha, merges = collect_first_parent_merges(root, merge_base_sha, git_head_sha)
     if not merges:
         return direct_viols
 
-    checkpoints: List[str] = [merge_base_sha, *merges]
-    if checkpoints[-1] != git_head_sha:
-        checkpoints.append(git_head_sha)
+    checkpoints: List[str] = [eff_base_sha, *merges]
+    if checkpoints[-1] != eff_head_sha:
+        checkpoints.append(eff_head_sha)
 
     nodes_by_id = validated.get("nodes") or {}
     caps_by_id = validated.get("capabilities") or {}

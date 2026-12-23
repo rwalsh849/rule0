@@ -893,6 +893,86 @@ def diff_touches_any_spec_prefix(
     return False
 
 
+def collect_first_parent_merges(
+    root: Path,
+    merge_base: str,
+    head_sha: str,
+) -> Tuple[str, str, List[str]]:
+    """Return ``(effective_base_sha, effective_head_sha, first_parent_merges)``.
+
+    Unwraps GitHub Actions ``pull_request`` synthetic merge commits (``refs/pull/N/merge``),
+    where ``HEAD`` is a 2-parent merge whose first parent equals ``merge_base`` and whose
+    second parent is an integration branch (e.g. ``integrate/train``) carrying multiple
+    ``--no-ff`` wave merges. Single-PR branches whose second parent has no first-parent
+    merges are left untouched so single-PR bundled-wave detection remains fail-closed.
+    """
+    base_norm = merge_base.strip().lower()
+    head_norm = head_sha.strip().lower()
+    if not head_norm or not base_norm or base_norm == head_norm:
+        return base_norm, head_norm, []
+
+    def _run_merges(rev_a: str, rev_b: str) -> List[str]:
+        try:
+            proc = subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(root),
+                    "log",
+                    "--first-parent",
+                    "--merges",
+                    "--reverse",
+                    "--format=%H",
+                    f"{rev_a}..{rev_b}",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=15.0,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return []
+        if proc.returncode != 0:
+            return []
+        return [ln.strip().lower() for ln in proc.stdout.splitlines() if len(ln.strip()) == 40]
+
+    merges = _run_merges(base_norm, head_norm)
+    if len(merges) == 1 and merges[0] == head_norm:
+        try:
+            par_proc = subprocess.run(
+                ["git", "-C", str(root), "rev-list", "--parents", "-n", "1", head_norm],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10.0,
+            )
+        except (OSError, subprocess.SubprocessError):
+            par_proc = None
+        if par_proc is not None and par_proc.returncode == 0:
+            tokens = [tok.strip().lower() for tok in par_proc.stdout.strip().split() if len(tok.strip()) == 40]
+            if len(tokens) == 3 and tokens[0] == head_norm and tokens[1] == base_norm:
+                p2_sha = tokens[2]
+                try:
+                    mb_proc = subprocess.run(
+                        ["git", "-C", str(root), "merge-base", base_norm, p2_sha],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                        timeout=10.0,
+                    )
+                except (OSError, subprocess.SubprocessError):
+                    mb_proc = None
+                p2_base = (
+                    mb_proc.stdout.strip().lower()
+                    if (mb_proc is not None and mb_proc.returncode == 0 and len(mb_proc.stdout.strip()) == 40)
+                    else base_norm
+                )
+                p2_merges = _run_merges(p2_base, p2_sha)
+                if p2_merges:
+                    return p2_base, p2_sha, p2_merges
+    return base_norm, head_norm, merges
+
+
 def build_spec_first_diff_segments(root: Path, merge_base: str, base_ref: str) -> List[Tuple[str, str, str]]:
     """Build `(prev_rev, curr_rev, step_label)` segments ending with `'HEAD'` so working-tree edits are audited."""
     try:
@@ -906,37 +986,19 @@ def build_spec_first_diff_segments(root: Path, merge_base: str, base_ref: str) -
     except (OSError, subprocess.SubprocessError):
         head_proc = None
     head_sha = head_proc.stdout.strip().lower() if (head_proc is not None and head_proc.returncode == 0) else ""
-    merges: List[str] = []
-    if head_sha and merge_base.lower() != head_sha:
-        try:
-            m_proc = subprocess.run(
-                [
-                    "git",
-                    "-C",
-                    str(root),
-                    "log",
-                    "--first-parent",
-                    "--merges",
-                    "--reverse",
-                    "--format=%H",
-                    f"{merge_base}..{head_sha}",
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=15.0,
-            )
-        except (OSError, subprocess.SubprocessError):
-            m_proc = None
-        if m_proc is not None and m_proc.returncode == 0:
-            merges = [ln.strip().lower() for ln in m_proc.stdout.splitlines() if len(ln.strip()) == 40]
+    eff_base, eff_head, merges = collect_first_parent_merges(root, merge_base, head_sha)
     if not merges:
         return [(merge_base, "HEAD", str(base_ref))]
     segments = [
         (p_rev, c_rev, str(base_ref) if idx == 0 else p_rev[:12])
-        for idx, (p_rev, c_rev) in enumerate(zip([merge_base.lower(), *merges[:-1]], merges))
+        for idx, (p_rev, c_rev) in enumerate(zip([eff_base, *merges[:-1]], merges))
     ]
-    segments.append((merges[-1], "HEAD", merges[-1][:12]))
+    if eff_head == head_sha:
+        segments.append((merges[-1], "HEAD", merges[-1][:12]))
+    else:
+        if merges[-1] != eff_head:
+            segments.append((merges[-1], eff_head, merges[-1][:12]))
+        segments.append((head_sha, "HEAD", head_sha[:12]))
     return segments
 
 

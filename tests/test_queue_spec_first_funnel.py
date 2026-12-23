@@ -14,6 +14,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 from rule0._spec_pr_backstop import audit_spec_first_pr_backstop, resolve_spec_first_diff_base
 from rule0.config import ProjectConfig, load_config
@@ -918,6 +919,67 @@ class TestGuardSpecFirstPrBackstop(unittest.TestCase):
             self.assertTrue(
                 any("[SpecFirstMissingSpec]" in v and "CAP-003.md" in v for v in viols_bundled),
                 viols_bundled,
+            )
+
+    def test_synthetic_pr_merge_commit_and_github_event_workspace_isolation(self) -> None:
+        root = self.root_a
+        git_id = ("-c", "user.name=Test", "-c", "user.email=t@example.com")
+
+        # Simulate a multi-wave rolling train (Stage-1 spec PR + Stage-2 code PR).
+        _git(root, "checkout", "-b", "integrate/train", "main")
+        _git(root, "checkout", "-b", "spec/stage1")
+        (root / "spec" / "decisions" / "DEC-002.md").write_text(
+            "---\nid: DEC-002\ntitle: Stage 1 Spec\nstatus: provisional\n"
+            "evidence_refs: [assumption:stage1_test]\ncapabilities: []\n"
+            "reopen_triggers: ['New requirements']\nanti_specs: ['No shims']\n"
+            "source_issues: []\nsource_prs: []\n---\n\n"
+            "## Context & Evidence\nStage 1.\n\n## Decision\nApproved.\n\n## Anti-Specs (Do Not Rebuild)\n- None.\n",
+            encoding="utf-8",
+        )
+        _git(root, "add", ".")
+        _git(root, *git_id, "commit", "-m", "spec: add provisional DEC-002")
+        _git(root, "checkout", "integrate/train")
+        _git(root, *git_id, "merge", "--no-ff", "spec/stage1", "-m", "Merge PR #10 (Stage-1 DEC-002)")
+
+        _git(root, "checkout", "-b", "feat/stage2")
+        (root / "src" / "handler.py").write_text("def handle_request(x: int) -> int:\n    return x + 5\n", encoding="utf-8")
+        _git(root, "add", ".")
+        _git(root, *git_id, "commit", "-m", "feat: implement DEC-002\n\nSpec-Ref: DEC-002")
+        _git(root, "checkout", "integrate/train")
+        _git(root, *git_id, "merge", "--no-ff", "feat/stage2", "-m", "Merge PR #11 (Stage-2 DEC-002)")
+
+        # Simulate GitHub Actions refs/pull/N/merge synthetic merge commit onto main!
+        _git(root, "checkout", "-b", "pr-synthetic-merge", "main")
+        _git(root, *git_id, "merge", "--no-ff", "integrate/train", "-m", "Merge integrate/train into main")
+
+        with tempfile.TemporaryDirectory() as ev_tmp:
+            event_file = Path(ev_tmp) / "outer_event.json"
+            event_file.write_text(
+                json.dumps({"pull_request": {"body": "Spec-Ref: DEC-999\nCloses #999"}}),
+                encoding="utf-8",
+            )
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "GITHUB_EVENT_PATH": str(event_file),
+                    "GITHUB_WORKSPACE": str(Path(ev_tmp) / "other_workspace"),
+                },
+            ):
+                viols = audit_diff_rule0_invariants(root, base_ref="main")
+            self.assertEqual(viols, [], f"Synthetic PR merge + foreign GITHUB_WORKSPACE should pass cleanly: {viols}")
+
+            # When GITHUB_WORKSPACE matches root, GITHUB_EVENT_PATH IS still honored fail-closed!
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "GITHUB_EVENT_PATH": str(event_file),
+                    "GITHUB_WORKSPACE": str(root),
+                },
+            ):
+                viols_same_ws = audit_diff_rule0_invariants(root, base_ref="main")
+            self.assertTrue(
+                any("DEC-999" in v and "[SpecFirstMissingSpec]" in v for v in viols_same_ws),
+                viols_same_ws,
             )
 
 

@@ -15,6 +15,7 @@ import subprocess
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from rule0._spec_brownfield import (
+    collect_first_parent_merges,
     compute_node_spec_bindings,
     diff_touches_any_spec_prefix,
     is_brownfield_exempt_unspecd_node,
@@ -342,7 +343,14 @@ def _resolve_pr_metadata_texts(
             texts.append(env_body)
         else:
             event_path = os.environ.get("GITHUB_EVENT_PATH", "").strip()
-            if event_path and Path(event_path).is_file():
+            gh_workspace = os.environ.get("GITHUB_WORKSPACE", "").strip()
+            workspace_matches = True
+            if gh_workspace:
+                try:
+                    workspace_matches = Path(gh_workspace).resolve() == root.resolve()
+                except OSError:
+                    workspace_matches = False
+            if workspace_matches and event_path and Path(event_path).is_file():
                 try:
                     ev_payload = json.loads(Path(event_path).read_text(encoding="utf-8"))
                     pr_obj = ev_payload.get("pull_request") if isinstance(ev_payload, dict) else None
@@ -582,31 +590,7 @@ def audit_spec_first_pr_backstop(
         timeout=10.0,
     )
     head_sha = head_proc.stdout.strip().lower() if head_proc.returncode == 0 else ""
-    merges: List[str] = []
-    if head_sha and merge_base.lower() != head_sha:
-        merges_proc = subprocess.run(
-            [
-                "git",
-                "-C",
-                str(root),
-                "log",
-                "--first-parent",
-                "--merges",
-                "--reverse",
-                "--format=%H",
-                f"{merge_base}..{head_sha}",
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=15.0,
-        )
-        if merges_proc.returncode == 0:
-            merges = [
-                ln.strip().lower()
-                for ln in merges_proc.stdout.splitlines()
-                if _SHA40_RE.match(ln.strip().lower())
-            ]
+    eff_base, eff_head, merges = collect_first_parent_merges(root, merge_base, head_sha)
 
     # Segment tuple: (prev_rev, curr_rev_or_None_for_worktree, step_base_label, include_pr_body, precomputed_entries)
     segments: List[Tuple[str, Optional[str], str, bool, Optional[List[Tuple[str, Optional[str], str]]]]] = []
@@ -614,17 +598,21 @@ def audit_spec_first_pr_backstop(
         segments.append((merge_base, None, base_label, True, None))
     else:
         last_merge = merges[-1]
-        wt_entries, wt_err = _collect_diff_entries_against_base(root, last_merge, cfg)
+        wt_anchor = last_merge if eff_head == head_sha else head_sha
+        wt_entries, wt_err = _collect_diff_entries_against_base(root, wt_anchor, cfg)
         if wt_err is not None:
             return [f"[SpecFirstMissingSpec] {wt_err}"]
-        has_trailing = (head_sha != last_merge) or bool(wt_entries)
-        merge_chain = list(zip([merge_base.lower(), *merges[:-1]], merges))
+        has_unmerged_commits = eff_head != last_merge
+        has_trailing_wt = bool(wt_entries)
+        merge_chain = list(zip([eff_base, *merges[:-1]], merges))
         for idx_m, (p_sha, c_sha) in enumerate(merge_chain):
-            is_final_step = (not has_trailing) and (idx_m == len(merge_chain) - 1)
+            is_final_step = (not has_unmerged_commits) and (not has_trailing_wt) and (idx_m == len(merge_chain) - 1)
             lbl = base_label if idx_m == 0 else p_sha[:12]
             segments.append((p_sha, c_sha, lbl, is_final_step, None))
-        if has_trailing:
-            segments.append((last_merge, None, last_merge[:12], True, wt_entries))
+        if has_unmerged_commits:
+            segments.append((last_merge, eff_head, last_merge[:12], not has_trailing_wt, None))
+        if has_trailing_wt:
+            segments.append((wt_anchor, None, wt_anchor[:12], True, wt_entries))
 
     violations: List[str] = []
     for prev_rev, curr_rev, step_label, inc_pr_body, pre_entries in segments:
