@@ -41,14 +41,15 @@ from rule0._review_pillars import (
     SHA40_RE,
     collect_diff_name_status,
     compute_commit_range_diff_sha256,
-    compute_pillar_design_and_spec_links,
     compute_pillar_testing,
     dedup_and_sort_hotspots,
     first_changed_line_in_diff,
     inspect_working_tree_dirty_entries,
     is_under_any_dir_prefix,
+    matches_module_glob,
     resolve_effective_base_ref,
     resolve_head_sha,
+    resolve_merge_base_sha,
     resolve_repo_confined_relpath,
 )
 from rule0._review_render import (
@@ -57,7 +58,6 @@ from rule0._review_render import (
     render_review_receipt_markdown,
     validate_review_receipt_schema,
 )
-from rule0._spec_pending import resolve_merge_base
 from rule0.config import (
     ConfigError,
     ProjectConfig,
@@ -65,8 +65,7 @@ from rule0.config import (
     load_config,
     record_friction_event,
 )
-from rule0.ledger import compare_ledger_runs, load_ledger_entries, verify_split_audit_block
-from rule0.spec import match_module_glob
+from rule0.plugins import PluginLoadError, run_plugin_review_pack
 
 __all__ = [
     "build_parser",
@@ -164,7 +163,7 @@ def classify_boundary_hotspots(
         ln = 1 if status == "D" else first_changed_line_in_diff(root, merge_base_sha, git_head_sha, new_p)
 
         matched_core = sorted(
-            nid for nid, globs in core_node_globs.items() if any(match_module_glob(new_p, g) for g in globs)
+            nid for nid, globs in core_node_globs.items() if any(matches_module_glob(new_p, g) for g in globs)
         )
         is_sec_or_hook = (
             bool(matched_core)
@@ -216,14 +215,129 @@ def classify_boundary_hotspots(
     return hotspots
 
 
-def _resolve_eval_ledger_path(root: Path, cfg: ProjectConfig, explicit_ledger: Optional[str]) -> Path:
-    if explicit_ledger is not None and str(explicit_ledger).strip():
-        raw = Path(str(explicit_ledger).strip())
-        return raw.resolve() if raw.is_absolute() else (root / raw).resolve()
-    if cfg.spec.ledger_paths:
-        first = Path(cfg.spec.ledger_paths[0])
-        return first.resolve() if first.is_absolute() else (root / first).resolve()
-    return (root / cfg.ledger.default_ledger_relpath).resolve()
+def _default_pillar_design(cfg: ProjectConfig) -> Dict[str, Any]:
+    return {
+        "ok": True,
+        "workflow_mode": cfg.spec.workflow_mode,
+        "lineage": [],
+        "boundaries": {
+            "ok": True,
+            "graph_import_violations": [],
+            "module_coverage_violations": [],
+            "polyglot_root_violations": [],
+        },
+        "api_drift": {
+            "ok": True,
+            "changed_symbols": [],
+            "changed_schemas": [],
+            "no_spec_change_ack": False,
+            "violations": [],
+        },
+        "tamper_alerts": {
+            "amended_accepted_specs": [],
+            "anti_spec_or_trigger_edits": [],
+            "touched_hazards": [],
+        },
+        "index_hygiene": {
+            "ok": True,
+            "index_fresh": True,
+            "pending_fragments": [],
+            "violations": [],
+        },
+        "violations": [],
+    }
+
+
+def _default_pillar_evaluation() -> Dict[str, Any]:
+    return {
+        "applicable": False,
+        "ok": True,
+        "status": "NOT_APPLICABLE",
+        "baseline_run_id": None,
+        "candidate_run_id": None,
+        "split_audit_status": "NOT_APPLICABLE",
+        "env_world_sha256_match": None,
+        "git_dirty": None,
+        "layer_diffs": None,
+        "violations": [],
+    }
+
+
+def _collect_plugin_design_and_eval(
+    root: Path,
+    cfg: ProjectConfig,
+    *,
+    eff_base_ref: str,
+    merge_base_sha: str,
+    git_head_sha: str,
+    diff_entries: Sequence[Tuple[str, Optional[str], str]],
+    spec_dir: Optional[str],
+    hazards_dir: Optional[str],
+    no_spec_change_manifest: Optional[Path | str],
+    baseline_run_id: Optional[str] = None,
+    candidate_run_id: Optional[str] = None,
+    ledger_path: Optional[str] = None,
+    require_eval: bool = False,
+) -> Tuple[Dict[str, Any], List[Dict[str, Any]], Dict[str, Any], List[str], List[str], List[str], bool, Optional[Dict[str, Any]]]:
+    pillar_design: Dict[str, Any] = _default_pillar_design(cfg)
+    design_hotspots: List[Dict[str, Any]] = []
+    nodes_by_id: Dict[str, Any] = {}
+    linked_pos_tests: List[str] = []
+    linked_neg_tests: List[str] = []
+    spec_test_errs: List[str] = []
+    touched_any_spec = False
+    pillar_evaluation: Optional[Dict[str, Any]] = None
+
+    try:
+        plugin_pack_results = run_plugin_review_pack(
+            root,
+            cfg,
+            {
+                "mode": "full",
+                "eff_base_ref": eff_base_ref,
+                "merge_base_sha": merge_base_sha,
+                "git_head_sha": git_head_sha,
+                "diff_entries": diff_entries,
+                "spec_dir": spec_dir,
+                "hazards_dir": hazards_dir,
+                "no_spec_change_manifest": no_spec_change_manifest,
+                "baseline_run_id": baseline_run_id,
+                "candidate_run_id": candidate_run_id,
+                "ledger_path": ledger_path,
+                "require_eval": require_eval,
+            },
+        )
+    except PluginLoadError as exc:
+        raise ValueError(f"[Rule0PluginFailClosed] {exc}") from exc
+
+    for pres in plugin_pack_results:
+        if isinstance(pres.get("pillar_design"), dict):
+            pillar_design = dict(pres["pillar_design"])
+        if isinstance(pres.get("design_hotspots"), list):
+            design_hotspots.extend(pres["design_hotspots"])
+        if isinstance(pres.get("nodes_by_id"), dict):
+            nodes_by_id.update(pres["nodes_by_id"])
+        if isinstance(pres.get("linked_pos_tests"), list):
+            linked_pos_tests.extend(pres["linked_pos_tests"])
+        if isinstance(pres.get("linked_neg_tests"), list):
+            linked_neg_tests.extend(pres["linked_neg_tests"])
+        if isinstance(pres.get("spec_test_errs"), list):
+            spec_test_errs.extend(pres["spec_test_errs"])
+        if pres.get("touched_any_spec"):
+            touched_any_spec = True
+        if isinstance(pres.get("pillar_evaluation"), dict):
+            pillar_evaluation = dict(pres["pillar_evaluation"])
+
+    return (
+        pillar_design,
+        design_hotspots,
+        nodes_by_id,
+        linked_pos_tests,
+        linked_neg_tests,
+        spec_test_errs,
+        touched_any_spec,
+        pillar_evaluation,
+    )
 
 
 def compute_pillar_evaluation(
@@ -235,107 +349,28 @@ def compute_pillar_evaluation(
     ledger_path_override: Optional[str],
     require_eval: bool,
 ) -> Dict[str, Any]:
-    """Compute Pillar 3 (`pillar_evaluation`) via `compare_ledger_runs(..., strict_env_match=True)`."""
+    """Compute Pillar 3 (`pillar_evaluation`) via registered `Rule0Plugin.on_review_pack` providers."""
     has_runs = baseline_run_id is not None or candidate_run_id is not None
     if not has_runs and not require_eval:
-        return {
-            "applicable": False,
-            "ok": True,
-            "status": "NOT_APPLICABLE",
-            "baseline_run_id": None,
-            "candidate_run_id": None,
-            "split_audit_status": "NOT_APPLICABLE",
-            "env_world_sha256_match": None,
-            "git_dirty": None,
-            "layer_diffs": None,
-            "violations": [],
-        }
-
-    if not baseline_run_id or not candidate_run_id:
-        raise ValueError(
-            "[EvalRequired] Evaluation comparison requires both baseline and candidate run IDs "
-            "(--compare-runs <baseline> <candidate> or --baseline-run <id> --candidate-run <id>)"
-        )
-
-    ledger_path = _resolve_eval_ledger_path(root, cfg, ledger_path_override)
-    if not ledger_path.is_file():
-        raise FileNotFoundError(f"[EvalLedgerMissing] Experiment ledger file does not exist: {ledger_path}")
-
-    cmp_res = compare_ledger_runs(
-        ledger_path,
-        baseline_run_id,
-        candidate_run_id,
-        strict_env_match=True,
+        return _default_pillar_evaluation()
+    plugin_results = run_plugin_review_pack(
+        root,
+        cfg,
+        {
+            "mode": "evaluation_only",
+            "baseline_run_id": baseline_run_id,
+            "candidate_run_id": candidate_run_id,
+            "ledger_path": ledger_path_override,
+            "require_eval": require_eval,
+        },
     )
-    rows_by_id = {str(r["run_id"]).strip(): r for r in load_ledger_entries(ledger_path)}
-    base_row = rows_by_id[baseline_run_id]
-    cand_row = rows_by_id[candidate_run_id]
-
-    violations: List[str] = list(cmp_res.get("issues") or ())
-
-    sa_base = base_row.get("split_audit")
-    sa_cand = cand_row.get("split_audit")
-    if sa_base is None or sa_cand is None:
-        split_status = "MISSING"
-        missing_rids = [
-            rid for rid, sa in ((baseline_run_id, sa_base), (candidate_run_id, sa_cand)) if sa is None
-        ]
-        violations.append(f"[EvalSplitAuditMissing] Missing split_audit provenance block on run(s): {missing_rids}")
-    else:
-        sa_errs = [
-            *verify_split_audit_block(sa_base, require_verified=True, context=f"run {baseline_run_id!r}"),
-            *verify_split_audit_block(sa_cand, require_verified=True, context=f"run {candidate_run_id!r}"),
-        ]
-        if sa_errs:
-            split_status = "FAILED"
-            violations.extend(sa_errs)
-        else:
-            split_status = "CLEAN"
-
-    rt_block = cmp_res.get("runtime_code") or {}
-    dirty_base = bool(base_row.get("git_tree_dirty")) or bool(rt_block.get("git_dirty_a"))
-    dirty_cand = bool(cand_row.get("git_tree_dirty")) or bool(rt_block.get("git_dirty_b"))
-    any_dirty = dirty_base or dirty_cand
-    if any_dirty:
-        dirty_rids = [
-            rid for rid, is_d in ((baseline_run_id, dirty_base), (candidate_run_id, dirty_cand)) if is_d
-        ]
-        violations.append(f"[EvalDirtyRun] Ledger run(s) recorded with git_dirty=true: {dirty_rids}")
-
-    status_str = str(cmp_res["status"])
-    world_match: Optional[bool] = (
-        bool((cmp_res.get("env_world") or {}).get("match"))
-        if status_str in ("MATCH", "ENV_DRIFT")
-        else None
+    for item in plugin_results:
+        if isinstance(item.get("pillar_evaluation"), dict):
+            return dict(item["pillar_evaluation"])
+    raise ValueError(
+        "[EvalPluginMissing] Evaluation comparison requested (--compare-runs or --require-eval) "
+        "but no registered Rule0Plugin supplies Pillar 3 (pillar_evaluation)"
     )
-    layer_diffs = {
-        "env_world": cmp_res.get("env_world"),
-        "capabilities": cmp_res.get("capabilities"),
-        "artifacts": cmp_res.get("artifacts"),
-        "runtime_code": cmp_res.get("runtime_code"),
-    }
-    eval_ok = bool(cmp_res.get("ok")) and split_status == "CLEAN" and not any_dirty and len(violations) == 0
-
-    dedup_viols: List[str] = []
-    seen_v: set[str] = set()
-    for item in violations:
-        s = str(item).strip()
-        if s and s not in seen_v:
-            seen_v.add(s)
-            dedup_viols.append(s)
-
-    return {
-        "applicable": True,
-        "ok": eval_ok,
-        "status": status_str,
-        "baseline_run_id": baseline_run_id,
-        "candidate_run_id": candidate_run_id,
-        "split_audit_status": split_status,
-        "env_world_sha256_match": world_match,
-        "git_dirty": any_dirty,
-        "layer_diffs": layer_diffs,
-        "violations": dedup_viols,
-    }
 
 
 def compute_risk_tier(
@@ -468,7 +503,7 @@ def build_review_receipt(
 
     git_head_sha = resolve_head_sha(root)
     eff_base_ref = resolve_effective_base_ref(root, cfg, base_ref)
-    merge_base_sha, mb_err = resolve_merge_base(root, eff_base_ref)
+    merge_base_sha, mb_err = resolve_merge_base_sha(root, eff_base_ref)
     if mb_err is not None or merge_base_sha is None or not SHA40_RE.match(merge_base_sha.lower()):
         raise ValueError(f"[ReceiptBaseRef] {mb_err or f'Unable to resolve merge-base for {eff_base_ref!r}'}")
     merge_base_sha = merge_base_sha.lower()
@@ -495,17 +530,30 @@ def build_review_receipt(
         linked_neg_tests,
         spec_test_errs,
         touched_any_spec,
-    ) = compute_pillar_design_and_spec_links(
+        pillar_evaluation,
+    ) = _collect_plugin_design_and_eval(
         root,
         cfg,
         eff_base_ref=eff_base_ref,
         merge_base_sha=merge_base_sha,
         git_head_sha=git_head_sha,
         diff_entries=diff_entries,
-        spec_dir_override=spec_dir,
-        hazards_dir_override=hazards_dir,
+        spec_dir=spec_dir,
+        hazards_dir=hazards_dir,
         no_spec_change_manifest=no_spec_change_manifest,
+        baseline_run_id=baseline_run_id,
+        candidate_run_id=candidate_run_id,
+        ledger_path=ledger_path,
+        require_eval=require_eval,
     )
+
+    if pillar_evaluation is None:
+        if baseline_run_id is not None or candidate_run_id is not None or require_eval:
+            raise ValueError(
+                "[EvalPluginMissing] Evaluation comparison requested (--compare-runs or --require-eval) "
+                "but no registered Rule0Plugin supplies Pillar 3 (pillar_evaluation)"
+            )
+        pillar_evaluation = _default_pillar_evaluation()
 
     pillar_testing, testing_hotspots = compute_pillar_testing(
         root,
@@ -543,15 +591,6 @@ def build_review_receipt(
     )
     pillar_testing["added_rule0_ok_count"] = sum(
         1 for h in all_hotspots if h["kind"] == "rule0_ok_exemption"
-    )
-
-    pillar_evaluation = compute_pillar_evaluation(
-        root,
-        cfg,
-        baseline_run_id=baseline_run_id,
-        candidate_run_id=candidate_run_id,
-        ledger_path_override=ledger_path,
-        require_eval=require_eval,
     )
 
     risk_tier, risk_reasons = compute_risk_tier(
@@ -697,7 +736,7 @@ def verify_review_receipt(
             f"requested --base-ref ({str(expected_base_ref).strip()!r})"
         )
 
-    live_mb, mb_err = resolve_merge_base(root, recorded_base_ref)
+    live_mb, mb_err = resolve_merge_base_sha(root, recorded_base_ref)
     if mb_err is not None or live_mb is None:
         errors.append(f"[ReceiptStaleMergeBase] {mb_err or f'Cannot resolve base_ref {recorded_base_ref!r}'}")
     elif live_mb.lower() != receipt["merge_base_sha"]:
@@ -757,15 +796,16 @@ def verify_review_receipt(
                 linked_neg_tests,
                 spec_test_errs,
                 live_touched_any_spec,
-            ) = compute_pillar_design_and_spec_links(
+                _live_eval_unused,
+            ) = _collect_plugin_design_and_eval(
                 root,
                 cfg,
                 eff_base_ref=recorded_base_ref,
                 merge_base_sha=mb_lower,
                 git_head_sha=live_head,
                 diff_entries=live_diff_entries,
-                spec_dir_override=spec_dir,
-                hazards_dir_override=hazards_dir,
+                spec_dir=spec_dir,
+                hazards_dir=hazards_dir,
                 no_spec_change_manifest=no_spec_change_manifest,
             )
             live_testing, testing_hotspots = compute_pillar_testing(

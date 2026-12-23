@@ -1416,6 +1416,16 @@ class SdidPlugin(Rule0Plugin):
             "violations": spec_violations,
         }
 
+    def on_review_pack(
+        self,
+        repo_root: Path,
+        config: ProjectConfig,
+        context: Mapping[str, Any],
+    ) -> Optional[Dict[str, Any]]:
+        from rule0._spec_review_pillars import compute_sdid_review_pack_pillars
+
+        return compute_sdid_review_pack_pillars(repo_root, config, context)
+
     def resolve_spec_cli(
         self,
         repo_root: Path,

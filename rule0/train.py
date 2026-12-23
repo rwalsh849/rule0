@@ -33,6 +33,7 @@ if __package__ in (None, ""):
         sys.path.insert(0, _THIS_ROOT)
 
 from rule0.config import ProjectConfig, load_config
+from rule0.plugins import PluginLoadError, resolve_plugin_spec_cli
 
 def _is_default_branch_merge_subject(subject: str, default_ref: str) -> bool:
     names = {"main", "master"}
@@ -465,13 +466,8 @@ def _run_validation_suite(
         )
 
     if cfg.spec.enforce_promotion_sdid_gate and not skip_pending_check:
-        spec_script = _resolve_helper_script(repo_dir, None, "spec.py")
-        if not spec_script.is_file():
-            raise TrainSweepError(
-                f"SDID spec script not found: {spec_script}",
-                details={"stage": "pending_fragments", "rule0_ok": True},
-            )
-        pending_cmd: List[str] = [python_exe, str(spec_script), "--repo-root", str(repo_dir)]
+        spec_cli_prefix = _resolve_spec_cli_prefix(repo_dir, cfg, python_exe=python_exe, stage="pending_fragments")
+        pending_cmd: List[str] = [*spec_cli_prefix, "--repo-root", str(repo_dir)]
         if cfg.config_path is not None:
             pending_cmd.extend(["--config", str(cfg.config_path)])
         pending_cmd.append("--check-pending-fragments")
@@ -534,6 +530,34 @@ def _run_validation_suite(
     return True, summary
 
 
+def _resolve_spec_cli_prefix(
+    repo_dir: Path,
+    cfg: ProjectConfig,
+    *,
+    python_exe: str,
+    stage: str,
+) -> List[str]:
+    try:
+        plugin_argv = resolve_plugin_spec_cli(repo_dir, cfg)
+    except PluginLoadError as exc:
+        raise TrainSweepError(
+            f"SDID spec plugin failed to load: {exc}",
+            details={"stage": stage, "promotion_sdid_ok": False},
+        ) from exc
+    if plugin_argv:
+        cmd = list(plugin_argv)
+        if len(cmd) >= 2 and cmd[0] == sys.executable and python_exe:
+            cmd[0] = python_exe
+        return cmd
+    spec_script = _resolve_helper_script(repo_dir, None, "spec.py")
+    if spec_script.is_file():
+        return [python_exe, str(spec_script)]
+    raise TrainSweepError(
+        "No SDID spec CLI provider found (install an sdid plugin or configure rule0.plugin_modules)",
+        details={"stage": stage, "promotion_sdid_ok": False},
+    )
+
+
 def run_promotion_sdid_gate(
     *,
     repo_dir: Optional[Path] = None,
@@ -548,16 +572,11 @@ def run_promotion_sdid_gate(
     resolved_repo = Path(repo_dir or ".").resolve()
     cfg = config if config is not None else load_config(resolved_repo)
     py = python_exe or sys.executable
-    spec_script = _resolve_helper_script(resolved_repo, None, "spec.py")
-    if not spec_script.is_file():
-        raise TrainSweepError(
-            f"SDID spec script not found: {spec_script}",
-            details={"stage": "promotion_sdid_gate", "promotion_sdid_ok": False},
-        )
+    spec_cli_prefix = _resolve_spec_cli_prefix(resolved_repo, cfg, python_exe=py, stage="promotion_sdid_gate")
     eff_base_ref = base_ref or _resolve_origin_default_ref(
         runner, resolved_repo, default_branch=cfg.worktree.default_branch
     )
-    spec_cmd: List[str] = [py, str(spec_script), "--repo-root", str(resolved_repo)]
+    spec_cmd: List[str] = [*spec_cli_prefix, "--repo-root", str(resolved_repo)]
     if cfg.config_path is not None:
         spec_cmd.extend(["--config", str(cfg.config_path)])
     spec_cmd.extend(
@@ -607,7 +626,7 @@ def run_promotion_sdid_gate(
     if spec_res.returncode != 0:
         remediation = (
             f"Promotion SDID gate refused promotion. If unmerged fragments remain in {cfg.spec.pending_dir!r}, "
-            f"run `{py} {spec_script} --repo-root . --defrag --base-ref {eff_base_ref}` "
+            f"run `{' '.join(spec_cli_prefix)} --repo-root . --defrag --base-ref {eff_base_ref}` "
             "(and fold any prose fragments) before promoting."
         )
         raise TrainSweepError(

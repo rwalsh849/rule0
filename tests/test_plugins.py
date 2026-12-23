@@ -353,6 +353,53 @@ class TestPluginConfigAndDiscovery(unittest.TestCase):
                 self.assertFalse(ver["spec"]["applicable"])
                 self.assertEqual(ver["spec"]["status"], "n/a")
 
+    def test_review_pack_runs_standalone_without_plugins_and_fails_closed_on_require_eval(self) -> None:
+        import subprocess
+        from unittest.mock import patch
+
+        from rule0.review_pack import build_review_receipt
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = {
+                **os.environ,
+                "GIT_AUTHOR_NAME": "Test",
+                "GIT_AUTHOR_EMAIL": "test@example.com",
+                "GIT_COMMITTER_NAME": "Test",
+                "GIT_COMMITTER_EMAIL": "test@example.com",
+            }
+            subprocess.run(["git", "init", "-b", "main"], cwd=root, check=True, capture_output=True, timeout=15)
+            (root / "src").mkdir()
+            (root / "tests").mkdir()
+            (root / "src" / "calc.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+            (root / "tests" / "test_calc.py").write_text(
+                "import unittest\nfrom src.calc import add\n\n"
+                "class TestCalc(unittest.TestCase):\n"
+                "    def test_add(self):\n"
+                "        self.assertEqual(add(1, 2), 3)\n",
+                encoding="utf-8",
+            )
+            (root / ".agents").mkdir()
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps({"schema_version": "1.0", "rule0": {"scan_dirs": ["src"], "strict_src_dirs": ["src"]}}),
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True, timeout=15)
+            subprocess.run(["git", "commit", "-m", "base"], cwd=root, env=env, check=True, capture_output=True, timeout=15)
+            subprocess.run(["git", "checkout", "-b", "feat/standalone"], cwd=root, check=True, capture_output=True, timeout=15)
+            (root / "src" / "calc.py").write_text("def add(a, b):\n    return int(a) + int(b)\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True, timeout=15)
+            subprocess.run(["git", "commit", "-m", "change"], cwd=root, env=env, check=True, capture_output=True, timeout=15)
+
+            with patch("rule0.plugins.load_plugins", return_value=()):
+                receipt = build_review_receipt(root, base_ref="main")
+                self.assertEqual(receipt["risk_tier"], 0)
+                self.assertTrue(receipt["pillar_design"]["ok"])
+                self.assertTrue(receipt["pillar_testing"]["ok"])
+                self.assertEqual(receipt["pillar_evaluation"]["status"], "NOT_APPLICABLE")
+                with self.assertRaisesRegex(ValueError, "EvalPluginMissing"):
+                    build_review_receipt(root, base_ref="main", require_eval=True)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -671,7 +671,8 @@
         "spec/schemas/rule0_config.schema.json"
       ],
       "source_issues": [
-        "147"
+        "147",
+        "213"
       ],
       "source_prs": [],
       "status": "active",
@@ -694,7 +695,7 @@
     "spec/contracts/CONTRACT-005-sdid-frontmatter-and-defrag.md"
   ],
   "coverage": {
-    "issue_count": 38,
+    "issue_count": 39,
     "issues": {
       "111": {
         "capabilities": [
@@ -897,6 +898,12 @@
         "capabilities": [
           "CAP-002",
           "CAP-003"
+        ],
+        "decisions": []
+      },
+      "213": {
+        "capabilities": [
+          "CAP-009"
         ],
         "decisions": []
       },
@@ -1138,6 +1145,7 @@
       "197",
       "211",
       "212",
+      "213",
       "216",
       "30",
       "34",
@@ -2243,11 +2251,11 @@
       ],
       "depends_on": [
         "config_core",
-        "guard_engine",
-        "spec_engine",
-        "ledger_engine"
+        "guard_engine"
       ],
       "forbidden_deps": [
+        "spec_engine",
+        "ledger_engine",
         "queue_tracker",
         "train_engine",
         "worktree_runtime"
@@ -2258,7 +2266,7 @@
         "rule0/_review_*.py"
       ],
       "name": "Commit-Bound 3-Pillar PR Review Pack & Risk Router",
-      "purpose": "Assemble and verify commit-bound 3-pillar PR review receipts (SDID design proof, AST test/hotspot proof, and ledger evaluation proof) with deterministic Tier 0/1/2 risk-tiered review routing and `--verify-receipt` digest validation (`rule0/review_pack.py`, `rule0 review-pack` / `rule0 pr-receipt`).",
+      "purpose": "Assemble and verify commit-bound 3-pillar PR review receipts (core Pillar 2 AST test/hotspot proof, Tier 0/1/2 risk-tiered review routing, `--verify-receipt` digest validation, and plugin-contributed Pillar 1 SDID design / Pillar 3 ledger evaluation proofs via `Rule0Plugin.on_review_pack`).",
       "tier": "service"
     },
     {
