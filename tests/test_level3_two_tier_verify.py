@@ -11,7 +11,7 @@ import tempfile
 import unittest
 
 from rule0._guard_context import check_session_context_budget, should_run_stop_cold_audit
-from rule0._guard_spec_first import audit_spec_first_pr_backstop
+from rule0._spec_pr_backstop import audit_spec_first_pr_backstop
 from rule0._guard_test_selection import select_affected_test_files
 from rule0._spec_diff_audits import audit_spec_first_diff_impl
 from rule0._spec_parity import resolve_spec_parity_cache_path

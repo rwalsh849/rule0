@@ -410,8 +410,9 @@ def run_verify(
     use_cache: bool = True,
     capture_test_output: bool = True,
 ) -> Dict[str, Any]:
-    """Run auto-detected Level 1/2/3 Rule 0, diff, SDID spec, and test-audit checks in one pass."""
-    from rule0 import guard, spec, test_audit
+    """Run auto-detected Level 1/2/3 Rule 0, diff, plugin (e.g. SDID spec), and test-audit checks in one pass."""
+    from rule0 import guard, test_audit
+    from rule0.plugins import PluginLoadError, run_plugin_verify
 
     root = Path(repo_root).resolve()
     cfg = load_config(root, config_path=config_path)
@@ -449,77 +450,39 @@ def run_verify(
         record_friction_event(root, source=f_src, tool="guard", outcome="fail" if diff_violations else "pass", messages=diff_violations, config=cfg)
         diff_status = str(len(diff_violations))
 
-    # (b) Spec (active only when <spec_dir> exists on disk)
-    spec_violations: List[str] = []
+    # (b) Spec / Plugin verify slots (via Rule0Plugin.on_verify)
+    spec_applicable = False
+    spec_status = "n/a"
+    spec_dir_reported: Optional[str] = None
     spec_checks_run: List[str] = []
+    spec_violations: List[str] = []
+    extra_plugin_violations: List[str] = []
     try:
-        spec_path = spec.resolve_inside_root(cfg.spec.spec_dir, root, field="spec_dir", source="verify")
-        spec_exists = spec_path.exists() or spec_path.is_symlink()
-    except spec.SpecGuardError as exc:
-        spec_path = None
-        spec_exists = True
-        spec_violations.append(f"[SpecDir] {exc}")
-
-    if not spec_exists:
-        spec_applicable = False
-        spec_status = "n/a"
-    else:
+        plugin_verify_results = run_plugin_verify(
+            root,
+            cfg,
+            staged=(diff_mode == "staged"),
+            base_ref=resolved_base_ref,
+            use_cache=use_cache,
+        )
+    except PluginLoadError as exc:
         spec_applicable = True
-        if spec_path is not None:
-            verify_ledger = bool(cfg.spec.ledger_paths) or (root / cfg.ledger.default_ledger_relpath).is_file()
-            spec_checks_run.append("check")
-            res = spec.validate_spec(
-                root, spec_dir=cfg.spec.spec_dir, verify_ledger=verify_ledger, config=cfg, use_cache=use_cache
-            )
-            if not res["ok"]:
-                spec_violations.extend(res["errors"])
-            else:
-                if resolved_base_ref is not None:
-                    spec_checks_run.append("accepted_amendments")
-                    trans = spec.audit_accepted_spec_amendments(
-                        root, base_ref=resolved_base_ref, spec_dir=cfg.spec.spec_dir, config=cfg, fail_on_unacked=False
-                    )
-                    if not trans["ok"]:
-                        spec_violations.extend(trans["errors"])
-                spec_checks_run.append("check_index_fresh")
-                fresh = spec.check_index_fresh(
-                    root, spec_dir=cfg.spec.spec_dir, verify_ledger=verify_ledger, config=cfg, use_cache=use_cache
-                )
-                if not fresh["ok"]:
-                    spec_violations.extend(fresh["errors"])
+        spec_violations = [f"[Rule0PluginFailClosed] {exc}"]
+        spec_status = f"fail({len(spec_violations)})"
+        plugin_verify_results = []
 
-            if cfg.spec.enforce_graph_imports or cfg.spec.enforce_declared_depends_on:
-                spec_checks_run.append("check_graph_imports")
-                spec_violations.extend(
-                    spec.audit_spec_graph_imports(
-                        root, spec_dir=cfg.spec.spec_dir, config=cfg, strict_undeclared_deps=cfg.spec.enforce_declared_depends_on
-                    )
-                )
-            if cfg.spec.enforce_module_coverage:
-                spec_checks_run.append("check_module_coverage")
-                spec_violations.extend(
-                    spec.audit_spec_module_coverage(
-                        root, spec_dir=cfg.spec.spec_dir, config=cfg, check_ambiguous=cfg.spec.enforce_unique_module_ownership
-                    )
-                )
-            if cfg.spec.enforce_polyglot_roots:
-                spec_checks_run.append("check_polyglot_roots")
-                spec_violations.extend(spec.audit_unmapped_source_roots(root, spec_dir=cfg.spec.spec_dir, config=cfg))
-            if cfg.spec.pending_dir and cfg.spec.pending_dir.strip():
-                try:
-                    pend_path = spec.resolve_inside_root(cfg.spec.pending_dir, root, field="pending_dir", source="verify")
-                    if pend_path.is_dir():
-                        spec_checks_run.append("check_pending_fragments")
-                        pend_res = spec.validate_pending_fragments(
-                            root, spec_dir=cfg.spec.spec_dir, pending_dir=cfg.spec.pending_dir, base_ref=resolved_base_ref, config=cfg
-                        )
-                        if not pend_res["ok"]:
-                            spec_violations.extend(pend_res["errors"])
-                except spec.SpecGuardError as exc:
-                    spec_violations.append(f"[SpecPendingDir] {exc}")
-
-        record_friction_event(root, source=f_src, tool="spec", outcome="fail" if spec_violations else "pass", messages=spec_violations, config=cfg)
-        spec_status = "ok" if not spec_violations else f"fail({len(spec_violations)})"
+    for pv in plugin_verify_results:
+        if pv.get("slot") == "spec":
+            spec_applicable = bool(pv.get("applicable", False))
+            spec_status = str(pv.get("status") or ("ok" if not pv.get("violations") else f"fail({len(pv.get('violations') or ())})"))
+            spec_dir_reported = pv.get("spec_dir")
+            spec_checks_run = list(pv.get("checks_run") or ())
+            spec_violations = [str(v) for v in (pv.get("violations") or ())]
+        else:
+            extra_plugin_violations.extend(str(v) for v in (pv.get("violations") or ()))
+    if extra_plugin_violations:
+        guard_violations.extend(extra_plugin_violations)
+        guard_status = str(len(guard_violations))
 
     # (c) Tests (static quality/inefficiency audit + optional --with-tests execution & budgets)
     tcfg = cfg.test_audit
@@ -721,7 +684,7 @@ def run_verify(
         },
         "spec": {
             "applicable": spec_applicable, "ok": not spec_violations, "status": spec_status,
-            "spec_dir": cfg.spec.spec_dir if spec_applicable else None, "checks_run": spec_checks_run,
+            "spec_dir": spec_dir_reported if spec_applicable else None, "checks_run": spec_checks_run,
             "violation_count": len(spec_violations), "violations": spec_violations,
         },
         "tests": {

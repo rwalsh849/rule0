@@ -320,6 +320,39 @@ class TestPluginConfigAndDiscovery(unittest.TestCase):
                     entry_points_override=[_FakeEntryPoint("bad", lambda: object())],
                 )
 
+    def test_builtin_sdid_plugin_discovers_and_guard_verify_work_without_plugins(self) -> None:
+        from unittest.mock import patch
+
+        from rule0._cli_verify import run_verify
+        from rule0.guard import audit_repo_rule0_invariants
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "src").mkdir()
+            (root / "src" / "ok.py").write_text("VALUE = 1\n", encoding="utf-8")
+            (root / ".agents").mkdir()
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps({"schema_version": "1.0", "rule0": {"scan_dirs": ["src"], "strict_src_dirs": ["src"]}}),
+                encoding="utf-8",
+            )
+            cfg = load_config(root, require_config=True)
+
+            # Built-in transitional sibling SdidPlugin discovers cleanly
+            loaded = load_plugins(root, cfg, include_builtins=True, entry_points_override=[])
+            self.assertIn("sdid", [p.name for p in loaded])
+            spec_cli = resolve_plugin_spec_cli(root, cfg, plugins=loaded)
+            self.assertIsNotNone(spec_cli)
+            assert spec_cli is not None
+            self.assertTrue(spec_cli[-1].endswith("spec.py"))
+
+            # Standalone Level-1 guard + verify run cleanly even when zero plugins are loaded
+            with patch("rule0.plugins.load_plugins", return_value=()):
+                self.assertEqual(audit_repo_rule0_invariants(root, config=cfg, use_cache=False), [])
+                ver = run_verify(root, use_cache=False)
+                self.assertTrue(ver["ok"], ver)
+                self.assertFalse(ver["spec"]["applicable"])
+                self.assertEqual(ver["spec"]["status"], "n/a")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -8,7 +8,7 @@
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | `cli_entrypoint` | Unified Top-Level CLI & Option A Asset Materializer | `interface` | config_core, guard_engine, spec_engine, ledger_engine, review_pack_engine, queue_tracker, train_engine, worktree_runtime | - | CAP-008 | Provide the unified `rule0` CLI entrypoint (`rule0 --help`, `rule0 --version`, zero-duplication subcommand dispatch) and Option A `rule0 init` / `rule0 sync` asset materialization from bundled wheel resources. |
 | `config_core` | Fail-Closed Config Core | `core` | - | ledger_engine, spec_engine, guard_engine, review_pack_engine, queue_tracker, train_engine, worktree_runtime | CAP-001 | Load and strictly validate `.agents/rule0.json` / `.rule0.json` manifests into immutable typed dataclasses, and provide the zero-dependency Python 3.9->3.12 hook re-exec bootstrap (`rule0/hook_python.py`). |
-| `guard_engine` | Rule 0 AST/Diff Guard & Advisor | `service` | config_core, spec_engine, ledger_engine | review_pack_engine, queue_tracker, train_engine, worktree_runtime | CAP-002 | Enforce deterministic AST/diff invariants, brownfield one-way ratchets, dev-governance air-gap, unit-test timing bloat & inefficiency audits (`rule0/test_audit.py`), external check commands, lifecycle hooks, and read-only `--advise` discovery. |
+| `guard_engine` | Rule 0 AST/Diff Guard & Advisor | `service` | config_core | spec_engine, ledger_engine, review_pack_engine, queue_tracker, train_engine, worktree_runtime | CAP-002 | Enforce deterministic AST/diff invariants, brownfield one-way ratchets, dev-governance air-gap, unit-test timing bloat & inefficiency audits (`rule0/test_audit.py`), external check commands, lifecycle hooks, and read-only `--advise` discovery. |
 | `ledger_engine` | Experiment Ledger & Checkpoint Vault | `data` | - | config_core, spec_engine, guard_engine, review_pack_engine, queue_tracker, train_engine, worktree_runtime | CAP-004 | Maintain append-only finite JSONL experiment ledgers, split-leakage provenance audits (`rule0/split_audit.py`), deterministic Markdown summaries, and SHA-256 integrity-checked checkpoint vaults with zero internal dependencies. |
 | `queue_tracker` | Pluggable Issue Tracker & Work Queue | `service` | config_core | guard_engine, spec_engine, ledger_engine, review_pack_engine, train_engine, worktree_runtime | CAP-005 | Coordinate parallel local and remote workers using normalized issue records, target-file overlap locking, `blocked_by` DAG enforcement, and pluggable GitHub/local/custom backends. |
 | `review_pack_engine` | Commit-Bound 3-Pillar PR Review Pack & Risk Router | `service` | config_core, guard_engine, spec_engine, ledger_engine | queue_tracker, train_engine, worktree_runtime | CAP-009 | Assemble and verify commit-bound 3-pillar PR review receipts (SDID design proof, AST test/hotspot proof, and ledger evaluation proof) with deterministic Tier 0/1/2 risk-tiered review routing and `--verify-receipt` digest validation (`rule0/review_pack.py`, `rule0 review-pack` / `rule0 pr-receipt`). |
@@ -196,6 +196,7 @@
 | `issue` | `189` | CAP-003 | DEC-019 |
 | `issue` | `197` | CAP-002, CAP-003, CAP-005 | DEC-020 |
 | `issue` | `211` | CAP-001 | DEC-021 |
+| `issue` | `212` | CAP-002, CAP-003 | - |
 | `issue` | `216` | CAP-001 | DEC-021 |
 | `issue` | `30` | CAP-004 | - |
 | `issue` | `34` | CAP-003 | - |

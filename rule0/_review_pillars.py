@@ -17,7 +17,7 @@ import subprocess
 import tokenize
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
-from rule0._guard_spec_first import resolve_spec_first_diff_base
+from rule0._spec_pr_backstop import resolve_spec_first_diff_base
 from rule0._guard_test_mutation import audit_diff_mutations
 from rule0._guard_test_quality import audit_test_diff, audit_test_quality_static, summarize_rule_counts
 from rule0._spec_parity import parse_test_ref, test_node_has_negative_assertion, validate_verification_test_refs

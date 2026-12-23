@@ -1,12 +1,10 @@
 """AST cache, file walking, brownfield baseline report, and `--advise` probes for `rule0.guard`.
 
-Pure Python standard library; depends only on `rule0.config`, `rule0._guard_assets`,
-`rule0._guard_ast`, and `rule0._spec_brownfield` (plus lazy `rule0.ledger`).
+Pure Python standard library; depends only on `rule0.config`, `rule0.plugins`, and `rule0._guard_ast`.
 """
 
 from __future__ import annotations
 
-import glob
 import hashlib
 import json
 import os
@@ -15,10 +13,9 @@ import re
 import sys
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
-from rule0._guard_assets import advise_leaf_spec_doc_bloat
 from rule0._guard_ast import scan_python_file
-from rule0._spec_brownfield import build_spec_first_unspecd_advice
 from rule0.config import DEFAULT_SKIP_DIRS, ProjectConfig, load_config
+from rule0.plugins import PluginLoadError, run_plugin_advise
 
 _AST_CACHE_VERSION = 6
 _AUX_SCAN_DIRS: frozenset[str] = frozenset({"tests", "test", "docs", "doc", "examples", "benchmarks"})
@@ -608,96 +605,18 @@ def build_adoption_advice(
             }
         )
 
-    # 5. SDID module coverage drift gate
-    spec_dir = (root / cfg.spec.spec_dir).resolve()
-    graph_path = spec_dir / "architecture" / "system_graph.json"
-    if graph_path.is_file() and not cfg.spec.enforce_module_coverage:
-        try:
-            graph_doc = json.loads(graph_path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-            graph_doc = {}
-            recommendations.append(
-                {
-                    "id": "sdid_system_graph_corrupt",
-                    "level": 2,
-                    "reason": f"Failed parsing {graph_path.relative_to(root).as_posix()}: {exc}",
-                    "suggestion": "Run `rule0/spec.py --check` to diagnose and fix the corrupt system_graph.json.",
-                }
-            )
-        nodes = graph_doc.get("nodes") if isinstance(graph_doc, dict) else ()
-        has_globs = any(isinstance(n, dict) and bool(n.get("module_globs")) for n in (nodes or ()))
-        if has_globs:
-            recommendations.append(
-                {
-                    "id": "sdid_module_coverage",
-                    "level": 2,
-                    "reason": "system_graph.json declares `module_globs` while `spec.enforce_module_coverage` is false.",
-                    "suggestion": "Enable `spec.enforce_module_coverage: true` (and optionally `spec.require_spec_touch_on_new_module: true`) to prevent unmapped module drift.",
-                }
-            )
-
-    # 6. SDID ledger verification wiring & leaf-doc bloat nudge
-    ledger_path = (root / cfg.ledger.default_ledger_relpath).resolve()
-    if spec_dir.is_dir() and ledger_path.is_file() and not cfg.spec.ledger_paths:
+    # 5-7. Plugin-supplied advisories (e.g., SDID & experiment ledger via Rule0Plugin.on_advise)
+    try:
+        recommendations.extend(run_plugin_advise(root, cfg))
+    except PluginLoadError as exc:
         recommendations.append(
             {
-                "id": "sdid_ledger_verify",
-                "level": 2,
-                "reason": f"Both `{cfg.spec.spec_dir}/` and `{cfg.ledger.default_ledger_relpath}` exist, but `spec.ledger_paths` is empty.",
-                "suggestion": "Configure `spec.ledger_paths` so `rule0/spec.py --verify-ledger` validates ADR evidence references automatically.",
+                "id": "rule0_plugin_load_error",
+                "level": 1,
+                "reason": str(exc),
+                "suggestion": "Fix the configured Rule 0 plugin entry point or rule0.plugin_modules path.",
             }
         )
-    leaf_bloat_rec = advise_leaf_spec_doc_bloat(root, cfg)
-    if leaf_bloat_rec is not None:
-        recommendations.append(leaf_bloat_rec)
-    unspecd_rec = build_spec_first_unspecd_advice(root, cfg)
-    if unspecd_rec is not None:
-        recommendations.append(unspecd_rec)
-
-    # 7. Suspicious metric jump advisory (possible split leakage)
-    discovered_ledgers = discover_ledger_files(root, cfg)
-    if discovered_ledgers:
-        from rule0.ledger import detect_suspicious_metric_jumps
-
-        jump_msgs: List[str] = []
-        for lp in discovered_ledgers:
-            try:
-                jump_msgs.extend(
-                    detect_suspicious_metric_jumps(lp, jump_threshold_pp=cfg.ledger.jump_warning_pp)
-                )
-            except (OSError, UnicodeDecodeError, ValueError, json.JSONDecodeError) as exc:
-                recommendations.append(
-                    {
-                        "id": "ledger_corrupt",
-                        "level": 2,
-                        "reason": f"Failed reading ledger {lp.relative_to(root).as_posix()}: {exc}",
-                        "suggestion": "Run `rule0/ledger.py --ledger <path> --verify` to diagnose corrupt ledger rows.",
-                    }
-                )
-        if jump_msgs:
-            suffix = f" (+{len(jump_msgs) - 1} more)" if len(jump_msgs) > 1 else ""
-            recommendations.append(
-                {
-                    "id": "ledger_metric_jump",
-                    "level": 2,
-                    "reason": f"{jump_msgs[0]}{suffix}",
-                    "advisories": jump_msgs,
-                    "suggestion": "Run `rule0-split-audit` against train/eval manifests and lock `train_groups` on promoted checkpoints.",
-                }
-            )
-        if cfg.ledger.default_markdown_relpath and not (root / cfg.ledger.default_markdown_relpath).is_file():
-            recommendations.append(
-                {
-                    "id": "ledger_markdown_summary",
-                    "level": 2,
-                    "reason": (
-                        f"Experiment ledger(s) found but configured summary `{cfg.ledger.default_markdown_relpath}` is missing."
-                    ),
-                    "suggestion": (
-                        f"Render a deterministic summary with `rule0-ledger --ledger <path> --render-markdown {cfg.ledger.default_markdown_relpath}`."
-                    ),
-                }
-            )
 
     # 8. Unit-test timing bloat & inefficiency audit
     if cfg.test_audit.max_total_seconds is None and cfg.test_audit.max_test_seconds is None:
@@ -727,30 +646,3 @@ def build_adoption_advice(
         "recommendation_count": len(recommendations),
         "recommendations": recommendations,
     }
-
-
-def discover_ledger_files(root: Path, cfg: ProjectConfig) -> List[Path]:
-    found: List[Path] = []
-    seen: Set[Path] = set()
-    root_res = root.resolve()
-
-    def _add_if_inside(cand: Path) -> None:
-        resolved = cand.resolve()
-        try:
-            resolved.relative_to(root_res)
-        except ValueError:
-            return
-        if resolved.is_file() and resolved not in seen:
-            seen.add(resolved)
-            found.append(resolved)
-
-    for pattern in cfg.spec.ledger_paths:
-        if Path(pattern).is_absolute():
-            for match_str in sorted(glob.glob(pattern, recursive=True)):
-                _add_if_inside(Path(match_str))
-        else:
-            for match in sorted(root_res.glob(pattern)):
-                _add_if_inside(match)
-    if cfg.ledger.default_ledger_relpath:
-        _add_if_inside(root_res / cfg.ledger.default_ledger_relpath)
-    return found

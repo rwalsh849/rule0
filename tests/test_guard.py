@@ -2721,7 +2721,7 @@ class TestRule0GuardDualProfile(unittest.TestCase):
             self.assertTrue(any("[Diff SpecDrift]" in v and "frontend/src/widget.ts" in v for v in v_ts_pub), v_ts_pub)
 
     def test_advise_leaf_spec_doc_bloat_opt_in_advisory_without_check_failure(self) -> None:
-        from rule0._guard_assets import advise_leaf_spec_doc_bloat
+        from rule0._sdid_plugin import advise_leaf_spec_doc_bloat
 
         # Profile A (`spec/`) & Profile B (`docs/spec/`): advisory only on `--advise`, zero `--check` failure
         for spec_rel, strict_dir in (("spec", "src"), ("docs/spec", "backend/app")):
