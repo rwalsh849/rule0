@@ -12,7 +12,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from rule0 import __version__, cli, spec
+from rule0 import __version__, cli
+from tests._sdid_test_helper import require_sdid
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -162,6 +163,9 @@ class TestRule0VerifySubcommand(unittest.TestCase):
     def test_level2_profile_b_monorepo_with_tests_suppresses_slowest_table_unless_verbose_or_budget_fail(
         self,
     ) -> None:
+        require_sdid(self)
+        from sdid import spec
+
         with tempfile.TemporaryDirectory() as td:
             root = Path(td).resolve()
             (root / "backend" / "app").mkdir(parents=True)
@@ -359,6 +363,9 @@ class TestRule0VerifySubcommand(unittest.TestCase):
             self.assertIn("[IndexFreshness]", out_stale)
 
     def test_verify_without_base_ref_prefers_active_integration_train_branch(self) -> None:
+        require_sdid(self)
+        from sdid import spec
+
         with tempfile.TemporaryDirectory() as td:
             root = Path(td).resolve()
             (root / "src").mkdir()

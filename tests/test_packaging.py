@@ -19,7 +19,7 @@ from typing import Dict, List, Tuple
 import unittest
 from unittest import mock
 
-from rule0 import guard, queue, spec, test_audit
+from rule0 import guard, queue, test_audit
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RELEASE_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "release.yml"
@@ -205,7 +205,6 @@ class PackagingDeliverablesTests(unittest.TestCase):
         parser_by_script = {
             "rule0/test_audit.py": test_audit.build_parser(),
             "rule0/guard.py": guard.build_parser(),
-            "rule0/spec.py": spec.build_parser(),
         }
         matched_scripts = set()
         for line in text.splitlines():
@@ -331,12 +330,11 @@ class PackagingDeliverablesTests(unittest.TestCase):
         hook_ids = [str(h["id"]) for h in hooks]
         self.assertEqual(
             hook_ids,
-            ["rule0-guard", "rule0-guard-diff", "rule0-spec", "rule0-test-audit"],
+            ["rule0-guard", "rule0-guard-diff", "rule0-test-audit"],
         )
 
         parser_by_entry = {
             "rule0-guard": guard.build_parser(),
-            "rule0-spec": spec.build_parser(),
             "rule0-test-audit": test_audit.build_parser(),
         }
         for hook in hooks:
@@ -366,17 +364,6 @@ class PackagingDeliverablesTests(unittest.TestCase):
 
         guard.build_parser().parse_args(["--repo-root", ".", "--check", "--no-cache"])
         guard.build_parser().parse_args(["--repo-root", ".", "--check-diff", "--base-ref", "origin/main"])
-        spec.build_parser().parse_args(
-            [
-                "--repo-root",
-                ".",
-                "--check",
-                "--check-index-fresh",
-                "--check-graph-imports",
-                "--check-module-coverage",
-                "--disallow-ambiguous-ownership",
-            ]
-        )
 
         # Extract and execute the composite action bash block against invalid inputs (fail-closed)
         # and against a minimal clean repository using ACTION_PATH.
@@ -637,7 +624,9 @@ class PackagingDeliverablesTests(unittest.TestCase):
         self.assertNotIn("secrets.GITHUB_TOKEN", text)
         self.assertIn("<!-- rule0-review-receipt:begin -->", text)
         self.assertIn("--verify-receipt", text)
-        self.assertIn("v0.25.0", text)
+        from rule0 import __version__
+
+        self.assertIn(f"v{__version__}", text)
         self.assertEqual(_find_unsafe_run_interpolations(text), [])
 
         lines = text.splitlines()

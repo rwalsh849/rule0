@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rule0"
-version = "0.25.0"
-description = "Harness-agnostic Rule 0 AST/diff enforcement, Spec-Driven Iterative Development (SDID) spec guard, experiment ledger, and SDLC tooling."
+version = "1.0.0"
+description = "Harness-agnostic Rule 0 AST/diff enforcement, unit-test timing & quality audits, commit-bound PR review receipts, plugin seam, and SDLC tooling."
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
@@ -47,13 +47,11 @@ Changelog = "https://github.com/rwalsh849/rule0/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
+sdid = ["sdid @ git+https://github.com/rwalsh849/sdid.git"]
 
 [project.scripts]
 rule0 = "rule0.cli:main"
 rule0-guard = "rule0.guard:main"
-rule0-spec = "rule0.spec:main"
-rule0-ledger = "rule0.ledger:main"
-rule0-split-audit = "rule0.split_audit:main"
 rule0-queue = "rule0.queue:main"
 rule0-train = "rule0.train:main"
 rule0-worktree = "rule0.worktree:main"

@@ -23,8 +23,13 @@ from rule0.cli import main as cli_main
 from rule0.config import ConfigError, load_config
 from rule0.guard import handle_hook_payload
 from rule0.queue import create_issue, main as queue_main, resolve_pre_create_sdid_context
-from rule0.spec import main as spec_main, query_reopen_triggers
 from rule0.tracker import LocalJsonlTrackerBackend, WorkQueueError
+from tests._sdid_test_helper import ensure_sdid_plugin_registered
+
+if not ensure_sdid_plugin_registered():
+    raise unittest.SkipTest("Optional companion `sdid` package (https://github.com/rwalsh849/sdid) not installed")
+
+from sdid.spec import main as spec_main, query_reopen_triggers
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -737,7 +742,7 @@ class TestDec020ReopenTriggersExport(unittest.TestCase):
             self.assertNotEqual(exc_inc.exception.code, 0)
 
             # 4. Custom spec.hazards_dir invalidates receipt fingerprint when HAZ-*.md changes
-            from rule0._spec_decision_meta import compute_spec_fingerprint
+            from sdid._spec_decision_meta import compute_spec_fingerprint
 
             custom_haz = root / "custom_hazards"
             custom_haz.mkdir()

@@ -14,6 +14,8 @@ import tempfile
 import unittest
 import zipfile
 
+from tests._sdid_test_helper import require_sdid
+
 from rule0.guard import (
     audit_diff_rule0_invariants,
     audit_repo_rule0_invariants,
@@ -526,6 +528,7 @@ class TestRule0GuardDualProfile(unittest.TestCase):
             self.assertEqual(cache_file.stat().st_mtime_ns, first_mtime)
 
     def test_new_module_spec_touch_diff_gate_profile_a(self) -> None:
+        require_sdid(self)
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             _init_git_repo(root)
@@ -628,6 +631,7 @@ class TestRule0GuardDualProfile(unittest.TestCase):
                 lp.unlink()
 
     def test_new_module_spec_touch_diff_gate_profile_b_custom_spec_dir(self) -> None:
+        require_sdid(self)
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             _init_git_repo(root)
@@ -734,6 +738,7 @@ class TestRule0GuardDualProfile(unittest.TestCase):
             self.assertIn("__rule0_nonexistent_linter_bin__", miss_viols[0])
 
     def test_new_module_spec_touch_multilang_profile_b(self) -> None:
+        require_sdid(self)
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             _init_git_repo(root)
@@ -775,6 +780,7 @@ class TestRule0GuardDualProfile(unittest.TestCase):
             self.assertEqual(audit_diff_rule0_invariants(root, base_ref="HEAD"), [])
 
     def test_advise_surfaces_repo_specific_recommendations_non_intrusively(self) -> None:
+        require_sdid(self)
         with tempfile.TemporaryDirectory() as td:
             clean_root = Path(td) / "clean"
             clean_root.mkdir()
@@ -1004,7 +1010,8 @@ class TestRule0GuardDualProfile(unittest.TestCase):
             self.assertEqual(viols, [])
 
     def test_guard_ledger_split_audit_gate_and_advise_jump_warning(self) -> None:
-        from rule0.split_audit import compute_split_audit_sha256
+        require_sdid(self)
+        from sdid.split_audit import compute_split_audit_sha256
 
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -1209,6 +1216,7 @@ class TestRule0GuardDualProfile(unittest.TestCase):
             self.assertFalse(any("wip.py" in v or "untracked.py" in v for v in staged_viols), staged_viols)
 
     def test_guard_runs_prf1_check_without_require_split_audit(self) -> None:
+        require_sdid(self)
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             (root / ".agents").mkdir()
@@ -1720,7 +1728,8 @@ class TestRule0GuardDualProfile(unittest.TestCase):
             self.assertTrue(res["broad"], f"Expected [BroadExcept] for outer loop {kw}")
 
     def test_guard_verifies_sibling_locked_checkpoints_and_advises_ledger_markdown(self) -> None:
-        from rule0.ledger import LOCKED_CHECKPOINTS_FILENAME, lock_checkpoint, upsert_experiment_run
+        require_sdid(self)
+        from sdid.ledger import LOCKED_CHECKPOINTS_FILENAME, lock_checkpoint, upsert_experiment_run
 
         with tempfile.TemporaryDirectory() as td:
             base = Path(td).resolve()
@@ -1903,8 +1912,9 @@ class TestRule0GuardDualProfile(unittest.TestCase):
             self.assertIn("_secret", joined_allow)
 
     def test_guard_scoped_ledger_split_audit_and_schema_drift_profiles_a_and_b(self) -> None:
+        require_sdid(self)
         from rule0.config import ConfigError, LedgerConfig, ProjectConfig, Rule0Config
-        from rule0.split_audit import compute_split_audit_sha256
+        from sdid.split_audit import compute_split_audit_sha256
 
         def _clean_sa() -> dict:
             blk = {
@@ -2019,7 +2029,7 @@ class TestRule0GuardDualProfile(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            with self.assertRaises(ConfigError):
+            with self.assertRaises((ConfigError, ValueError)):
                 audit_repo_rule0_invariants(root, use_cache=False)
 
         # Profile B: monorepo (backend/ + frontend/) with spec.ledger_paths glob + outcome schema drift
@@ -2426,6 +2436,7 @@ class TestRule0GuardDualProfile(unittest.TestCase):
             self.assertIn("conv-corrupt", healed_base)
 
     def test_enforce_polyglot_roots_wired_into_guard_check(self) -> None:
+        require_sdid(self)
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             (root / ".agents").mkdir()
@@ -2500,6 +2511,7 @@ class TestRule0GuardDualProfile(unittest.TestCase):
             self.assertEqual(audit_repo_rule0_invariants(root, use_cache=False), [])
 
     def test_new_module_spec_touch_accepts_pending_dir_default_and_custom(self) -> None:
+        require_sdid(self)
         # 1. Profile A with default spec/pending/
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -2576,6 +2588,7 @@ class TestRule0GuardDualProfile(unittest.TestCase):
             self.assertEqual(audit_diff_rule0_invariants(root, base_ref="HEAD"), [])
 
     def test_new_module_spec_touch_allows_existing_wildcard_private_helper_profiles_a_and_b(self) -> None:
+        require_sdid(self)
         # Profile A: single-package (src/ + scripts/) with existing src/_*.py wildcard in system_graph.json
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -2721,7 +2734,8 @@ class TestRule0GuardDualProfile(unittest.TestCase):
             self.assertTrue(any("[Diff SpecDrift]" in v and "frontend/src/widget.ts" in v for v in v_ts_pub), v_ts_pub)
 
     def test_advise_leaf_spec_doc_bloat_opt_in_advisory_without_check_failure(self) -> None:
-        from rule0._sdid_plugin import advise_leaf_spec_doc_bloat
+        require_sdid(self)
+        from sdid.rule0_plugin import advise_leaf_spec_doc_bloat
 
         # Profile A (`spec/`) & Profile B (`docs/spec/`): advisory only on `--advise`, zero `--check` failure
         for spec_rel, strict_dir in (("spec", "src"), ("docs/spec", "backend/app")):
@@ -3050,6 +3064,7 @@ class TestRule0GuardDualProfile(unittest.TestCase):
                 self.assertEqual(res_stamped, {})
 
     def test_check_diff_enforces_spec_first_blocks_unspecd_and_allows_provisional_and_exempt_tiers(self) -> None:
+        require_sdid(self)
         profiles = (
             ("profile_a", ["src", "scripts"], ["src"], "src"),
             ("profile_b", ["backend/app", "frontend"], ["backend/app"], "backend/app"),

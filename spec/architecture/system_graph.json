@@ -3,13 +3,11 @@
   "nodes": [
     {
       "id": "config_core",
-      "name": "Fail-Closed Config Core",
+      "name": "Fail-Closed Config Core & Plugin Seam",
       "tier": "core",
-      "purpose": "Load and strictly validate `.agents/rule0.json` / `.rule0.json` manifests into immutable typed dataclasses, and provide the zero-dependency Python 3.9->3.12 hook re-exec bootstrap (`rule0/hook_python.py`).",
+      "purpose": "Load and strictly validate `.agents/rule0.json` / `.rule0.json` manifests into immutable typed dataclasses, expose the pure-stdlib `Rule0Plugin` extension seam (`rule0/plugins.py`), and provide the zero-dependency Python 3.9->3.12 hook re-exec bootstrap (`rule0/hook_python.py`).",
       "depends_on": [],
       "forbidden_deps": [
-        "ledger_engine",
-        "spec_engine",
         "guard_engine",
         "review_pack_engine",
         "queue_tracker",
@@ -26,64 +24,14 @@
       ]
     },
     {
-      "id": "ledger_engine",
-      "name": "Experiment Ledger & Checkpoint Vault",
-      "tier": "data",
-      "purpose": "Maintain append-only finite JSONL experiment ledgers, split-leakage provenance audits (`rule0/split_audit.py`), deterministic Markdown summaries, and SHA-256 integrity-checked checkpoint vaults with zero internal dependencies.",
-      "depends_on": [],
-      "forbidden_deps": [
-        "config_core",
-        "spec_engine",
-        "guard_engine",
-        "review_pack_engine",
-        "queue_tracker",
-        "train_engine",
-        "worktree_runtime"
-      ],
-      "capabilities": [
-        "CAP-004"
-      ],
-      "module_globs": [
-        "rule0/ledger.py",
-        "rule0/split_audit.py"
-      ]
-    },
-    {
-      "id": "spec_engine",
-      "name": "SDID Clean-Room Spec Engine",
-      "tier": "domain",
-      "purpose": "Validate 5-layer clean-room `spec/` repositories plus optional Layer 6 Hazard / FMEA registries (`spec/hazards/HAZ-*.md`), compile deterministic indexes, fold and prune `spec/pending/` delta fragments in Git merge order, elicit pending ADR decisions (`--elicit-decision`), enforce architectural import boundaries and module coverage, and retrieve minimal `--context-for` subgraphs.",
-      "depends_on": [
-        "config_core",
-        "ledger_engine"
-      ],
-      "forbidden_deps": [
-        "guard_engine",
-        "review_pack_engine",
-        "queue_tracker",
-        "train_engine",
-        "worktree_runtime"
-      ],
-      "capabilities": [
-        "CAP-003"
-      ],
-      "module_globs": [
-        "rule0/spec.py",
-        "rule0/_spec_*.py",
-        "rule0/_sdid_plugin.py"
-      ]
-    },
-    {
       "id": "guard_engine",
       "name": "Rule 0 AST/Diff Guard & Advisor",
       "tier": "service",
-      "purpose": "Enforce deterministic AST/diff invariants, brownfield one-way ratchets, dev-governance air-gap, unit-test timing bloat & inefficiency audits (`rule0/test_audit.py`), external check commands, lifecycle hooks, and read-only `--advise` discovery.",
+      "purpose": "Enforce deterministic AST/diff invariants, brownfield one-way ratchets, dev-governance air-gap, unit-test timing bloat & inefficiency audits (`rule0/test_audit.py`), external check commands, plugin hooks, lifecycle hooks, and read-only `--advise` discovery.",
       "depends_on": [
         "config_core"
       ],
       "forbidden_deps": [
-        "spec_engine",
-        "ledger_engine",
         "review_pack_engine",
         "queue_tracker",
         "train_engine",
@@ -100,16 +48,14 @@
     },
     {
       "id": "review_pack_engine",
-      "name": "Commit-Bound 3-Pillar PR Review Pack & Risk Router",
+      "name": "Commit-Bound PR Review Pack & Risk Router",
       "tier": "service",
-      "purpose": "Assemble and verify commit-bound 3-pillar PR review receipts (core Pillar 2 AST test/hotspot proof, Tier 0/1/2 risk-tiered review routing, `--verify-receipt` digest validation, and plugin-contributed Pillar 1 SDID design / Pillar 3 ledger evaluation proofs via `Rule0Plugin.on_review_pack`).",
+      "purpose": "Assemble and verify commit-bound PR review receipts (core Pillar 2 AST test/hotspot proof, Tier 0/1/2 risk-tiered review routing, `--verify-receipt` digest validation, and plugin-contributed Pillar 1/3 proofs via `Rule0Plugin.on_review_pack`).",
       "depends_on": [
         "config_core",
         "guard_engine"
       ],
       "forbidden_deps": [
-        "spec_engine",
-        "ledger_engine",
         "queue_tracker",
         "train_engine",
         "worktree_runtime"
@@ -132,8 +78,6 @@
       ],
       "forbidden_deps": [
         "guard_engine",
-        "spec_engine",
-        "ledger_engine",
         "review_pack_engine",
         "train_engine",
         "worktree_runtime"
@@ -157,8 +101,6 @@
       ],
       "forbidden_deps": [
         "guard_engine",
-        "spec_engine",
-        "ledger_engine",
         "review_pack_engine",
         "queue_tracker",
         "worktree_runtime"
@@ -180,8 +122,6 @@
       ],
       "forbidden_deps": [
         "guard_engine",
-        "spec_engine",
-        "ledger_engine",
         "review_pack_engine",
         "queue_tracker",
         "train_engine"
@@ -202,8 +142,6 @@
       "depends_on": [
         "config_core",
         "guard_engine",
-        "spec_engine",
-        "ledger_engine",
         "review_pack_engine",
         "queue_tracker",
         "train_engine",

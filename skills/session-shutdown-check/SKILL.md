@@ -38,9 +38,9 @@ git log --oneline origin/main..HEAD
 ### 3. Verification & Runtime State
 - Confirm `rule0/guard.py --check --check-diff`, cold diff audit, relevant unit/integration tests, and any triggered CI run passed against the latest `HEAD` (flag stale checks after subsequent edits).
 - If `rule0.ratchet_caps` is configured, optionally run `python3 <rule0>/rule0/guard.py --repo-root . --advise` to catch ratchet-tightening opportunities or newly applicable capabilities (read-only, zero noise when clean).
-- When `spec` is configured (`.agents/rule0.json` defines `spec` or `spec/` exists), run:
+- When `spec` is configured (`.agents/rule0.json` defines `spec` or `spec/` exists) and companion [`rwalsh849/sdid`](https://github.com/rwalsh849/sdid) is installed, run:
   ```bash
-  python3 <rule0>/rule0/spec.py --repo-root . --check --check-index-fresh --check-graph-imports --check-module-coverage --pending-decisions
+  sdid spec --repo-root . --check --check-index-fresh --check-graph-imports --check-module-coverage --pending-decisions
   ```
   Surface any unresolved `pending_decision` ADRs or `open_questions` (active `default_in_code`, `blocking_for`, `options`, and `tracking_issue`) under `Unresolved decisions / pending approvals`, and flag any `strict_src_dirs` modules added since the last `spec/` commit (read-only: `git log -n 1 --format=%H -- <spec_dir>` followed by `git diff --name-only --diff-filter=A <last_spec_commit>..HEAD -- <strict_src_dirs>` plus untracked files).
 - **Antigravity quota & cache efficiency (optional, Antigravity only):** Run:

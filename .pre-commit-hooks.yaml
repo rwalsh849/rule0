@@ -19,25 +19,6 @@
   always_run: true
   stages: [pre-commit]
 
-- id: rule0-spec
-  name: Rule 0 SDID spec guard
-  description: Validate clean-room SDID spec/ DAG, schemas, capabilities, decisions, and compiled indexes.
-  entry: rule0-spec
-  args:
-    [
-      "--repo-root",
-      ".",
-      "--check",
-      "--check-index-fresh",
-      "--check-graph-imports",
-      "--check-module-coverage",
-      "--disallow-ambiguous-ownership",
-    ]
-  language: python
-  types: [python]
-  pass_filenames: false
-  always_run: true
-
 - id: rule0-test-audit
   name: Rule 0 test timing & static efficiency audit
   description: Audit unit test static anti-patterns (sleeps, polling loops, subprocess bloat).

@@ -19,7 +19,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from rule0 import cli, guard, spec, test_audit
+from rule0 import cli, guard, test_audit
 from rule0._guard_friction import (
     HUMAN_DIAGNOSTIC_NOTE,
     build_friction_report,
@@ -585,21 +585,21 @@ class TestFrictionReportingAndThrashAdvisory(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     build_friction_report(repo, since_days=non_finite)
 
-    def test_spec_engine_never_imports_guard_engine(self) -> None:
-        spec_files = [REPO_ROOT / "rule0" / "spec.py", *sorted((REPO_ROOT / "rule0").glob("_spec_*.py"))]
-        for sf in spec_files:
+    def test_rule0_core_never_imports_extracted_sdid_modules(self) -> None:
+        forbidden = ("sdid", "rule0.spec", "rule0._spec_", "rule0.ledger", "rule0.split_audit")
+        for sf in sorted((REPO_ROOT / "rule0").glob("*.py")):
             tree = ast.parse(sf.read_text(encoding="utf-8"), filename=str(sf))
             for node in ast.walk(tree):
                 if isinstance(node, ast.Import):
                     for alias in node.names:
                         self.assertFalse(
-                            alias.name.startswith(("rule0.guard", "rule0._guard", "rule0.test_audit")),
-                            f"{sf} imports forbidden guard module {alias.name}",
+                            alias.name == "sdid" or alias.name.startswith(forbidden),
+                            f"{sf} imports forbidden extracted module {alias.name}",
                         )
                 elif isinstance(node, ast.ImportFrom) and node.module:
                     self.assertFalse(
-                        node.module.startswith(("rule0.guard", "rule0._guard", "rule0.test_audit")),
-                        f"{sf} imports from forbidden guard module {node.module}",
+                        node.module == "sdid" or node.module.startswith(forbidden),
+                        f"{sf} imports from forbidden extracted module {node.module}",
                     )
 
 

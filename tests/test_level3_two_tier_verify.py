@@ -11,15 +11,20 @@ import tempfile
 import unittest
 
 from rule0._guard_context import check_session_context_budget, should_run_stop_cold_audit
-from rule0._spec_pr_backstop import audit_spec_first_pr_backstop
 from rule0._guard_test_selection import select_affected_test_files
-from rule0._spec_diff_audits import audit_spec_first_diff_impl
-from rule0._spec_parity import resolve_spec_parity_cache_path
 from rule0.cli import main as cli_main, run_verify
 from rule0.config import ConfigError, load_config
 from rule0.guard import audit_diff_rule0_invariants, handle_hook_payload, main as guard_main
-from rule0.spec import compile_index, validate_spec
 from rule0.test_audit import main as test_audit_main
+from tests._sdid_test_helper import ensure_sdid_plugin_registered
+
+if not ensure_sdid_plugin_registered():
+    raise unittest.SkipTest("Optional companion `sdid` package (https://github.com/rwalsh849/sdid) not installed")
+
+from sdid._spec_diff_audits import audit_spec_first_diff_impl
+from sdid._spec_parity import resolve_spec_parity_cache_path
+from sdid._spec_pr_backstop import audit_spec_first_pr_backstop
+from sdid.spec import compile_index, validate_spec
 
 
 def _git_env() -> dict[str, str]:

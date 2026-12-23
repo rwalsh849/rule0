@@ -453,91 +453,6 @@
     },
     {
       "contracts": [
-        "spec/contracts/CONTRACT-005-sdid-frontmatter-and-defrag.md"
-      ],
-      "decisions": [
-        "DEC-001",
-        "DEC-002",
-        "DEC-004",
-        "DEC-005",
-        "DEC-007",
-        "DEC-008",
-        "DEC-009",
-        "DEC-017",
-        "DEC-018",
-        "DEC-019",
-        "DEC-020"
-      ],
-      "id": "CAP-003",
-      "owner_node": "spec_engine",
-      "path": "spec/capabilities/CAP-003.md",
-      "schemas": [
-        "spec/schemas/rule0_config.schema.json",
-        "spec/schemas/sdid_ack.schema.json",
-        "spec/schemas/spec_graph.schema.json"
-      ],
-      "source_issues": [
-        "111",
-        "112",
-        "121",
-        "127",
-        "131",
-        "133",
-        "168",
-        "169",
-        "18",
-        "189",
-        "197",
-        "212",
-        "34",
-        "38",
-        "39",
-        "4",
-        "6"
-      ],
-      "source_prs": [
-        "10",
-        "14",
-        "15",
-        "19",
-        "5",
-        "7",
-        "8"
-      ],
-      "status": "active",
-      "tier": "domain",
-      "title": "Clean-Room SDID Validator, Compiler & Surgical Context Retrieval"
-    },
-    {
-      "contracts": [],
-      "decisions": [
-        "DEC-001",
-        "DEC-004",
-        "DEC-011"
-      ],
-      "id": "CAP-004",
-      "owner_node": "ledger_engine",
-      "path": "spec/capabilities/CAP-004.md",
-      "schemas": [
-        "spec/schemas/env_provenance.schema.json",
-        "spec/schemas/ledger_row.schema.json",
-        "spec/schemas/locked_checkpoints.schema.json",
-        "spec/schemas/split_audit.schema.json"
-      ],
-      "source_issues": [
-        "124",
-        "13",
-        "30"
-      ],
-      "source_prs": [
-        "9"
-      ],
-      "status": "active",
-      "tier": "data",
-      "title": "Append-Only Experiment Ledger & Integrity-Checked Checkpoint Vault"
-    },
-    {
-      "contracts": [
         "spec/contracts/CONTRACT-001-plugin-security.md"
       ],
       "decisions": [
@@ -695,61 +610,30 @@
     "spec/contracts/CONTRACT-005-sdid-frontmatter-and-defrag.md"
   ],
   "coverage": {
-    "issue_count": 39,
+    "issue_count": 32,
     "issues": {
-      "111": {
-        "capabilities": [
-          "CAP-003"
-        ],
-        "decisions": []
-      },
-      "112": {
-        "capabilities": [
-          "CAP-003"
-        ],
-        "decisions": []
-      },
-      "121": {
-        "capabilities": [
-          "CAP-003"
-        ],
-        "decisions": []
-      },
       "124": {
         "capabilities": [
-          "CAP-001",
-          "CAP-004"
+          "CAP-001"
         ],
         "decisions": [
           "DEC-011"
         ]
       },
       "127": {
-        "capabilities": [
-          "CAP-003"
-        ],
+        "capabilities": [],
         "decisions": [
           "DEC-007"
         ]
       },
-      "13": {
-        "capabilities": [
-          "CAP-004"
-        ],
-        "decisions": []
-      },
       "131": {
-        "capabilities": [
-          "CAP-003"
-        ],
+        "capabilities": [],
         "decisions": [
           "DEC-008"
         ]
       },
       "133": {
-        "capabilities": [
-          "CAP-003"
-        ],
+        "capabilities": [],
         "decisions": [
           "DEC-009"
         ]
@@ -824,7 +708,6 @@
         "capabilities": [
           "CAP-001",
           "CAP-002",
-          "CAP-003",
           "CAP-006",
           "CAP-008"
         ],
@@ -835,8 +718,7 @@
       "169": {
         "capabilities": [
           "CAP-001",
-          "CAP-002",
-          "CAP-003"
+          "CAP-002"
         ],
         "decisions": [
           "DEC-018"
@@ -855,9 +737,7 @@
         "decisions": []
       },
       "18": {
-        "capabilities": [
-          "CAP-003"
-        ],
+        "capabilities": [],
         "decisions": [
           "DEC-004"
         ]
@@ -869,9 +749,7 @@
         "decisions": []
       },
       "189": {
-        "capabilities": [
-          "CAP-003"
-        ],
+        "capabilities": [],
         "decisions": [
           "DEC-019"
         ]
@@ -879,7 +757,6 @@
       "197": {
         "capabilities": [
           "CAP-002",
-          "CAP-003",
           "CAP-005"
         ],
         "decisions": [
@@ -896,8 +773,7 @@
       },
       "212": {
         "capabilities": [
-          "CAP-002",
-          "CAP-003"
+          "CAP-002"
         ],
         "decisions": []
       },
@@ -915,18 +791,6 @@
           "DEC-021"
         ]
       },
-      "30": {
-        "capabilities": [
-          "CAP-004"
-        ],
-        "decisions": []
-      },
-      "34": {
-        "capabilities": [
-          "CAP-003"
-        ],
-        "decisions": []
-      },
       "35": {
         "capabilities": [
           "CAP-002"
@@ -941,35 +805,26 @@
       },
       "38": {
         "capabilities": [
-          "CAP-002",
-          "CAP-003"
+          "CAP-002"
         ],
         "decisions": []
       },
       "39": {
         "capabilities": [
-          "CAP-002",
-          "CAP-003"
+          "CAP-002"
         ],
         "decisions": []
       },
       "4": {
         "capabilities": [
           "CAP-001",
-          "CAP-002",
-          "CAP-003"
+          "CAP-002"
         ],
         "decisions": []
       },
       "44": {
         "capabilities": [
           "CAP-002"
-        ],
-        "decisions": []
-      },
-      "6": {
-        "capabilities": [
-          "CAP-003"
         ],
         "decisions": []
       },
@@ -986,7 +841,7 @@
         "decisions": []
       }
     },
-    "pr_count": 17,
+    "pr_count": 14,
     "prs": {
       "1": {
         "capabilities": [
@@ -994,16 +849,8 @@
         ],
         "decisions": []
       },
-      "10": {
-        "capabilities": [
-          "CAP-003"
-        ],
-        "decisions": []
-      },
       "14": {
-        "capabilities": [
-          "CAP-003"
-        ],
+        "capabilities": [],
         "decisions": [
           "DEC-004"
         ]
@@ -1012,7 +859,6 @@
         "capabilities": [
           "CAP-001",
           "CAP-002",
-          "CAP-003",
           "CAP-005"
         ],
         "decisions": [
@@ -1043,8 +889,7 @@
       },
       "19": {
         "capabilities": [
-          "CAP-002",
-          "CAP-003"
+          "CAP-002"
         ],
         "decisions": [
           "DEC-002",
@@ -1091,40 +936,22 @@
       "5": {
         "capabilities": [
           "CAP-001",
-          "CAP-002",
-          "CAP-003"
+          "CAP-002"
         ],
         "decisions": [
           "DEC-004"
         ]
       },
-      "7": {
-        "capabilities": [
-          "CAP-003"
-        ],
-        "decisions": []
-      },
-      "8": {
-        "capabilities": [
-          "CAP-003"
-        ],
-        "decisions": []
-      },
       "9": {
         "capabilities": [
-          "CAP-004",
           "CAP-006"
         ],
         "decisions": []
       }
     },
     "source_issues": [
-      "111",
-      "112",
-      "121",
       "124",
       "127",
-      "13",
       "131",
       "133",
       "135",
@@ -1147,21 +974,17 @@
       "212",
       "213",
       "216",
-      "30",
-      "34",
       "35",
       "37",
       "38",
       "39",
       "4",
       "44",
-      "6",
       "68",
       "72"
     ],
     "source_prs": [
       "1",
-      "10",
       "14",
       "15",
       "178",
@@ -1174,8 +997,6 @@
       "199",
       "20",
       "5",
-      "7",
-      "8",
       "9"
     ]
   },
@@ -1188,8 +1009,6 @@
       "capabilities": [
         "CAP-001",
         "CAP-002",
-        "CAP-003",
-        "CAP-004",
         "CAP-005",
         "CAP-006",
         "CAP-007",
@@ -1199,8 +1018,7 @@
       "evidence_refs": [
         "doc:AGENTS.md",
         "doc:pyproject.toml",
-        "test:tests/test_config.py",
-        "test:tests/test_spec.py"
+        "test:tests/test_config.py"
       ],
       "id": "DEC-001",
       "path": "spec/decisions/DEC-001.md",
@@ -1223,8 +1041,7 @@
       ],
       "capabilities": [
         "CAP-001",
-        "CAP-002",
-        "CAP-003"
+        "CAP-002"
       ],
       "evidence_refs": [
         "doc:HARNESS_INTEGRATION.md",
@@ -1284,8 +1101,6 @@
       "capabilities": [
         "CAP-001",
         "CAP-002",
-        "CAP-003",
-        "CAP-004",
         "CAP-005",
         "CAP-006",
         "CAP-007",
@@ -1297,8 +1112,7 @@
         "test:tests/test_config.py",
         "test:tests/test_guard.py",
         "test:tests/test_queue.py",
-        "test:tests/test_self_checks.py",
-        "test:tests/test_spec.py"
+        "test:tests/test_self_checks.py"
       ],
       "id": "DEC-004",
       "path": "spec/decisions/DEC-004.md",
@@ -1324,14 +1138,11 @@
         "Never hardcode language-specific linter binaries or install Node/Go/Rust toolchains inside rule0/"
       ],
       "capabilities": [
-        "CAP-002",
-        "CAP-003"
+        "CAP-002"
       ],
       "evidence_refs": [
         "doc:HARNESS_INTEGRATION.md",
-        "doc:standards/SDID.md",
-        "test:tests/test_guard.py",
-        "test:tests/test_spec.py"
+        "test:tests/test_guard.py"
       ],
       "id": "DEC-005",
       "path": "spec/decisions/DEC-005.md",
@@ -1390,27 +1201,14 @@
         "Never certify compliance snapshots from a dirty working tree by default",
         "Never include wall-clock timestamps inside spec_tree_sha256 (break reproducibility across re-exports of the same commit)"
       ],
-      "capabilities": [
-        "CAP-003"
-      ],
+      "capabilities": [],
       "evidence_refs": [
-        "doc:spec/capabilities/CAP-003.md",
         "doc:spec/contracts/CONTRACT-002-release-and-upgrade.md",
         "doc:spec/contracts/CONTRACT-005-sdid-frontmatter-and-defrag.md",
-        "doc:standards/SDID.md",
         "issue:127",
-        "test:tests/test_conformance.py",
-        "test:tests/test_ledger.py",
-        "test:tests/test_spec.py",
-        "test:tests/test_spec_snapshot.py"
+        "test:tests/test_conformance.py"
       ],
       "id": "DEC-007",
-      "negative_verification_tests": [
-        "tests/test_spec_snapshot.py::TestSpecSnapshot::test_dirty_tree_refused_by_default_and_allow_dirty_marks_uncertified",
-        "tests/test_spec_snapshot.py::TestSpecSnapshot::test_invalid_semver_pending_fragment_stale_index_and_cli_guards",
-        "tests/test_spec_snapshot.py::TestSpecSnapshot::test_snapshot_ledger_dedup_append_and_corruption_fail_closed",
-        "tests/test_spec_snapshot.py::TestSpecSnapshot::test_spec_version_tag_verification_fail_closed"
-      ],
       "path": "spec/decisions/DEC-007.md",
       "reopen_triggers": [
         "An external regulatory standard requires a signed attestation envelope (e.g., Sigstore/SLSA/in-toto) beyond Git tags and SHA-256 manifests",
@@ -1421,31 +1219,19 @@
       ],
       "source_prs": [],
       "status": "accepted",
-      "title": "Tamper-Evident SDID Compliance Snapshots & Tag-Verified Spec Versioning",
-      "verification_tests": [
-        "tests/test_spec_snapshot.py::TestSpecSnapshot::test_dirty_tree_refused_by_default_and_allow_dirty_marks_uncertified",
-        "tests/test_spec_snapshot.py::TestSpecSnapshot::test_invalid_semver_pending_fragment_stale_index_and_cli_guards",
-        "tests/test_spec_snapshot.py::TestSpecSnapshot::test_profile_a_certified_snapshot_archive_checksums_and_ledger",
-        "tests/test_spec_snapshot.py::TestSpecSnapshot::test_profile_b_historical_ref_byte_identical_reexport_and_dirty_immunity",
-        "tests/test_spec_snapshot.py::TestSpecSnapshot::test_snapshot_ledger_dedup_append_and_corruption_fail_closed",
-        "tests/test_spec_snapshot.py::TestSpecSnapshot::test_spec_version_tag_verification_fail_closed"
-      ]
+      "title": "Tamper-Evident SDID Compliance Snapshots & Tag-Verified Spec Versioning"
     },
     {
       "anti_specs": [
         "Never hardcode fragile regex parsers in rule0/ to approximate non-Python ASTs",
         "Never require reading rule0/*.py source code to implement or pass spec/conformance/ fixtures"
       ],
-      "capabilities": [
-        "CAP-003"
-      ],
+      "capabilities": [],
       "evidence_refs": [
-        "doc:spec/capabilities/CAP-003.md",
         "doc:spec/contracts/CONTRACT-003-ast-invariants.md",
         "doc:spec/contracts/CONTRACT-004-hook-protocols.md",
         "doc:spec/contracts/CONTRACT-005-sdid-frontmatter-and-defrag.md",
         "doc:spec/decisions/DEC-005.md",
-        "doc:standards/SDID.md",
         "issue:131",
         "test:tests/test_conformance.py"
       ],
@@ -1471,25 +1257,13 @@
         "Never allow status: mitigated hazards or provisional -> accepted ADRs with non-empty anti_specs to pass parity without negative/failure-mode test coverage",
         "Never duplicate executable spec/conformance/ fixtures outside DEC-008"
       ],
-      "capabilities": [
-        "CAP-003"
-      ],
+      "capabilities": [],
       "evidence_refs": [
-        "doc:skills/spec-distill-and-audit/SKILL.md",
-        "doc:spec/capabilities/CAP-003.md",
         "doc:spec/decisions/DEC-008.md",
-        "doc:standards/SDID.md",
         "issue:131",
-        "issue:133",
-        "test:tests/test_spec_parity.py"
+        "issue:133"
       ],
       "id": "DEC-009",
-      "negative_verification_tests": [
-        "tests/test_spec_parity.py::SpecParityUnitTests::test_negative_assertion_heuristics_accept_real_and_reject_happy_path",
-        "tests/test_spec_parity.py::SpecParityUnitTests::test_negative_verification_tests_field_and_hazard_mitigation_dual_profiles",
-        "tests/test_spec_parity.py::SpecParityUnitTests::test_node_resolution_missing_and_path_escape_dual_profiles",
-        "tests/test_spec_parity.py::SpecParityUnitTests::test_provisional_to_accepted_with_anti_specs_requires_negative_tests"
-      ],
       "path": "spec/decisions/DEC-009.md",
       "reopen_triggers": [
         "Non-Python test runners (TypeScript/Vitest, Go testing, Rust cargo test) require structured test-node resolvers beyond Python AST",
@@ -1500,14 +1274,7 @@
       ],
       "source_prs": [],
       "status": "accepted",
-      "title": "Three-Way Design-Test-Code Parity — Test-Node AST Traceability, Negative Invariant Checks & Mutation Audit",
-      "verification_tests": [
-        "tests/test_spec_parity.py::SpecParityUnitTests::test_negative_assertion_heuristics_accept_real_and_reject_happy_path",
-        "tests/test_spec_parity.py::SpecParityUnitTests::test_negative_verification_tests_field_and_hazard_mitigation_dual_profiles",
-        "tests/test_spec_parity.py::SpecParityUnitTests::test_node_resolution_missing_and_path_escape_dual_profiles",
-        "tests/test_spec_parity.py::SpecParityUnitTests::test_parse_test_ref_valid_and_invalid",
-        "tests/test_spec_parity.py::SpecParityUnitTests::test_provisional_to_accepted_with_anti_specs_requires_negative_tests"
-      ]
+      "title": "Three-Way Design-Test-Code Parity — Test-Node AST Traceability, Negative Invariant Checks & Mutation Audit"
     },
     {
       "anti_specs": [
@@ -1535,7 +1302,7 @@
         "tests/test_friction.py::TestFrictionConfigAndDefaults::test_disabled_default_writes_nothing_and_skips_git_subprocess",
         "tests/test_friction.py::TestFrictionConfigAndDefaults::test_non_git_directory_skips_gracefully",
         "tests/test_friction.py::TestFrictionMetadataAndPrivacy::test_opt_in_config_and_env_var_and_no_secret_leak",
-        "tests/test_friction.py::TestFrictionReportingAndThrashAdvisory::test_spec_engine_never_imports_guard_engine",
+        "tests/test_friction.py::TestFrictionReportingAndThrashAdvisory::test_rule0_core_never_imports_extracted_sdid_modules",
         "tests/test_friction.py::TestFrictionReportingAndThrashAdvisory::test_thrash_advisory_fires_only_in_hooks_never_on_check_or_check_diff"
       ],
       "path": "spec/decisions/DEC-010.md",
@@ -1556,8 +1323,8 @@
         "tests/test_friction.py::TestFrictionMetadataAndPrivacy::test_opt_in_config_and_env_var_and_no_secret_leak",
         "tests/test_friction.py::TestFrictionMetadataAndPrivacy::test_profile_a_single_package_end_to_end_guard_spec_test_audit",
         "tests/test_friction.py::TestFrictionReportingAndThrashAdvisory::test_report_metrics_since_filter_and_model_roi",
+        "tests/test_friction.py::TestFrictionReportingAndThrashAdvisory::test_rule0_core_never_imports_extracted_sdid_modules",
         "tests/test_friction.py::TestFrictionReportingAndThrashAdvisory::test_sliding_window_expires_old_blocks",
-        "tests/test_friction.py::TestFrictionReportingAndThrashAdvisory::test_spec_engine_never_imports_guard_engine",
         "tests/test_friction.py::TestFrictionReportingAndThrashAdvisory::test_thrash_advisory_fires_only_in_hooks_never_on_check_or_check_diff"
       ]
     },
@@ -1569,28 +1336,15 @@
         "Never introduce dependencies from ledger_engine onto config_core or any other internal node"
       ],
       "capabilities": [
-        "CAP-001",
-        "CAP-004"
+        "CAP-001"
       ],
       "evidence_refs": [
         "doc:spec/capabilities/CAP-001.md",
-        "doc:spec/capabilities/CAP-004.md",
         "doc:spec/schemas/env_provenance.schema.json",
-        "doc:standards/EXPERIMENT_LEDGER.md",
         "issue:124",
-        "test:tests/test_conformance.py",
-        "test:tests/test_ledger.py",
-        "test:tests/test_ledger_env_provenance.py"
+        "test:tests/test_conformance.py"
       ],
       "id": "DEC-011",
-      "negative_verification_tests": [
-        "tests/test_ledger_env_provenance.py::TestEnvProvenanceProfileA::test_cli_compare_and_verify_flags",
-        "tests/test_ledger_env_provenance.py::TestEnvProvenanceProfileA::test_compare_detects_env_drift_and_layer_diffs",
-        "tests/test_ledger_env_provenance.py::TestEnvProvenanceProfileA::test_opt_in_promoted_gates_and_legacy_backwards_compatibility",
-        "tests/test_ledger_env_provenance.py::TestEnvProvenanceProfileA::test_rejects_malformed_hashes_non_bool_dirty_and_bad_artifacts",
-        "tests/test_ledger_env_provenance.py::TestEnvProvenanceProfileA::test_rejects_tampered_provenance_and_capabilities_sha256",
-        "tests/test_ledger_env_provenance.py::TestEnvProvenanceProfileB::test_monorepo_guard_enforces_opt_in_env_provenance_and_dirty_tree"
-      ],
       "path": "spec/decisions/DEC-011.md",
       "reopen_triggers": [
         "Benchmark suites require hashing remote/external artifact registries beyond local files or precomputed 64-hex digests",
@@ -1601,20 +1355,7 @@
       ],
       "source_prs": [],
       "status": "accepted",
-      "title": "Optional 4-Layer Environment Provenance, Promoted Dirty-Tree Guard & ENV_DRIFT Comparator",
-      "verification_tests": [
-        "tests/test_ledger_env_provenance.py::TestEnvProvenanceConfigAndIsolation::test_ledger_config_defaults_and_strict_validation",
-        "tests/test_ledger_env_provenance.py::TestEnvProvenanceConfigAndIsolation::test_ledger_engine_has_zero_internal_imports",
-        "tests/test_ledger_env_provenance.py::TestEnvProvenanceProfileA::test_build_verify_and_roundtrip_upsert_preserves_precision",
-        "tests/test_ledger_env_provenance.py::TestEnvProvenanceProfileA::test_cli_compare_and_verify_flags",
-        "tests/test_ledger_env_provenance.py::TestEnvProvenanceProfileA::test_compare_detects_env_drift_and_layer_diffs",
-        "tests/test_ledger_env_provenance.py::TestEnvProvenanceProfileA::test_opt_in_promoted_gates_and_legacy_backwards_compatibility",
-        "tests/test_ledger_env_provenance.py::TestEnvProvenanceProfileA::test_rejects_malformed_hashes_non_bool_dirty_and_bad_artifacts",
-        "tests/test_ledger_env_provenance.py::TestEnvProvenanceProfileA::test_rejects_tampered_provenance_and_capabilities_sha256",
-        "tests/test_ledger_env_provenance.py::TestEnvProvenanceProfileB::test_monorepo_env_world_watch_paths_directory_and_spec_graph_hash",
-        "tests/test_ledger_env_provenance.py::TestEnvProvenanceProfileB::test_monorepo_guard_enforces_opt_in_env_provenance_and_dirty_tree",
-        "tests/test_ledger_env_provenance.py::TestEnvProvenanceProfileB::test_monorepo_legacy_rows_pass_guard_when_flags_false"
-      ]
+      "title": "Optional 4-Layer Environment Provenance, Promoted Dirty-Tree Guard & ENV_DRIFT Comparator"
     },
     {
       "anti_specs": [
@@ -1633,11 +1374,8 @@
         "doc:spec/decisions/DEC-009.md",
         "doc:spec/decisions/DEC-011.md",
         "doc:spec/schemas/review_receipt.schema.json",
-        "doc:standards/SDID.md",
         "issue:147",
-        "test:tests/test_ledger_env_provenance.py",
-        "test:tests/test_review_pack.py",
-        "test:tests/test_spec_parity.py"
+        "test:tests/test_review_pack.py"
       ],
       "id": "DEC-012",
       "negative_verification_tests": [
@@ -1679,9 +1417,7 @@
         "doc:spec/capabilities/CAP-002.md",
         "doc:spec/decisions/DEC-009.md",
         "doc:standards/RULE0.md",
-        "doc:standards/SDID.md",
         "issue:148",
-        "test:tests/test_spec_parity.py",
         "test:tests/test_test_audit.py",
         "test:tests/test_test_audit_quality.py"
       ],
@@ -1722,9 +1458,7 @@
       "evidence_refs": [
         "doc:spec/capabilities/CAP-002.md",
         "doc:spec/decisions/DEC-009.md",
-        "doc:standards/SDID.md",
         "issue:149",
-        "test:tests/test_spec_parity.py",
         "test:tests/test_test_audit.py",
         "test:tests/test_test_audit_mutation.py"
       ],
@@ -1766,12 +1500,10 @@
         "doc:spec/capabilities/CAP-002.md",
         "doc:spec/capabilities/CAP-005.md",
         "doc:spec/contracts/CONTRACT-005-sdid-frontmatter-and-defrag.md",
-        "doc:standards/SDID.md",
         "doc:standards/WORK_QUEUE_AND_TRAIN.md",
         "issue:150",
         "test:tests/test_queue.py",
-        "test:tests/test_queue_spec_first_funnel.py",
-        "test:tests/test_spec.py"
+        "test:tests/test_queue_spec_first_funnel.py"
       ],
       "id": "DEC-015",
       "negative_verification_tests": [
@@ -1855,17 +1587,14 @@
       "capabilities": [
         "CAP-001",
         "CAP-002",
-        "CAP-003",
         "CAP-006",
         "CAP-008"
       ],
       "evidence_refs": [
         "doc:spec/capabilities/CAP-002.md",
-        "doc:spec/capabilities/CAP-003.md",
         "doc:spec/capabilities/CAP-006.md",
         "doc:spec/capabilities/CAP-008.md",
         "doc:spec/contracts/CONTRACT-004-hook-protocols.md",
-        "doc:standards/SDID.md",
         "doc:standards/WORK_QUEUE_AND_TRAIN.md",
         "issue:168",
         "pr:178",
@@ -1908,28 +1637,17 @@
       ],
       "capabilities": [
         "CAP-001",
-        "CAP-002",
-        "CAP-003"
+        "CAP-002"
       ],
       "evidence_refs": [
         "doc:spec/capabilities/CAP-001.md",
         "doc:spec/capabilities/CAP-002.md",
-        "doc:spec/capabilities/CAP-003.md",
         "doc:spec/contracts/CONTRACT-005-sdid-frontmatter-and-defrag.md",
-        "doc:standards/SDID.md",
         "issue:169",
         "pr:178",
-        "pr:179",
-        "test:tests/test_spec_brownfield_ratchet.py"
+        "pr:179"
       ],
       "id": "DEC-018",
-      "negative_verification_tests": [
-        "tests/test_spec_brownfield_ratchet.py::TestBrownfieldSpecFirstConfig::test_config_rejects_boolean_or_negative_unspecd_node_cap_fail_closed",
-        "tests/test_spec_brownfield_ratchet.py::TestBrownfieldSpecFirstRatchetAndScaffolder::test_cap_exceeded_invalid_legacy_node_and_already_specd_legacy_node_fail_closed",
-        "tests/test_spec_brownfield_ratchet.py::TestBrownfieldSpecFirstRatchetAndScaffolder::test_missing_base_system_graph_does_not_auto_exempt_new_unspecd_node",
-        "tests/test_spec_brownfield_ratchet.py::TestBrownfieldSpecFirstRatchetAndScaffolder::test_profile_b_monorepo_advise_and_scaffold_missing_caps_end_to_end",
-        "tests/test_spec_brownfield_ratchet.py::TestBrownfieldSpecFirstRatchetAndScaffolder::test_ratchet_blocks_detached_cap_upward_cap_loosening_and_rolls_back_failed_scaffold"
-      ],
       "path": "spec/decisions/DEC-018.md",
       "reopen_triggers": [
         "Repositories with hundreds of fine-grained microservice nodes require per-team or per-directory unspecd_node_cap budgets rather than a repository-wide cap plus explicit spec_first_legacy_nodes allowlist",
@@ -1943,13 +1661,7 @@
         "179"
       ],
       "status": "accepted",
-      "title": "Brownfield spec_first One-Way Unspec'd-Node Ratchet, --advise Readiness Probe, and Provisional Capability Scaffolder",
-      "verification_tests": [
-        "tests/test_spec_brownfield_ratchet.py::TestBrownfieldSpecFirstConfig::test_config_loads_valid_ratchet_fields_and_deduplicates_legacy_nodes",
-        "tests/test_spec_brownfield_ratchet.py::TestBrownfieldSpecFirstRatchetAndScaffolder::test_profile_a_ratchet_exempts_legacy_node_while_enforcing_specd_sibling_and_new_node_block",
-        "tests/test_spec_brownfield_ratchet.py::TestBrownfieldSpecFirstRatchetAndScaffolder::test_profile_b_monorepo_advise_and_scaffold_missing_caps_end_to_end",
-        "tests/test_spec_brownfield_ratchet.py::TestBrownfieldSpecFirstRatchetAndScaffolder::test_ratchet_blocks_detached_cap_upward_cap_loosening_and_rolls_back_failed_scaffold"
-      ]
+      "title": "Brownfield spec_first One-Way Unspec'd-Node Ratchet, --advise Readiness Probe, and Provisional Capability Scaffolder"
     },
     {
       "anti_specs": [
@@ -1957,26 +1669,15 @@
         "Never allow status: accepted DEC-*.md records backed solely by datasheet:, estimate:, or assumption: evidence_refs without at least one concrete verification or traceability reference",
         "Never allow arbitrary nested YAML mappings outside explicit flat_mapping_keys or permit cycles/self-references in extends or supersedes decision lineage"
       ],
-      "capabilities": [
-        "CAP-003"
-      ],
+      "capabilities": [],
       "evidence_refs": [
-        "doc:spec/capabilities/CAP-003.md",
         "doc:spec/contracts/CONTRACT-005-sdid-frontmatter-and-defrag.md",
         "doc:spec/schemas/spec_graph.schema.json",
-        "doc:standards/SDID.md",
         "issue:189",
         "pr:192",
-        "pr:193",
-        "test:tests/test_spec_dec_019.py"
+        "pr:193"
       ],
       "id": "DEC-019",
-      "negative_verification_tests": [
-        "tests/test_spec_dec_019.py::TestDecisionMetadataAndLineage::test_invalid_alternatives_and_operating_envelope_fail_closed",
-        "tests/test_spec_dec_019.py::TestDecisionMetadataAndLineage::test_lineage_unknown_self_loop_and_cycles_fail_closed",
-        "tests/test_spec_dec_019.py::TestDecisionMetadataAndLineage::test_non_empirical_evidence_refs_validation_and_accepted_rejection",
-        "tests/test_spec_dec_019.py::TestDecisionMetadataAndLineage::test_parser_isolates_flat_mapping_keys_and_rejects_arbitrary_nested_blocks"
-      ],
       "path": "spec/decisions/DEC-019.md",
       "reopen_triggers": [
         "Multi-option hardware/architecture evaluations require numeric scoring weights or multi-dimensional Pareto tables beyond flat {option, status, tradeoffs, rejected_reason} mappings",
@@ -1990,12 +1691,7 @@
         "193"
       ],
       "status": "accepted",
-      "title": "Structured Tradeoff Matrices, Non-Empirical Evidence Prefixes, Operating Envelopes, and Decision Lineage on DEC-*.md",
-      "verification_tests": [
-        "tests/test_spec_dec_019.py::TestDecisionMetadataAndLineage::test_backward_compatibility_omits_extended_sections_when_unused",
-        "tests/test_spec_dec_019.py::TestDecisionMetadataAndLineage::test_pending_fragment_and_defrag_preserve_operating_envelope_and_accept_estimates",
-        "tests/test_spec_dec_019.py::TestDecisionMetadataAndLineage::test_valid_tradeoff_matrix_envelope_evidence_prefixes_and_lineage_compile_and_query"
-      ]
+      "title": "Structured Tradeoff Matrices, Non-Empirical Evidence Prefixes, Operating Envelopes, and Decision Lineage on DEC-*.md"
     },
     {
       "anti_specs": [
@@ -2006,16 +1702,13 @@
       ],
       "capabilities": [
         "CAP-002",
-        "CAP-003",
         "CAP-005"
       ],
       "evidence_refs": [
         "doc:spec/capabilities/CAP-002.md",
-        "doc:spec/capabilities/CAP-003.md",
         "doc:spec/capabilities/CAP-005.md",
         "doc:spec/contracts/CONTRACT-004-hook-protocols.md",
         "doc:spec/schemas/rule0_config.schema.json",
-        "doc:standards/SDID.md",
         "issue:197",
         "pr:198",
         "pr:199",
@@ -2131,8 +1824,6 @@
       "depends_on": [
         "config_core",
         "guard_engine",
-        "spec_engine",
-        "ledger_engine",
         "review_pack_engine",
         "queue_tracker",
         "train_engine",
@@ -2154,8 +1845,6 @@
       ],
       "depends_on": [],
       "forbidden_deps": [
-        "ledger_engine",
-        "spec_engine",
         "guard_engine",
         "review_pack_engine",
         "queue_tracker",
@@ -2168,8 +1857,8 @@
         "rule0/hook_python.py",
         "rule0/plugins.py"
       ],
-      "name": "Fail-Closed Config Core",
-      "purpose": "Load and strictly validate `.agents/rule0.json` / `.rule0.json` manifests into immutable typed dataclasses, and provide the zero-dependency Python 3.9->3.12 hook re-exec bootstrap (`rule0/hook_python.py`).",
+      "name": "Fail-Closed Config Core & Plugin Seam",
+      "purpose": "Load and strictly validate `.agents/rule0.json` / `.rule0.json` manifests into immutable typed dataclasses, expose the pure-stdlib `Rule0Plugin` extension seam (`rule0/plugins.py`), and provide the zero-dependency Python 3.9->3.12 hook re-exec bootstrap (`rule0/hook_python.py`).",
       "tier": "core"
     },
     {
@@ -2180,8 +1869,6 @@
         "config_core"
       ],
       "forbidden_deps": [
-        "spec_engine",
-        "ledger_engine",
         "review_pack_engine",
         "queue_tracker",
         "train_engine",
@@ -2194,31 +1881,8 @@
         "rule0/test_audit.py"
       ],
       "name": "Rule 0 AST/Diff Guard & Advisor",
-      "purpose": "Enforce deterministic AST/diff invariants, brownfield one-way ratchets, dev-governance air-gap, unit-test timing bloat & inefficiency audits (`rule0/test_audit.py`), external check commands, lifecycle hooks, and read-only `--advise` discovery.",
+      "purpose": "Enforce deterministic AST/diff invariants, brownfield one-way ratchets, dev-governance air-gap, unit-test timing bloat & inefficiency audits (`rule0/test_audit.py`), external check commands, plugin hooks, lifecycle hooks, and read-only `--advise` discovery.",
       "tier": "service"
-    },
-    {
-      "capabilities": [
-        "CAP-004"
-      ],
-      "depends_on": [],
-      "forbidden_deps": [
-        "config_core",
-        "spec_engine",
-        "guard_engine",
-        "review_pack_engine",
-        "queue_tracker",
-        "train_engine",
-        "worktree_runtime"
-      ],
-      "id": "ledger_engine",
-      "module_globs": [
-        "rule0/ledger.py",
-        "rule0/split_audit.py"
-      ],
-      "name": "Experiment Ledger & Checkpoint Vault",
-      "purpose": "Maintain append-only finite JSONL experiment ledgers, split-leakage provenance audits (`rule0/split_audit.py`), deterministic Markdown summaries, and SHA-256 integrity-checked checkpoint vaults with zero internal dependencies.",
-      "tier": "data"
     },
     {
       "capabilities": [
@@ -2229,8 +1893,6 @@
       ],
       "forbidden_deps": [
         "guard_engine",
-        "spec_engine",
-        "ledger_engine",
         "review_pack_engine",
         "train_engine",
         "worktree_runtime"
@@ -2254,8 +1916,6 @@
         "guard_engine"
       ],
       "forbidden_deps": [
-        "spec_engine",
-        "ledger_engine",
         "queue_tracker",
         "train_engine",
         "worktree_runtime"
@@ -2265,34 +1925,9 @@
         "rule0/review_pack.py",
         "rule0/_review_*.py"
       ],
-      "name": "Commit-Bound 3-Pillar PR Review Pack & Risk Router",
-      "purpose": "Assemble and verify commit-bound 3-pillar PR review receipts (core Pillar 2 AST test/hotspot proof, Tier 0/1/2 risk-tiered review routing, `--verify-receipt` digest validation, and plugin-contributed Pillar 1 SDID design / Pillar 3 ledger evaluation proofs via `Rule0Plugin.on_review_pack`).",
+      "name": "Commit-Bound PR Review Pack & Risk Router",
+      "purpose": "Assemble and verify commit-bound PR review receipts (core Pillar 2 AST test/hotspot proof, Tier 0/1/2 risk-tiered review routing, `--verify-receipt` digest validation, and plugin-contributed Pillar 1/3 proofs via `Rule0Plugin.on_review_pack`).",
       "tier": "service"
-    },
-    {
-      "capabilities": [
-        "CAP-003"
-      ],
-      "depends_on": [
-        "config_core",
-        "ledger_engine"
-      ],
-      "forbidden_deps": [
-        "guard_engine",
-        "review_pack_engine",
-        "queue_tracker",
-        "train_engine",
-        "worktree_runtime"
-      ],
-      "id": "spec_engine",
-      "module_globs": [
-        "rule0/spec.py",
-        "rule0/_spec_*.py",
-        "rule0/_sdid_plugin.py"
-      ],
-      "name": "SDID Clean-Room Spec Engine",
-      "purpose": "Validate 5-layer clean-room `spec/` repositories plus optional Layer 6 Hazard / FMEA registries (`spec/hazards/HAZ-*.md`), compile deterministic indexes, fold and prune `spec/pending/` delta fragments in Git merge order, elicit pending ADR decisions (`--elicit-decision`), enforce architectural import boundaries and module coverage, and retrieve minimal `--context-for` subgraphs.",
-      "tier": "domain"
     },
     {
       "capabilities": [
@@ -2303,8 +1938,6 @@
       ],
       "forbidden_deps": [
         "guard_engine",
-        "spec_engine",
-        "ledger_engine",
         "review_pack_engine",
         "queue_tracker",
         "worktree_runtime"
@@ -2326,8 +1959,6 @@
       ],
       "forbidden_deps": [
         "guard_engine",
-        "spec_engine",
-        "ledger_engine",
         "review_pack_engine",
         "queue_tracker",
         "train_engine"

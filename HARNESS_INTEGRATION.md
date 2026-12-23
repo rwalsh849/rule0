@@ -2,7 +2,9 @@
 
 `rule0` is designed **universal-first**: ~85% of the repository works in **any** coding agent harness (Antigravity, Devin, OpenAI Codex, Claude Code, Cursor, Windsurf, Copilot, or plain developer CLI) with zero vendor lock-in.
 
-> **Fastest Path (60 Seconds, Zero Submodule):** Run `pip install "rule0==0.25.0"`, `rule0 init --repo-root . --level 1 --harness auto`, and `rule0 verify --repo-root .` — or ask your AI coding agent to execute the Level-1 fast path in [`skills/adopt-rule0/SKILL.md`](skills/adopt-rule0/SKILL.md) and stop for review before committing.
+> **Fastest Path (60 Seconds, Zero Submodule):** Run `pip install "rule0==1.0.0"`, `rule0 init --repo-root . --level 1 --harness auto`, and `rule0 verify --repo-root .` — or ask your AI coding agent to execute the Level-1 fast path in [`skills/adopt-rule0/SKILL.md`](skills/adopt-rule0/SKILL.md) and stop for review before committing.
+>
+> **Need SDID (`spec/`), Twin-Loop Design Development, or Experiment Ledgers?** Install the companion [`rwalsh849/sdid`](https://github.com/rwalsh849/sdid) package (`pip install "git+https://github.com/rwalsh849/sdid.git"` for automatic `rule0.plugins` discovery, or mount `.sdid` submodule + `rule0.plugin_modules: [".sdid/sdid/rule0_plugin.py"]`).
 
 ---
 
@@ -10,18 +12,18 @@
 
 ### Option A — `pip` / `uvx` CLI Setup (Recommended — Zero Submodule, 60 Seconds)
 
-Install the unified pure-stdlib `rule0` CLI (plus standalone `rule0-guard`, `rule0-test-audit`, `rule0-spec`, `rule0-review-pack`, `rule0-ledger`, `rule0-split-audit`, `rule0-queue`, `rule0-train`, `rule0-worktree`, and `rule0-bootstrap` console scripts) directly from PyPI — wheels bundle `standards/`, `skills/`, `enforcement/git-hooks/`, `examples/`, `CHANGELOG.md`, and `adapters/antigravity/quota_audit.py` for Option A materialized onboarding, `rule0 upgrade-notes`, and `rule0 quota-audit`:
+Install the unified pure-stdlib `rule0` CLI (plus standalone `rule0-guard`, `rule0-test-audit`, `rule0-review-pack`, `rule0-queue`, `rule0-train`, `rule0-worktree`, and `rule0-bootstrap` console scripts) directly from PyPI — wheels bundle `standards/`, `skills/`, `enforcement/git-hooks/`, `examples/`, `CHANGELOG.md`, and `adapters/antigravity/quota_audit.py` for Option A materialized onboarding, `rule0 upgrade-notes`, and `rule0 quota-audit`:
 
 ```bash
-pip install "rule0==0.25.0"
+pip install "rule0==1.0.0"
 rule0 init --repo-root . --level 1 --harness auto   # materializes .agents/rule0/, .agents/rule0.json, Git hooks, and native harness configs
-rule0 verify --repo-root .                          # 1-line check: VERIFY [OK]: guard=0, diff=0, spec=n/a, tests=static-ok
+rule0 verify --repo-root .                          # 1-line check: VERIFY [OK]: guard=0, diff=0, tests=static-ok
 rule0 sync --repo-root . --show-upgrade-notes       # refreshes .agents/rule0/ & extracts only intermediate ### Upgrade Notes
 # or ephemeral:
-uvx --from "rule0==0.25.0" rule0 verify --repo-root .
+uvx --from "rule0==1.0.0" rule0 verify --repo-root .
 ```
 
-*(`rule0 init --level 1|2|3 --harness auto` materializes only the selected Level's Markdown `standards/` and `skills/` into a version-stamped `.agents/rule0/` directory, computes one-way brownfield ratchets, and installs non-clobbering Git hooks and harness adapters. CI can call the hosted `rwalsh849/rule0/.github/workflows/rule0-ci.yml@v0.25.0` workflow directly with `rule0_path: ""` and `rule0_ref: v0.25.0`.)*
+*(`rule0 init --level 1|2|3 --harness auto` materializes only the selected Level's Markdown `standards/` and `skills/` into a version-stamped `.agents/rule0/` directory, computes one-way brownfield ratchets, and installs non-clobbering Git hooks and harness adapters. CI can call the hosted `rwalsh849/rule0/.github/workflows/rule0-ci.yml@v1.0.0` workflow directly with `rule0_path: ""` and `rule0_ref: v1.0.0`.)*
 
 ### Option B — Zero-Install Git Submodule (`.rule0`)
 
@@ -29,15 +31,17 @@ Mount `rule0` at `.rule0/` inside a consumer repository, pinned to an explicit S
 
 ```bash
 git submodule add https://github.com/rwalsh849/rule0.git .rule0
-git -C .rule0 checkout v0.25.0
+git -C .rule0 checkout v1.0.0
 python3 .rule0/rule0/guard.py --repo-root . --baseline-report --json
 sh .rule0/enforcement/git-hooks/install_hooks.sh
 python3 .rule0/rule0/cli.py verify --repo-root .
 ```
 
+*(If your repo also uses SDID `spec/` or experiment ledgers in submodule mode, attach `git submodule add https://github.com/rwalsh849/sdid.git .sdid`, add `"plugin_modules": [".sdid/sdid/rule0_plugin.py"]` under `"rule0"` in `.agents/rule0.json`, and exclude `.sdid/` in `.dockerignore`.)*
+
 ### Option C — One-Prompt Agent Onboarding
 
-Tell your coding agent inside the target repository: *"Install `rule0==0.25.0` from PyPI (or attach `.rule0` at `v0.25.0`), follow `adopt-rule0` at **Level 1** (`<= 5` commands, `0` subagents), verify with `rule0 verify --repo-root .`, and stop for my review before committing."*
+Tell your coding agent inside the target repository: *"Install `rule0==1.0.0` from PyPI (or attach `.rule0` at `v1.0.0`), follow `adopt-rule0` at **Level 1** (`<= 5` commands, `0` subagents), verify with `rule0 verify --repo-root .`, and stop for my review before committing."*
 
 For existing ("brownfield") repositories or custom setup, see [`skills/adopt-rule0/SKILL.md`](skills/adopt-rule0/SKILL.md) and `rule0 guard --repo-root . --baseline-report --json` to configure decreasing-only brownfield ratchets (`locked_clean_paths` + `ratchet_caps`, plus optional Level-2 `docs/agents/DOMAIN_PROBES.md`) without weakening `--check-diff` on new code.
 
@@ -55,10 +59,10 @@ For GitHub Actions CI, either call the hosted reusable workflow directly:
 ```yaml
 jobs:
   rule0:
-    uses: rwalsh849/rule0/.github/workflows/rule0-ci.yml@v0.25.0
+    uses: rwalsh849/rule0/.github/workflows/rule0-ci.yml@v1.0.0
     with:
       rule0_path: .rule0 # or "" to install rule0 via pip from rule0_ref
-      rule0_ref: v0.25.0
+      rule0_ref: v1.0.0
 ```
 or copy `.rule0/enforcement/github-actions/rule0-ci.yml` into your own `.github/workflows/` (GitHub Actions only allows `workflow_call` targets directly inside `.github/workflows/`).
 
@@ -77,7 +81,7 @@ or copy `.rule0/enforcement/github-actions/rule0-ci.yml` into your own `.github/
 | **On-demand workflows / playbooks** | `.rule0/skills/<name>/SKILL.md` | Natively discovered by Open Agent Skills harnesses (Antigravity via `.agents/skills.json`, Codex, Claude Code, Cursor); directly usable as plain-Markdown playbooks in Devin or any other harness. |
 | **Mechanical Rule 0 gates** | `rule0/guard.py` + `enforcement/git-hooks/` + `enforcement/github-actions/` | Runs automatically on every `git commit`, `git push`, and PR CI run — regardless of which agent or human authored the diff. Built-in AST rules target Python; polyglot repos wrap `tsc`/`eslint`/`clippy` via `extra_check_commands`. |
 | **Test timing & inefficiency audit** | `rule0/test_audit.py` (`rule0-test-audit`) | Enforces suite/per-test timing budgets, baseline regression ratchets, and static anti-patterns for Python (`--run-unittest --check-static`) or polyglot suites (`--junit-xml` from `pytest`, Vitest, Jest, Go, Cargo). |
-| **SDID spec guard** | `rule0/spec.py` + `standards/SDID.md` | Validates clean-room `spec/` DAG, schemas, capabilities, decisions, and compiled indexes deterministically. |
+| **SDID spec guard & ledgers (optional plugin)** | [`rwalsh849/sdid`](https://github.com/rwalsh849/sdid) (`sdid spec`, `sdid ledger`, `sdid split-audit`) | Automatically discovered via `rule0.plugins` when pip-installed alongside `rule0`, or wired via `rule0.plugin_modules: [".sdid/sdid/rule0_plugin.py"]` for Git submodules. |
 | **Cold-context diff review** | `skills/rule0-diff-audit/SKILL.md` + `enforcement/github-actions/rule0-review-pack.yml` | Dispatch via whatever fresh-context mechanism the harness offers (read-only subagent or second session using risk/spec/reopen slices) and wire the optional PR review-pack CI card template. |
 | **Optional `SessionStart` bootstrap** | `rule0/bootstrap.py` (`rule0-bootstrap`) | Wire as an optional `SessionStart` hook or CLI check to emit `.env.local` summaries (and opt-in `worktree.auto_sync_fresh_worktree` sync). Pass `--format plain` for vendor-neutral JSON without Antigravity's `injectSteps` wrapper. |
 | **Parallel multi-worker SDLC** | `standards/WORK_QUEUE_AND_TRAIN.md` + `skills/work-queue/SKILL.md` | Stateless remote cloud sessions (Devin, Antigravity Cloud, Codex Cloud) pull `greenlit:cloud` / `greenlit:cloud-draft` issues and open PRs targeting `integrate/train`. |
@@ -102,7 +106,7 @@ For Antigravity human-side UI controls that automated hooks cannot enforce (stan
 
 `rule0`'s core AST scanner checks Python files; non-Python and polyglot repositories get native enforcement without custom regex parsers via two typed config fields in `.agents/rule0.json`:
 
-1. **`spec.source_extensions`** *(default `[".py"]`)* — Tells `rule0/spec.py --check-module-coverage` and `rule0/guard.py --check-diff` (`spec.require_spec_touch_on_new_module`) which source file extensions belong in `spec/architecture/system_graph.json` (e.g., `[".ts", ".tsx"]`, `[".go"]`, `[".rs"]`).
+1. **`spec.source_extensions`** *(default `[".py"]`)* — Tells the optional [`sdid`](https://github.com/rwalsh849/sdid) plugin (`sdid spec --check-module-coverage` and `rule0/guard.py --check-diff` with `spec.require_spec_touch_on_new_module`) which source file extensions belong in `spec/architecture/system_graph.json` (e.g., `[".ts", ".tsx"]`, `[".go"]`, `[".rs"]`).
 2. **`rule0.extra_check_commands`** *(default `[]`)* — List of argv string lists executed directly (`shell=False`) inside `rule0/guard.py --check` (and therefore Git hooks and CI). Any missing executable or non-zero exit code fails closed with `[ExtraCheckCommand]`.
 
 ```json
