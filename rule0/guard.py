@@ -1842,7 +1842,10 @@ def handle_hook_payload(
         is_mutating_release, force_full_sweep, audit_root = classify_release_cmd(
             cmd_line, cmd_worktree, root, config=cfg
         )
-        hook_root = audit_root if audit_root != root else (cmd_worktree or root)
+        has_local_repo_marker = (cmd_worktree / ".git").exists() or (
+            (cmd_worktree / ".agents" / "rule0.json").is_file() or (cmd_worktree / ".rule0.json").is_file()
+        )
+        hook_root = audit_root if audit_root != root else (cmd_worktree if has_local_repo_marker else root)
         hook_cfg = _resolve_hook_target_config(hook_root, root, cfg)
 
         integration_violation = check_pr_integration_command_guard(

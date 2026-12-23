@@ -914,46 +914,47 @@ def resolve_pre_create_sdid_context(
         contexts.append(batch_ctx)
     else:
         has_zero_match = any("matched 0 nodes" in err for err in batch_errs)
+        unmapped_candidates: List[str] = []
         if has_zero_match and len(clean_targets) > 1:
-            probe_targets = clean_targets
-        else:
-            probe_targets = [clean_targets[0]] if (has_zero_match and len(clean_targets) == 1) else []
-            if not probe_targets:
-                errors.extend(batch_errs)
-
-        if probe_targets:
-            nodes_cache: Optional[List[Dict[str, Any]]] = None
-            tier_set = set(eff_tiers)
-            for targ in probe_targets:
+            for targ in clean_targets:
                 t_ctx, t_errs = _invoke_spec_context_cli(root_res, [targ], cfg=eff_cfg)
                 if t_ctx is not None:
                     contexts.append(t_ctx)
-                    continue
-                if any("matched 0 nodes" in err for err in t_errs):
-                    if nodes_cache is None:
-                        try:
-                            nodes_cache = _load_system_graph_nodes_for_spec_first(
-                                root_res,
-                                spec_path,
-                                spec_rel,
-                                origin_ref_getter=lambda: resolve_spec_first_origin_ref(root_res, eff_cfg, None),
-                            )
-                        except WorkQueueError:
-                            nodes_cache = []
-                    if is_governed_spec_first_target(
-                        targ,
-                        nodes=nodes_cache,
-                        enforced_tiers=tier_set,
-                        eff_cfg=eff_cfg,
-                        spec_rel=spec_rel,
-                        hazards_rel=hazards_rel,
-                    ):
-                        unmapped_targets.append(targ)
-                        warnings.append(
-                            f"[SpecUnmappedTarget] Target '{targ}' matches 0 nodes in {spec_rel}/architecture/system_graph.json."
-                        )
+                elif any("matched 0 nodes" in err for err in t_errs):
+                    unmapped_candidates.append(targ)
                 else:
                     errors.extend(t_errs)
+        elif has_zero_match and len(clean_targets) == 1:
+            unmapped_candidates.append(clean_targets[0])
+        else:
+            errors.extend(batch_errs)
+
+        if unmapped_candidates:
+            nodes_cache: Optional[List[Dict[str, Any]]] = None
+            tier_set = set(eff_tiers)
+            for targ in unmapped_candidates:
+                if nodes_cache is None:
+                    try:
+                        nodes_cache = _load_system_graph_nodes_for_spec_first(
+                            root_res,
+                            spec_path,
+                            spec_rel,
+                            origin_ref_getter=lambda: resolve_spec_first_origin_ref(root_res, eff_cfg, None),
+                        )
+                    except WorkQueueError:
+                        nodes_cache = []
+                if is_governed_spec_first_target(
+                    targ,
+                    nodes=nodes_cache,
+                    enforced_tiers=tier_set,
+                    eff_cfg=eff_cfg,
+                    spec_rel=spec_rel,
+                    hazards_rel=hazards_rel,
+                ):
+                    unmapped_targets.append(targ)
+                    warnings.append(
+                        f"[SpecUnmappedTarget] Target '{targ}' matches 0 nodes in {spec_rel}/architecture/system_graph.json."
+                    )
 
     merged = _merge_spec_context_dicts(contexts)
     result: Dict[str, Any] = {

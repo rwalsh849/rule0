@@ -18,6 +18,7 @@ import tempfile
 import unittest
 
 from rule0._guard_assets import is_pre_edit_context_enforced, normalize_claude_hook_payload
+from rule0._guard_hooks import extract_issue_create_targets
 from rule0.cli import main as cli_main
 from rule0.config import ConfigError, load_config
 from rule0.guard import handle_hook_payload
@@ -502,6 +503,104 @@ class TestDec020PreEditContextGate(unittest.TestCase):
                     )
                     self.assertEqual(exempt_resp, {"decision": "allow"})
 
+                # 8. Subdirectory cwd (`root / "src"` or `root / "backend/app"`) still enforces gate & maps relative paths
+                cli_receipt = root / ".git" / "rule0_context_receipts_cli.json"
+                if cli_receipt.exists():
+                    cli_receipt.unlink()
+                sub_cwd = root / ("src" if profile == "profile_a" else "backend/app")
+                sub_mapped_rel = "router.py" if profile == "profile_a" else "api.py"
+                sub_resp = handle_hook_payload(
+                    {
+                        "hookEventName": "PreToolUse",
+                        "cwd": str(sub_cwd),
+                        "conversationId": "sess-sub-cwd",
+                        "toolCall": {"name": "edit_file", "args": {"Path": sub_mapped_rel}},
+                    },
+                    repo_root=root,
+                )
+                self.assertEqual(sub_resp["decision"], "deny")
+                self.assertIn("[SpecPreEditContext]", sub_resp["reason"])
+
+                if profile == "profile_a":
+                    sub_unmapped = handle_hook_payload(
+                        {
+                            "hookEventName": "PreToolUse",
+                            "cwd": str(sub_cwd),
+                            "conversationId": "sess-sub-cwd",
+                            "toolCall": {"name": "edit_file", "args": {"Path": "unmapped_mod.py"}},
+                        },
+                        repo_root=root,
+                    )
+                    self.assertEqual(sub_unmapped["decision"], "deny")
+                    self.assertIn("[SpecUnmappedTarget]", sub_unmapped["reason"])
+
+                # 9. Top-level flags before `create`, `cd` chains, and foreign `gh issue create` isolation
+                q_topflag = handle_hook_payload(
+                    {
+                        "hookEventName": "PreToolUse",
+                        "cwd": str(root),
+                        "conversationId": "sess-topflag",
+                        "toolCall": {
+                            "name": "run_command",
+                            "args": {
+                                "CommandLine": f'rule0 queue --repo-dir . --no-hydrate-blocked-by create --title "t" --mode greenlit-cloud --files {unmapped_file}'
+                            },
+                        },
+                    },
+                    repo_root=root,
+                )
+                self.assertEqual(q_topflag["decision"], "deny")
+                self.assertIn("[SpecUnmappedTarget]", q_topflag["reason"])
+
+                self.assertEqual(
+                    extract_issue_create_targets(
+                        f'gh issue create -R upstream/other-repo --title "fix" --body "## Target Files\n- `{unmapped_file}`"',
+                        root,
+                    ),
+                    [],
+                )
+                self.assertEqual(
+                    extract_issue_create_targets(
+                        f'cd /tmp && gh issue create --title "fix" --body "## Target Files\n- `{unmapped_file}`"',
+                        root,
+                    ),
+                    [],
+                )
+                if profile == "profile_b":
+                    self.assertEqual(
+                        extract_issue_create_targets(
+                            'cd backend && rule0 queue --repo-dir .. create --title "fix" --files backend/app/api.py',
+                            root,
+                        ),
+                        ["backend/app/api.py"],
+                    )
+                    self.assertEqual(
+                        extract_issue_create_targets(
+                            'cd backend && rule0 queue create --title "fix" --files app/api.py',
+                            root,
+                        ),
+                        ["backend/app/api.py"],
+                    )
+
+                # 10. Missing system_graph.json still exempts __init__.py / test_*.py / .md in strict_src_dirs
+                (root / "spec/architecture/system_graph.json").unlink()
+                strict_dir_prefix = "src" if profile == "profile_a" else "backend/app"
+                for safe_rel in (
+                    f"{strict_dir_prefix}/__init__.py",
+                    f"{strict_dir_prefix}/test_local.py",
+                    f"{strict_dir_prefix}/README.md",
+                ):
+                    safe_resp = handle_hook_payload(
+                        {
+                            "hookEventName": "PreToolUse",
+                            "cwd": str(root),
+                            "conversationId": "sess-missing-graph",
+                            "toolCall": {"name": "edit_file", "args": {"Path": safe_rel}},
+                        },
+                        repo_root=root,
+                    )
+                    self.assertEqual(safe_resp, {"decision": "allow"})
+
 
 class TestDec020QueueCreateContextInjection(unittest.TestCase):
     def test_queue_create_injects_sdid_context_for_bug_ops_and_flags_unmapped(self) -> None:
@@ -623,7 +722,7 @@ class TestDec020ReopenTriggersExport(unittest.TestCase):
             self.assertIn("Latency exceeds 50ms p99 on router dispatch", out_md.getvalue())
             self.assertIn("HAZ-CORE-01", out_md.getvalue())
 
-            # 3. Unknown --context-for target fails closed (exit 1)
+            # 3. Unknown --context-for target fails closed (exit 1); --include-bodies with --reopen-triggers fails closed
             out_err = io.StringIO()
             err_buf = io.StringIO()
             with redirect_stdout(out_err), redirect_stderr(err_buf):
@@ -632,3 +731,19 @@ class TestDec020ReopenTriggersExport(unittest.TestCase):
             bad_payload = json.loads(out_err.getvalue())
             self.assertFalse(bad_payload["ok"])
             self.assertFalse(bad_payload["reopen_triggers"]["ok"])
+
+            with self.assertRaises(SystemExit) as exc_inc, redirect_stderr(io.StringIO()):
+                spec_main(["--repo-root", str(root), "--reopen-triggers", "--context-for", mapped_file, "--include-bodies"])
+            self.assertNotEqual(exc_inc.exception.code, 0)
+
+            # 4. Custom spec.hazards_dir invalidates receipt fingerprint when HAZ-*.md changes
+            from rule0._spec_decision_meta import compute_spec_fingerprint
+
+            custom_haz = root / "custom_hazards"
+            custom_haz.mkdir()
+            haz_file = custom_haz / "HAZ-CUST-01.md"
+            haz_file.write_text("---\nid: HAZ-CUST-01\n---\n\nInitial\n", encoding="utf-8")
+            fp1 = compute_spec_fingerprint(root, spec_dir="spec", hazards_dir="custom_hazards")
+            haz_file.write_text("---\nid: HAZ-CUST-01\n---\n\nUpdated hazard body\n", encoding="utf-8")
+            fp2 = compute_spec_fingerprint(root, spec_dir="spec", hazards_dir="custom_hazards")
+            self.assertNotEqual(fp1, fp2)
