@@ -604,7 +604,7 @@ def audit_spec_first_pr_backstop(
             return [f"[SpecFirstMissingSpec] {wt_err}"]
         has_unmerged_commits = eff_head != last_merge
         has_trailing_wt = bool(wt_entries)
-        merge_chain = list(zip([eff_base, *merges[:-1]], merges))
+        merge_chain = list(zip([eff_base, *merges[:-1]], merges, strict=True))
         for idx_m, (p_sha, c_sha) in enumerate(merge_chain):
             is_final_step = (not has_unmerged_commits) and (not has_trailing_wt) and (idx_m == len(merge_chain) - 1)
             lbl = base_label if idx_m == 0 else p_sha[:12]
