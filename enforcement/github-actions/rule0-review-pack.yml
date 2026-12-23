@@ -1,0 +1,171 @@
+# Reusable / copy-paste GitHub Actions template for commit-bound 3-Pillar PR Review Receipts (`DEC-012`).
+#
+# Why this exists:
+#   Publishes a deterministic 30-second PR review card (Risk Tier 0/1/2, Attention Hotspots,
+#   Proof of Design / Testing / Evaluation) to `$GITHUB_STEP_SUMMARY` on every PR and optionally
+#   verifies any embedded PR-body receipt or posts/updates one sticky PR comment (`comment_pr: true`).
+#
+# Copy-paste caller workflow for `.github/workflows/review-pack.yml`:
+#   name: PR Review Pack
+#   on:
+#     pull_request:
+#       branches: [main, integrate/train]
+#   permissions:
+#     contents: read
+#     pull-requests: read # Change to `write` if setting `comment_pr: true`
+#   jobs:
+#     review-pack:
+#       uses: ./.github/workflows/rule0-review-pack.yml
+#       with:
+#         rule0_path: "" # Set ".rule0" if using the git submodule
+#         rule0_ref: "v0.25.0"
+#
+# Or copy this file directly to `.github/workflows/rule0-review-pack.yml` and
+# uncomment the `pull_request:` trigger below if you prefer a standalone workflow.
+name: Rule 0 PR Review Pack (DEC-012)
+
+on:
+  # pull_request:
+  #   branches: [main, integrate/train]
+  workflow_call:
+    inputs:
+      rule0_path:
+        description: "Relative path to the pinned rule0 submodule inside the consumer repository (set empty '' when using pip/no-submodule mode)"
+        required: false
+        default: ".rule0"
+        type: string
+      rule0_ref:
+        description: "Pinned rule0 git tag or commit SHA to install via pip when no submodule is present"
+        required: false
+        default: "v0.25.0"
+        type: string
+      python_version:
+        description: "Python version (>= 3.12)"
+        required: false
+        default: "3.12"
+        type: string
+      base_ref:
+        description: "Optional git base ref for review-pack (defaults to origin/<pr-base> or origin/main)"
+        required: false
+        default: ""
+        type: string
+      include_mutation:
+        description: "Run DEC-014 --include-mutation diff micro-mutation checks inside review-pack"
+        required: false
+        default: false
+        type: boolean
+      verify_pr_body_receipt:
+        description: "Verify any embedded `<!-- rule0-review-receipt:begin -->` block inside the PR body against PR head SHA"
+        required: false
+        default: true
+        type: boolean
+      comment_pr:
+        description: "Post or update a single sticky PR comment with the review-pack card (requires `pull-requests: write` in caller)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  review-pack:
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_call'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ inputs.python_version || '3.12' }}
+
+      - name: Assemble & verify commit-bound PR review receipt (DEC-012)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RULE0_DIR: ${{ inputs.rule0_path }}
+          RULE0_REF: ${{ inputs.rule0_ref }}
+          BASE_REF: ${{ inputs.base_ref }}
+          PR_BASE_REF: ${{ github.base_ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          INCLUDE_MUTATION: ${{ inputs.include_mutation }}
+          VERIFY_PR_BODY_RECEIPT: ${{ inputs.verify_pr_body_receipt }}
+          COMMENT_PR: ${{ inputs.comment_pr }}
+        run: |
+          set -euo pipefail
+          RULE0_DIR="${RULE0_DIR-.rule0}"
+          RULE0_REF="${RULE0_REF:-v0.25.0}"
+
+          if [ -n "$RULE0_DIR" ] && [ -f "$RULE0_DIR/rule0/cli.py" ]; then
+            REVIEW_CMD=(python3 "$RULE0_DIR/rule0/cli.py" review-pack)
+          else
+            if [ -n "$RULE0_DIR" ] && { [ -e "$RULE0_DIR" ] || { [ -f .gitmodules ] && git config -f .gitmodules --get-regexp '^submodule\..*\.path$' 2>/dev/null | awk '{print $2}' | grep -Fxq -- "$RULE0_DIR"; }; }; then
+              echo "ERROR: Submodule at $RULE0_DIR is missing rule0/cli.py (did submodule checkout fail?)" >&2
+              exit 1
+            fi
+            if [ -z "$RULE0_REF" ] || [[ "$RULE0_REF" == -* ]] || [[ "$RULE0_REF" == *".."* ]] || ! [[ "$RULE0_REF" =~ ^[A-Za-z0-9._/-]+$ ]]; then
+              echo "ERROR: Invalid rule0_ref '$RULE0_REF'" >&2
+              exit 1
+            fi
+            python3 -m pip install --no-cache-dir --quiet "git+https://github.com/rwalsh849/rule0.git@${RULE0_REF}"
+            REVIEW_CMD=(rule0 review-pack)
+          fi
+
+          EFF_BASE=""
+          if [ -n "${BASE_REF:-}" ]; then
+            EFF_BASE="$BASE_REF"
+          elif [ -n "${PR_BASE_REF:-}" ] && git rev-parse --verify "origin/$PR_BASE_REF" >/dev/null 2>&1; then
+            EFF_BASE="origin/$PR_BASE_REF"
+          elif git rev-parse --verify origin/main >/dev/null 2>&1; then
+            EFF_BASE="origin/main"
+          elif git rev-parse --verify origin/master >/dev/null 2>&1; then
+            EFF_BASE="origin/master"
+          else
+            echo "ERROR: Unable to resolve a git base ref for review-pack (pass inputs.base_ref explicitly)." >&2
+            exit 1
+          fi
+
+          EXTRA_ARGS=()
+          if [ "${INCLUDE_MUTATION:-false}" = "true" ]; then
+            EXTRA_ARGS+=(--include-mutation)
+          fi
+
+          "${REVIEW_CMD[@]}" --repo-root . --base-ref "$EFF_BASE" ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} --output "$RUNNER_TEMP/live_pr_receipt.md"
+          cat "$RUNNER_TEMP/live_pr_receipt.md" >> "$GITHUB_STEP_SUMMARY"
+
+          if [ -n "${PR_NUMBER:-}" ] && [ "${VERIFY_PR_BODY_RECEIPT:-true}" = "true" ]; then
+            gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq '.body // ""' > "$RUNNER_TEMP/pr_body_receipt.md"
+            if grep -Fq "<!-- rule0-review-receipt:begin -->" "$RUNNER_TEMP/pr_body_receipt.md"; then
+              if ! [[ "${PR_HEAD_SHA:-}" =~ ^[0-9a-fA-F]{40}$ ]]; then
+                echo "ERROR: Invalid PR_HEAD_SHA '${PR_HEAD_SHA:-}'" >&2
+                exit 1
+              fi
+              WT_DIR="$RUNNER_TEMP/pr_head_wt"
+              cleanup_wt() {
+                git worktree remove --force "$WT_DIR" >/dev/null 2>&1 || rm -rf "$WT_DIR"
+              }
+              trap cleanup_wt EXIT
+              git worktree add --detach "$WT_DIR" "$PR_HEAD_SHA"
+              "${REVIEW_CMD[@]}" --repo-root "$WT_DIR" --base-ref "$EFF_BASE" --verify-receipt "$RUNNER_TEMP/pr_body_receipt.md"
+            fi
+          fi
+
+          if [ -n "${PR_NUMBER:-}" ] && [ "${COMMENT_PR:-false}" = "true" ]; then
+            MARKER="<!-- rule0-review-pack-card -->"
+            {
+              printf '%s\n' "$MARKER"
+              cat "$RUNNER_TEMP/live_pr_receipt.md"
+            } > "$RUNNER_TEMP/pr_comment_body.md"
+            EXISTING_ID="$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" --paginate --jq ".[] | select(.body | contains(\"${MARKER}\")) | .id" | head -n 1 || true)"
+            if [ -n "$EXISTING_ID" ]; then
+              jq -Rs '{body: .}' "$RUNNER_TEMP/pr_comment_body.md" | gh api "repos/${GITHUB_REPOSITORY}/issues/comments/${EXISTING_ID}" --method PATCH --input -
+            else
+              gh pr comment "$PR_NUMBER" --body-file "$RUNNER_TEMP/pr_comment_body.md"
+            fi
+          fi
