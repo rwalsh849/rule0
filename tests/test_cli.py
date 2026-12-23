@@ -68,12 +68,9 @@ class TestUnifiedCliDispatch(unittest.TestCase):
             "upgrade-notes",
             "guard",
             "check",
-            "spec",
             "test-audit",
             "review-pack",
             "pr-receipt",
-            "ledger",
-            "split-audit",
             "queue",
             "train",
             "worktree",
@@ -100,12 +97,9 @@ class TestUnifiedCliDispatch(unittest.TestCase):
             "upgrade-notes",
             "guard",
             "check",
-            "spec",
             "test-audit",
             "review-pack",
             "pr-receipt",
-            "ledger",
-            "split-audit",
             "queue",
             "train",
             "worktree",
@@ -158,22 +152,13 @@ class TestUnifiedCliDispatch(unittest.TestCase):
             self.assertEqual(rc_ta, 0, err_ta)
             self.assertIn("OK:", out_ta)
 
-            ledger_path = root / "experiments" / "ledger.jsonl"
-            ledger_path.parent.mkdir(parents=True)
-            ledger_path.write_text(
-                json.dumps(
-                    {"run_id": "r1", "status": "baseline", "metrics": {"precision": 0.9, "recall": 0.9, "f1": 0.9}}
-                )
-                + "\n",
-                encoding="utf-8",
-            )
-            rc_led, out_led, err_led = _run_cli(["ledger", "--ledger", str(ledger_path), "--verify"])
-            self.assertEqual(rc_led, 0, err_led)
-            self.assertTrue(json.loads(out_led)["ok"])
-
-            rc_spec, out_spec, err_spec = _run_cli(["spec", "--repo-root", str(REPO_ROOT), "--check"])
-            self.assertEqual(rc_spec, 0, err_spec)
-            self.assertIn("OK:", out_spec)
+            # Extracted SDID/ledger subcommands fail closed (exit 2) with explicit migration guidance to rwalsh849/sdid
+            for moved in ("spec", "ledger", "split-audit"):
+                rc_m, _out_m, err_m = _run_cli([moved, "--help"])
+                self.assertEqual(rc_m, 2)
+                self.assertIn("https://github.com/rwalsh849/sdid", err_m)
+                self.assertIn(f"sdid {moved}", err_m)
+                self.assertIn("CHANGELOG.md", err_m)
 
 
 class TestInitSyncAndAssetMaterialization(unittest.TestCase):
@@ -182,12 +167,10 @@ class TestInitSyncAndAssetMaterialization(unittest.TestCase):
         expected_l1_skills = {"rule0-diff-audit"}
         expected_l2_standards = {
             "RULE0.md",
-            "SDID.md",
-            "EXPERIMENT_LEDGER.md",
-            "ML_HILL_CLIMBING.md",
-            "EVAL_AND_OUTPUT_AUDIT.md",
+            "LOOKING_FOR_TROUBLE.md",
+            "GITHUB_WORKFLOW.md",
         }
-        expected_l2_skills = {"rule0-diff-audit", "spec-distill-and-audit", "looking-for-trouble"}
+        expected_l2_skills = {"rule0-diff-audit", "looking-for-trouble", "session-shutdown-check"}
         all_standards = {p.name for p in (REPO_ROOT / "standards").glob("*.md") if p.is_file()}
         all_skills = {p.name for p in (REPO_ROOT / "skills").iterdir() if p.is_dir() and not p.name.startswith(".")}
 
@@ -958,9 +941,9 @@ class TestMultiHarnessInitAndSync(unittest.TestCase):
             self.assertNotIn(".cursor/rules/rule0.mdc", summary["harness_files"])
             self.assertTrue(any(".cursor/rules/rule0.mdc" in n for n in summary["harness_notes"]))
 
-            # Managed files were refreshed with Level 2 SDID pointers; user-edited cursor file stayed intact.
-            self.assertIn("spec-distill-and-audit", (root / "AGENTS.md").read_text(encoding="utf-8"))
-            self.assertIn("SDID.md", (root / ".agents" / "rules" / "rule0.md").read_text(encoding="utf-8"))
+            # Managed files were refreshed with Level 2 audit pointers; user-edited cursor file stayed intact.
+            self.assertIn("looking-for-trouble", (root / "AGENTS.md").read_text(encoding="utf-8"))
+            self.assertIn("LOOKING_FOR_TROUBLE.md", (root / ".agents" / "rules" / "rule0.md").read_text(encoding="utf-8"))
             self.assertEqual(
                 (root / ".cursor" / "rules" / "rule0.mdc").read_text(encoding="utf-8"),
                 "# User custom cursor rule\n",
@@ -1010,9 +993,7 @@ class TestPackagingAndResourceResolution(unittest.TestCase):
         self.assertEqual(scripts["rule0"], "rule0.cli:main")
         for legacy in (
             "rule0-guard",
-            "rule0-spec",
-            "rule0-ledger",
-            "rule0-split-audit",
+            "rule0-review-pack",
             "rule0-queue",
             "rule0-train",
             "rule0-worktree",
@@ -1020,6 +1001,8 @@ class TestPackagingAndResourceResolution(unittest.TestCase):
             "rule0-test-audit",
         ):
             self.assertIn(legacy, scripts)
+        for removed in ("rule0-spec", "rule0-ledger", "rule0-split-audit"):
+            self.assertNotIn(removed, scripts)
 
     def test_resolve_bundled_assets_prefers_packaged_dir_and_fails_closed_when_absent(self) -> None:
         # Source checkout fallback works cleanly.

@@ -110,8 +110,16 @@ def _write_repo_plugin(path: Path, plugin_name: str, *, extra_body: str = "") ->
 
 
 class TestPluginConfigAndDiscovery(unittest.TestCase):
+    def setUp(self) -> None:
+        from rule0 import plugins as plugins_mod
+
+        self._saved_builtins = dict(plugins_mod._BUILTIN_PLUGIN_FACTORIES)
+        clear_builtin_plugin_factories()
+
     def tearDown(self) -> None:
         clear_builtin_plugin_factories()
+        for bname, factory in self._saved_builtins.items():
+            register_builtin_plugin_factory(bname, factory)
 
     def test_plugins_config_passthrough_and_plugin_modules_dual_profile(self) -> None:
         # Profile A: single-package src/ + scripts/
@@ -337,19 +345,17 @@ class TestPluginConfigAndDiscovery(unittest.TestCase):
             )
             cfg = load_config(root, require_config=True)
 
-            # Built-in transitional sibling SdidPlugin discovers cleanly
+            # Lean rule0 ships zero built-in sibling plugins by default; standalone Level-1 guard + verify run cleanly
             loaded = load_plugins(root, cfg, include_builtins=True, entry_points_override=[])
-            self.assertIn("sdid", [p.name for p in loaded])
-            spec_cli = resolve_plugin_spec_cli(root, cfg, plugins=loaded)
-            self.assertIsNotNone(spec_cli)
-            assert spec_cli is not None
-            self.assertTrue(spec_cli[-1].endswith("spec.py"))
+            self.assertEqual(loaded, ())
+            self.assertIsNone(resolve_plugin_spec_cli(root, cfg, plugins=loaded))
 
-            # Standalone Level-1 guard + verify run cleanly even when zero plugins are loaded
             with patch("rule0.plugins.load_plugins", return_value=()):
                 self.assertEqual(audit_repo_rule0_invariants(root, config=cfg, use_cache=False), [])
                 ver = run_verify(root, use_cache=False)
                 self.assertTrue(ver["ok"], ver)
+                self.assertTrue(ver["guard"]["ok"])
+                self.assertEqual(ver["guard"]["violation_count"], 0)
                 self.assertFalse(ver["spec"]["applicable"])
                 self.assertEqual(ver["spec"]["status"], "n/a")
 

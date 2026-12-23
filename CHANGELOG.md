@@ -2,6 +2,21 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
+## 1.0.0 (2026-12-23)
+
+- **Lean `rule0` Core + Pure-Stdlib `Rule0Plugin` Extension Seam (`DEC-021`, `CAP-001`, `CAP-002`, `CAP-009` — Epic #216, #211, #212, #213, #214, #215):**
+  - Added pure-stdlib `rule0/plugins.py` (`Rule0Plugin` protocol, `importlib.metadata` `rule0.plugins` entry-point discovery, repo-confined `rule0.plugin_modules` per `CONTRACT-001-plugin-security.md`, and `ProjectConfig.plugins` passthrough in `rule0/config.py`).
+  - Inverted `guard_engine`, `review_pack_engine`, `_cli_verify.py`, `train.py`, and `_queue_spec_first.py` so `rule0` core has zero dependency on SDID or experiment-ledger modules. Core `review-pack` (Pillar 2 Testing/Hotspots, Tier 0/1/2 risk routing, commit-bound `receipt_sha256`) runs standalone in `rule0` and fails closed with `[EvalPluginMissing]` if `--compare-runs` / `--require-eval` is requested without an evaluation plugin.
+  - Extracted `spec.py`, `_spec_*.py`, `ledger.py`, `split_audit.py`, SDID/Ledger/ML/Eval standards (`SDID.md`, `EXPERIMENT_LEDGER.md`, `ML_HILL_CLIMBING.md`, `EVAL_AND_OUTPUT_AUDIT.md`), and `skills/spec-distill-and-audit/` into the standalone companion package **`sdid`** (`https://github.com/rwalsh849/sdid`), which adds opt-in Twin-Loop Design Development (`EVAL-*`, 4-mode `resolution_mode`, `--stale-decisions`, `probe_dirs`, `--design-maturity`) and registers automatically into `rule0` via `rule0.plugins`.
+  - Updated `rule0 spec`, `rule0 ledger`, and `rule0 split-audit` in `rule0/cli.py` to fail closed (exit `2`) with explicit migration guidance pointing to `sdid` (`https://github.com/rwalsh849/sdid`), and removed `rule0-spec`, `rule0-ledger`, and `rule0-split-audit` console scripts from `pyproject.toml`.
+
+### Upgrade Notes
+- **Breaking split (`0.25.0` → `1.0.0`) — SDID, Experiment Ledger & Split-Audit moved to `https://github.com/rwalsh849/sdid`:**
+  - **Level-1 consumers (no `spec/` or `ledger`):** Zero action required beyond bumping `rule0` (`pip install -U "rule0==1.0.0" && rule0 sync --repo-root . --show-upgrade-notes` or `git -C .rule0 checkout v1.0.0`).
+  - **Option A (`pip` / `uv`) Level-2/3 consumers using SDID or Ledgers:** Install `sdid` alongside `rule0` (`pip install "rule0==1.0.0" "git+https://github.com/rwalsh849/sdid.git"`). `rule0` auto-discovers `sdid` via the `rule0.plugins` entry point so `rule0 verify`, `rule0 guard --check-diff`, `PreToolUse`, and `rule0 review-pack` Pillar 1/3 continue working with zero config edits. Replace CLI calls `rule0 spec` / `rule0 ledger` / `rule0 split-audit` with `sdid spec` / `sdid ledger` / `sdid split-audit`, then run `rule0 sync --repo-root . --show-upgrade-notes`.
+  - **Option B (`.rule0` Git submodule) Level-2/3 consumers using SDID or Ledgers:** Bump `.rule0` to `v1.0.0`, attach `git submodule add https://github.com/rwalsh849/sdid.git .sdid`, add `"plugin_modules": [".sdid/sdid/rule0_plugin.py"]` under `"rule0"` in `.agents/rule0.json`, exclude `.sdid/` alongside `.rule0/` in `.dockerignore`, and switch direct script invocations from `.rule0/rule0/{spec,ledger,split_audit}.py` to `.sdid/sdid/{spec,ledger,split_audit}.py`.
+  - **`.agents/rule0.json` & CI workflows:** Existing top-level `"spec"` and `"ledger"` sections in `.agents/rule0.json` remain accepted for backwards compatibility (new `sdid` Design Development keys like `evals_dir` / `probe_dirs` go under `"plugins": {"sdid": {...}}` or `.agents/sdid.json`). Update CI pins to `@v1.0.0` and install `sdid` (or check out `.sdid` with `submodules: recursive`) in workflows that validate `spec/` or ledgers.
+
 ## 0.25.0 (2026-12-22)
 
 - **Mechanical `PreToolUse` `--context-for` Gate, All-Issue-Type `queue create` Context Injection & `--reopen-triggers` Export (`DEC-020`, `CAP-002`, `CAP-003`, `CAP-005`: `rule0/config.py`, `rule0/_guard_hooks.py`, `rule0/_guard_assets.py`, `rule0/guard.py`, `rule0/cli.py`, `rule0/_queue_spec_first.py`, `rule0/queue.py`, `rule0/_spec_decision_meta.py`, `rule0/spec.py`, `adapters/antigravity/hooks.json`, `spec/schemas/rule0_config.schema.json`, `spec/contracts/CONTRACT-004-hook-protocols.md`, `standards/SDID.md`, `tests/test_spec_dec_020.py` — PR #198, PR #199, PR #200, closes #197):**

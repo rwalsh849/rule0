@@ -129,9 +129,7 @@ class Rule0Plugin:
 
 PluginFactory = Callable[..., Rule0Plugin]
 _BUILTIN_PLUGIN_FACTORIES: Dict[str, PluginFactory] = {}
-_SIBLING_TRANSITION_PLUGINS: Tuple[Tuple[str, str], ...] = (
-    ("sdid", "_sdid_plugin.py"),
-)
+_SIBLING_TRANSITION_PLUGINS: Tuple[Tuple[str, str], ...] = ()
 
 
 def _validate_plugin_name(name: Any, *, source: str) -> str:

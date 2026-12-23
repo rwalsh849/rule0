@@ -4,9 +4,9 @@
 class Rule0 < Formula
   include Language::Python::Virtualenv
 
-  desc "Zero-dependency Rule 0 AST/diff enforcement, SDID spec guard, and SDLC tooling"
+  desc "Zero-dependency Rule 0 AST/diff enforcement, test audit, PR review pack, and SDLC tooling"
   homepage "https://github.com/rwalsh849/rule0"
-  url "https://github.com/rwalsh849/rule0/releases/download/v0.25.0/rule0-0.25.0.tar.gz" # rule0-version-exempt
+  url "https://github.com/rwalsh849/rule0/releases/download/v1.0.0/rule0-1.0.0.tar.gz" # rule0-version-exempt
   sha256 "<SDIST_SHA256_FROM_RELEASE_SHA256SUMS_TXT>"
   license "Apache-2.0"
   head "https://github.com/rwalsh849/rule0.git", branch: "main"

@@ -14,13 +14,7 @@ import tempfile
 import unittest
 
 from rule0.guard import audit_repo_rule0_invariants
-from rule0.spec import (
-    audit_spec_graph_imports,
-    audit_spec_module_coverage,
-    check_index_fresh,
-    query_spec_context,
-    validate_spec,
-)
+from tests._sdid_test_helper import require_sdid
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -141,6 +135,15 @@ class TestRule0SelfChecks(unittest.TestCase):
         self.assertEqual(audit_repo_rule0_invariants(REPO_ROOT, use_cache=False), [])
 
     def test_real_repo_sdid_spec_valid_fresh_and_covered(self) -> None:
+        require_sdid(self)
+        from sdid.spec import (
+            audit_spec_graph_imports,
+            audit_spec_module_coverage,
+            check_index_fresh,
+            query_spec_context,
+            validate_spec,
+        )
+
         validated = validate_spec(REPO_ROOT)
         self.assertTrue(validated["ok"], validated["errors"])
         fresh = check_index_fresh(REPO_ROOT)
@@ -725,7 +728,7 @@ class TestRule0SelfChecks(unittest.TestCase):
             (root / "rule0" / "config.py").write_text(
                 "from dataclasses import dataclass\n"
                 "@dataclass(frozen=True)\n"
-                "class LedgerConfig:\n"
+                "class Rule0Config:\n"
                 "    used_key: bool = True\n"
                 "    str_only_key: bool = False\n"
                 "    kw_only_key: bool = False\n"
@@ -740,15 +743,15 @@ class TestRule0SelfChecks(unittest.TestCase):
             )
             viols = self.self_checks.audit_repo(root, None)
             self.assertTrue(
-                any("[SelfCheckUnusedConfigField]" in v and "LedgerConfig.dead_key" in v for v in viols),
+                any("[SelfCheckUnusedConfigField]" in v and "Rule0Config.dead_key" in v for v in viols),
                 viols,
             )
             self.assertTrue(
-                any("[SelfCheckUnusedConfigField]" in v and "LedgerConfig.str_only_key" in v for v in viols),
+                any("[SelfCheckUnusedConfigField]" in v and "Rule0Config.str_only_key" in v for v in viols),
                 viols,
             )
             self.assertTrue(
-                any("[SelfCheckUnusedConfigField]" in v and "LedgerConfig.kw_only_key" in v for v in viols),
+                any("[SelfCheckUnusedConfigField]" in v and "Rule0Config.kw_only_key" in v for v in viols),
                 viols,
             )
             self.assertFalse(any("used_key" in v for v in viols), viols)

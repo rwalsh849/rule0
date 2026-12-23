@@ -16,7 +16,6 @@ import tempfile
 import unittest
 from unittest import mock
 
-from rule0._spec_pr_backstop import audit_spec_first_pr_backstop, resolve_spec_first_diff_base
 from rule0.config import ProjectConfig, load_config
 from rule0.guard import audit_diff_rule0_invariants, main as guard_main
 from rule0.queue import (
@@ -30,6 +29,12 @@ from rule0.queue import (
     validate_spec_first_issue_ref,
 )
 from rule0.tracker import LocalJsonlTrackerBackend
+from tests._sdid_test_helper import ensure_sdid_plugin_registered
+
+if not ensure_sdid_plugin_registered():
+    raise unittest.SkipTest("Optional companion `sdid` package (https://github.com/rwalsh849/sdid) not installed")
+
+from sdid._spec_pr_backstop import audit_spec_first_pr_backstop, resolve_spec_first_diff_base
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
