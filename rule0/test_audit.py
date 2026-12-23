@@ -43,9 +43,6 @@ if __package__ in (None, ""):
 from rule0._guard_test_mutation import (
     DEFAULT_MAX_MUTANTS,
     audit_diff_mutations,
-    enumerate_file_mutants,
-    parse_unified_diff_added_lines,
-    select_mutation_test_command,
 )
 from rule0._guard_test_quality import (
     audit_test_diff,

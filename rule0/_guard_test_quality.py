@@ -1409,7 +1409,7 @@ def audit_test_quality_static(
     }
 
 
-def _run_git(root: Path, args: Sequence[str]) -> subprocess.CompletedProcess[str]:
+def run_git(root: Path, args: Sequence[str]) -> subprocess.CompletedProcess[str]:
     try:
         return subprocess.run(
             ["git", "-C", str(root), "-c", "core.quotepath=false", *args],
@@ -1424,15 +1424,15 @@ def _run_git(root: Path, args: Sequence[str]) -> subprocess.CompletedProcess[str
         raise ValueError(f"Git command failed ({' '.join(args[:2])}): {exc}") from exc
 
 
-def _resolve_git_merge_base(root: Path, base_ref: str) -> str:
+def resolve_git_merge_base(root: Path, base_ref: str) -> str:
     clean_ref = str(base_ref or "").strip()
     if not clean_ref or clean_ref.startswith("-"):
         raise ValueError(f"Invalid --base-ref value: {base_ref!r}")
-    verify = _run_git(root, ["rev-parse", "--verify", f"{clean_ref}^{{commit}}"])
+    verify = run_git(root, ["rev-parse", "--verify", f"{clean_ref}^{{commit}}"])
     if verify.returncode != 0:
         detail = (verify.stderr or verify.stdout or "unknown ref").strip()
         raise ValueError(f"Cannot resolve --base-ref {clean_ref!r}: {detail}")
-    mb = _run_git(root, ["merge-base", clean_ref, "HEAD"])
+    mb = run_git(root, ["merge-base", clean_ref, "HEAD"])
     if mb.returncode != 0 or not mb.stdout.strip():
         detail = (mb.stderr or mb.stdout or "no common ancestor").strip()
         raise ValueError(f"Cannot compute git merge-base between {clean_ref!r} and HEAD: {detail}")
@@ -1440,7 +1440,7 @@ def _resolve_git_merge_base(root: Path, base_ref: str) -> str:
 
 
 def _git_show_blob(root: Path, rev: str, rel_posix: str) -> Optional[str]:
-    proc = _run_git(root, ["show", f"{rev}:{rel_posix}"])
+    proc = run_git(root, ["show", f"{rev}:{rel_posix}"])
     if proc.returncode != 0:
         return None
     return proc.stdout
@@ -1467,14 +1467,14 @@ def audit_test_diff(
 ) -> Dict[str, Any]:
     """Compare test ASTs between `git merge-base <base_ref> HEAD` and the working tree (`DEC-013`)."""
     root = Path(repo_root).resolve()
-    merge_base = _resolve_git_merge_base(root, base_ref)
+    merge_base = resolve_git_merge_base(root, base_ref)
     eff_skip = set(skip_dirs)
     norm_test_dirs = [d.replace("\\", "/").strip("/") or "." for d in test_dirs if str(d).strip()]
     if not norm_test_dirs:
         raise ValueError("test_dirs must contain at least one directory")
 
     # Collect baseline test files under `test_dirs` at `merge_base`
-    ls_proc = _run_git(root, ["ls-tree", "-r", "--name-only", merge_base, "--", *norm_test_dirs])
+    ls_proc = run_git(root, ["ls-tree", "-r", "--name-only", merge_base, "--", *norm_test_dirs])
     if ls_proc.returncode != 0:
         detail = (ls_proc.stderr or ls_proc.stdout or "").strip()
         raise ValueError(f"git ls-tree failed at {merge_base[:12]}: {detail}")
@@ -1506,7 +1506,7 @@ def audit_test_diff(
                 cur_disk_files[rel] = fp
 
     # Narrow analysis strictly to files changed, added, or deleted relative to `merge_base`
-    diff_proc = _run_git(root, ["diff", "--name-only", "--no-renames", merge_base, "--", *norm_test_dirs])
+    diff_proc = run_git(root, ["diff", "--name-only", "--no-renames", merge_base, "--", *norm_test_dirs])
     if diff_proc.returncode != 0:
         detail = (diff_proc.stderr or diff_proc.stdout or "").strip()
         raise ValueError(f"git diff failed against {merge_base[:12]}: {detail}")

@@ -9,7 +9,7 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 import re
-from typing import Any, Dict, Iterator, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Set
 
 from rule0.config import ProjectConfig
 

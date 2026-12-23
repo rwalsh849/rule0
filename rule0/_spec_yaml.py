@@ -10,7 +10,7 @@ import json
 import math
 from pathlib import Path
 import re
-from typing import Any, Collection, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Collection, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import urlparse
 
 DEC_FLAT_MAPPING_KEYS: Tuple[str, ...] = ("operating_envelope",)

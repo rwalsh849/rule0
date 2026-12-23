@@ -19,7 +19,6 @@ import shutil
 import stat
 import subprocess
 import sys
-import tempfile
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 if __package__ in (None, ""):
@@ -30,7 +29,7 @@ if __package__ in (None, ""):
     if _THIS_ROOT not in sys.path:
         sys.path.insert(0, _THIS_ROOT)
 
-from rule0.split_audit import verify_eval_groups_disjoint, verify_split_audit_block
+from rule0.split_audit import atomic_write_text, verify_eval_groups_disjoint, verify_split_audit_block
 
 logger = logging.getLogger(__name__)
 
@@ -46,29 +45,6 @@ VALID_RUN_STATUSES: frozenset[str] = frozenset(
 DEFAULT_LEDGER_FILENAME = "ledger.jsonl"
 LEGACY_LEDGER_FILENAME = "experiment_ledger.jsonl"
 LOCKED_CHECKPOINTS_FILENAME = "locked_checkpoints.json"
-
-
-def _atomic_write_text(path: Path, content: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path: Optional[Path] = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            dir=str(path.parent),
-            prefix=f".{path.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as fh:
-            tmp_path = Path(fh.name)
-            fh.write(content)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(str(tmp_path), str(path))
-    except BaseException:
-        if tmp_path is not None and tmp_path.exists():
-            tmp_path.unlink(missing_ok=True)
-        raise
 
 
 def _resolve_ledger_path(bench_dir: Path, ledger_filename: Optional[str]) -> Path:
@@ -986,7 +962,7 @@ def upsert_experiment_run(
         updated.append(normalized)
 
     body = "\n".join(json.dumps(r, ensure_ascii=True, allow_nan=False) for r in updated) + "\n"
-    _atomic_write_text(ledger_path, body)
+    atomic_write_text(ledger_path, body)
     return normalized
 
 
@@ -1153,7 +1129,7 @@ def lock_checkpoint(
         "suite": str(run_record.get("suite") or bench_dir.name),
         "locks": existing_locks + [entry],
     }
-    _atomic_write_text(
+    atomic_write_text(
         bench_dir / LOCKED_CHECKPOINTS_FILENAME,
         json.dumps(manifest_payload, indent=2, ensure_ascii=True, allow_nan=False) + "\n",
     )
@@ -1577,7 +1553,7 @@ def write_ledger_markdown(
     rows = load_ledger_entries(path)
     content = render_ledger_markdown(rows, title=title)
     out = Path(markdown_path)
-    _atomic_write_text(out, content)
+    atomic_write_text(out, content)
     return out
 
 
