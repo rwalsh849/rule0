@@ -333,27 +333,27 @@
     {
       "anti_spec": "Never allow rule0.plugin_modules paths to escape repo_root via '..', absolute paths, or symlinks (CONTRACT-001)",
       "decision_id": "DEC-021",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never break backwards compatibility for existing .agents/rule0.json manifests omitting 'plugins' or 'rule0.plugin_modules'",
       "decision_id": "DEC-021",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never import spec_engine, ledger_engine, or any external plugin package statically inside config_core (rule0/config.py or rule0/plugins.py)",
       "decision_id": "DEC-021",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never introduce third-party plugin-loading libraries (pluggy, stevedore) into rule0/plugins.py — stay strictly on Python >= 3.12 stdlib",
       "decision_id": "DEC-021",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never silently swallow plugin load failures, missing create_plugin factories, invalid plugin names, or duplicate plugin registrations",
       "decision_id": "DEC-021",
-      "status": "provisional"
+      "status": "accepted"
     }
   ],
   "capabilities": [
@@ -2071,7 +2071,8 @@
         "doc:spec/contracts/CONTRACT-001-plugin-security.md",
         "doc:spec/schemas/rule0_config.schema.json",
         "issue:211",
-        "issue:216"
+        "issue:216",
+        "test:tests/test_plugins.py"
       ],
       "extends": [
         "DEC-001",
@@ -2080,6 +2081,11 @@
         "DEC-006"
       ],
       "id": "DEC-021",
+      "negative_verification_tests": [
+        "tests/test_plugins.py::TestPluginConfigAndDiscovery::test_duplicate_plugin_names_and_broken_factories_fail_closed",
+        "tests/test_plugins.py::TestPluginConfigAndDiscovery::test_invalid_plugins_config_and_plugin_modules_fail_closed",
+        "tests/test_plugins.py::TestPluginConfigAndDiscovery::test_plugin_path_escape_and_symlink_escape_fail_closed"
+      ],
       "path": "spec/decisions/DEC-021.md",
       "reopen_triggers": [
         "External plugins require asynchronous or parallel execution ordering guarantees (explicit priority weights or dependency ordering between multiple co-installed plugins) beyond deterministic alphabetical discovery",
@@ -2090,8 +2096,13 @@
         "216"
       ],
       "source_prs": [],
-      "status": "provisional",
-      "title": "Pure-Stdlib Rule0Plugin Extension Seam, Dual Plugin Discovery & Top-Level plugins Config Passthrough"
+      "status": "accepted",
+      "title": "Pure-Stdlib Rule0Plugin Extension Seam, Dual Plugin Discovery & Top-Level plugins Config Passthrough",
+      "verification_tests": [
+        "tests/test_plugins.py::TestPluginConfigAndDiscovery::test_entry_point_and_plugin_module_discovery_and_dispatch",
+        "tests/test_plugins.py::TestPluginConfigAndDiscovery::test_explicit_plugin_shadows_builtin_factory_cleanly",
+        "tests/test_plugins.py::TestPluginConfigAndDiscovery::test_plugins_config_passthrough_and_plugin_modules_dual_profile"
+      ]
     }
   ],
   "nodes": [
@@ -2136,7 +2147,8 @@
       "id": "config_core",
       "module_globs": [
         "rule0/config.py",
-        "rule0/hook_python.py"
+        "rule0/hook_python.py",
+        "rule0/plugins.py"
       ],
       "name": "Fail-Closed Config Core",
       "purpose": "Load and strictly validate `.agents/rule0.json` / `.rule0.json` manifests into immutable typed dataclasses, and provide the zero-dependency Python 3.9->3.12 hook re-exec bootstrap (`rule0/hook_python.py`).",
@@ -2406,6 +2418,7 @@
       "properties": [
         "github_repo",
         "ledger",
+        "plugins",
         "queue",
         "repo_name",
         "rule0",

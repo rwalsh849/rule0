@@ -103,6 +103,7 @@ VALID_FRICTION_SOURCES: Tuple[str, ...] = ("pre_tool_use", "stop", "pre_commit",
 VALID_FRICTION_TOOLS: Tuple[str, ...] = ("guard", "spec", "test_audit")
 VALID_FRICTION_OUTCOMES: Tuple[str, ...] = ("pass", "block", "fail")
 _SAFE_RULE_CODE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,30}(?: [A-Za-z][A-Za-z0-9_-]{0,20}){0,3}$")
+PLUGIN_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,48}$")
 _LEADING_CODE_TAG_RE = re.compile(r"^\[([A-Za-z][A-Za-z0-9_ -]{1,40})\]")
 _FIXED_VIOLATION_PREFIXES: Tuple[str, ...] = (
     "DIFF VIOLATION: ",
@@ -182,6 +183,7 @@ class Rule0Config:
     private_repo_tokens: Tuple[str, ...] = ()
     use_ast_cache: bool = True
     extra_checks_module: Optional[str] = None
+    plugin_modules: Tuple[str, ...] = ()
     extra_check_commands: Tuple[Tuple[str, ...], ...] = ()
     extra_check_command_timeout_seconds: int = 60
     required_governance_files: Tuple[str, ...] = ()
@@ -335,6 +337,7 @@ class ProjectConfig:
     ledger: LedgerConfig = field(default_factory=LedgerConfig)
     spec: SpecConfig = field(default_factory=SpecConfig)
     test_audit: TestAuditConfig = field(default_factory=TestAuditConfig)
+    plugins: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     config_path: Optional[Path] = None
 
 
@@ -351,6 +354,7 @@ _KNOWN_TOP_KEYS = frozenset(
         "ledger",
         "spec",
         "test_audit",
+        "plugins",
     }
 )
 _KNOWN_RULE0_KEYS = frozenset(
@@ -380,6 +384,7 @@ _KNOWN_RULE0_KEYS = frozenset(
         "private_repo_tokens",
         "use_ast_cache",
         "extra_checks_module",
+        "plugin_modules",
         "extra_check_commands",
         "extra_check_command_timeout_seconds",
         "required_governance_files",
@@ -605,6 +610,34 @@ def _parse_ratchet_caps(raw: Any) -> Dict[str, int]:
     return out
 
 
+def _parse_plugin_modules(raw: Any) -> Tuple[str, ...]:
+    items = _require_str_tuple(raw, "rule0.plugin_modules")
+    out: List[str] = []
+    seen: set[str] = set()
+    for idx, item in enumerate(items):
+        if "\x00" in item:
+            raise ConfigError(f"Config field 'rule0.plugin_modules[{idx}]' must not contain NUL bytes")
+        if item not in seen:
+            seen.add(item)
+            out.append(item)
+    return tuple(out)
+
+
+def _parse_plugins_section(raw: Mapping[str, Any]) -> Dict[str, Dict[str, Any]]:
+    out: Dict[str, Dict[str, Any]] = {}
+    for key, val in raw.items():
+        if not isinstance(key, str) or not PLUGIN_NAME_RE.fullmatch(key):
+            raise ConfigError(
+                f"Invalid plugin name {key!r} in 'plugins' (must match {PLUGIN_NAME_RE.pattern})"
+            )
+        if not isinstance(val, dict):
+            raise ConfigError(
+                f"Config field 'plugins.{key}' must be a JSON object, got {type(val).__name__}"
+            )
+        out[key] = dict(val)
+    return out
+
+
 def _parse_rule0_section(raw: Mapping[str, Any]) -> Rule0Config:
     _reject_unknown_keys(raw, _KNOWN_RULE0_KEYS, "rule0")
     defaults = Rule0Config()
@@ -711,6 +744,9 @@ def _parse_rule0_section(raw: Mapping[str, Any]) -> Rule0Config:
         if "use_ast_cache" in raw
         else defaults.use_ast_cache,
         extra_checks_module=extra_mod,
+        plugin_modules=_parse_plugin_modules(raw["plugin_modules"])
+        if "plugin_modules" in raw
+        else defaults.plugin_modules,
         extra_check_commands=_parse_extra_check_commands(raw["extra_check_commands"])
         if "extra_check_commands" in raw
         else defaults.extra_check_commands,
@@ -1399,6 +1435,11 @@ def load_config(
         if "test_audit" in doc
         else TestAuditConfig()
     )
+    plugins_cfg = (
+        _parse_plugins_section(_require_mapping(doc["plugins"], "plugins"))
+        if "plugins" in doc
+        else {}
+    )
 
     return ProjectConfig(
         schema_version=schema_version,
@@ -1412,6 +1453,7 @@ def load_config(
         ledger=ledger_cfg,
         spec=spec_cfg,
         test_audit=test_audit_cfg,
+        plugins=plugins_cfg,
         config_path=resolved_path,
     )
 
