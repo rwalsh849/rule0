@@ -329,6 +329,31 @@
       "anti_spec": "Never silently allow unmapped strict_src_dirs / module_globs source targets in PreToolUse when enforce_pre_edit_context is active (fail closed with [SpecUnmappedTarget])",
       "decision_id": "DEC-020",
       "status": "accepted"
+    },
+    {
+      "anti_spec": "Never allow rule0.plugin_modules paths to escape repo_root via '..', absolute paths, or symlinks (CONTRACT-001)",
+      "decision_id": "DEC-021",
+      "status": "provisional"
+    },
+    {
+      "anti_spec": "Never break backwards compatibility for existing .agents/rule0.json manifests omitting 'plugins' or 'rule0.plugin_modules'",
+      "decision_id": "DEC-021",
+      "status": "provisional"
+    },
+    {
+      "anti_spec": "Never import spec_engine, ledger_engine, or any external plugin package statically inside config_core (rule0/config.py or rule0/plugins.py)",
+      "decision_id": "DEC-021",
+      "status": "provisional"
+    },
+    {
+      "anti_spec": "Never introduce third-party plugin-loading libraries (pluggy, stevedore) into rule0/plugins.py — stay strictly on Python >= 3.12 stdlib",
+      "decision_id": "DEC-021",
+      "status": "provisional"
+    },
+    {
+      "anti_spec": "Never silently swallow plugin load failures, missing create_plugin factories, invalid plugin names, or duplicate plugin registrations",
+      "decision_id": "DEC-021",
+      "status": "provisional"
     }
   ],
   "capabilities": [
@@ -344,7 +369,8 @@
         "DEC-011",
         "DEC-016",
         "DEC-017",
-        "DEC-018"
+        "DEC-018",
+        "DEC-021"
       ],
       "id": "CAP-001",
       "owner_node": "config_core",
@@ -357,6 +383,8 @@
         "151",
         "168",
         "169",
+        "211",
+        "216",
         "4"
       ],
       "source_prs": [
@@ -664,7 +692,7 @@
     "spec/contracts/CONTRACT-005-sdid-frontmatter-and-defrag.md"
   ],
   "coverage": {
-    "issue_count": 35,
+    "issue_count": 37,
     "issues": {
       "111": {
         "capabilities": [
@@ -853,6 +881,22 @@
         ],
         "decisions": [
           "DEC-020"
+        ]
+      },
+      "211": {
+        "capabilities": [
+          "CAP-001"
+        ],
+        "decisions": [
+          "DEC-021"
+        ]
+      },
+      "216": {
+        "capabilities": [
+          "CAP-001"
+        ],
+        "decisions": [
+          "DEC-021"
         ]
       },
       "30": {
@@ -1083,6 +1127,8 @@
       "184",
       "189",
       "197",
+      "211",
+      "216",
       "30",
       "34",
       "35",
@@ -1988,6 +2034,64 @@
         "tests/test_spec_dec_020.py::TestDec020QueueCreateContextInjection::test_queue_create_injects_sdid_context_for_bug_ops_and_flags_unmapped",
         "tests/test_spec_dec_020.py::TestDec020ReopenTriggersExport::test_reopen_triggers_unscoped_scoped_and_fail_closed_unknown_target"
       ]
+    },
+    {
+      "alternatives_considered": [
+        {
+          "option": "Hardcode optional try/except imports of external packages (e.g. try: import sdid) directly inside guard.py and review_pack.py",
+          "rejected_reason": "Violates clean extension-seam stewardship (DEC-006) and breaks zero-install submodule workflows",
+          "status": "rejected",
+          "tradeoffs": "Quick to wire for one package, but couples rule0 core to a specific external package name and blocks zero-install Git submodule consumers"
+        },
+        {
+          "option": "Use pluggy or stevedore for plugin registration",
+          "rejected_reason": "Violates DEC-001 pure-stdlib invariant",
+          "status": "rejected",
+          "tradeoffs": "Established ecosystems, but adds third-party runtime dependencies violating DEC-001 zero-dependency 0s startup"
+        },
+        {
+          "option": "Pure-stdlib Rule0Plugin base class + importlib.metadata.entry_points('rule0.plugins') + repo-confined rule0.plugin_modules + top-level plugins config passthrough",
+          "status": "selected",
+          "tradeoffs": "Zero third-party dependencies, 0s startup when unused, works identically for pip-installed wheels and zero-install Git submodules, and eliminates lockstep config releases"
+        }
+      ],
+      "anti_specs": [
+        "Never allow rule0.plugin_modules paths to escape repo_root via '..', absolute paths, or symlinks (CONTRACT-001)",
+        "Never introduce third-party plugin-loading libraries (pluggy, stevedore) into rule0/plugins.py — stay strictly on Python >= 3.12 stdlib",
+        "Never import spec_engine, ledger_engine, or any external plugin package statically inside config_core (rule0/config.py or rule0/plugins.py)",
+        "Never silently swallow plugin load failures, missing create_plugin factories, invalid plugin names, or duplicate plugin registrations",
+        "Never break backwards compatibility for existing .agents/rule0.json manifests omitting 'plugins' or 'rule0.plugin_modules'"
+      ],
+      "capabilities": [
+        "CAP-001"
+      ],
+      "evidence_refs": [
+        "doc:spec/architecture/system_graph.json",
+        "doc:spec/capabilities/CAP-001.md",
+        "doc:spec/contracts/CONTRACT-001-plugin-security.md",
+        "doc:spec/schemas/rule0_config.schema.json",
+        "issue:211",
+        "issue:216"
+      ],
+      "extends": [
+        "DEC-001",
+        "DEC-002",
+        "DEC-004",
+        "DEC-006"
+      ],
+      "id": "DEC-021",
+      "path": "spec/decisions/DEC-021.md",
+      "reopen_triggers": [
+        "External plugins require asynchronous or parallel execution ordering guarantees (explicit priority weights or dependency ordering between multiple co-installed plugins) beyond deterministic alphabetical discovery",
+        "A non-Python plugin host protocol (JSON-RPC over stdin/stdout) is required so compiled Rust/Go/TypeScript extensions can participate in Rule0Plugin hooks without a Python shim"
+      ],
+      "source_issues": [
+        "211",
+        "216"
+      ],
+      "source_prs": [],
+      "status": "provisional",
+      "title": "Pure-Stdlib Rule0Plugin Extension Seam, Dual Plugin Discovery & Top-Level plugins Config Passthrough"
     }
   ],
   "nodes": [
