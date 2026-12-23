@@ -484,20 +484,10 @@ def compute_spec_fingerprint(
         spec_path = resolve_inside_root(spec_dir, root_res, field="spec_dir", source="SpecFingerprint")
     except SpecGuardError:
         return "invalid-spec-dir"
-    roots_to_scan: List[Path] = [spec_path]
-    if hazards_dir:
-        try:
-            haz_path = resolve_inside_root(hazards_dir, root_res, field="hazards_dir", source="SpecFingerprint")
-            if haz_path != spec_path and not haz_path.is_relative_to(spec_path):
-                roots_to_scan.append(haz_path)
-        except SpecGuardError:
-            pass
     entries: List[str] = []
-    for base_dir in roots_to_scan:
-        if base_dir.is_symlink() or not base_dir.is_dir():
-            continue
+    if not spec_path.is_symlink() and spec_path.is_dir():
         for sub_name in ("architecture", "schemas", "capabilities", "decisions", "contracts", "hazards"):
-            sub_dir = base_dir / sub_name
+            sub_dir = spec_path / sub_name
             if sub_dir.is_symlink() or not sub_dir.is_dir():
                 continue
             for fp in sorted(sub_dir.rglob("*")):
@@ -509,7 +499,22 @@ def compute_spec_fingerprint(
                 except (OSError, ValueError):
                     continue
                 entries.append(f"{rel}:{st.st_size}:{st.st_mtime_ns}")
-    hasher.update("\n".join(sorted(entries)).encode("utf-8"))
+    if hazards_dir:
+        try:
+            haz_path = resolve_inside_root(hazards_dir, root_res, field="hazards_dir", source="SpecFingerprint")
+            if not haz_path.is_symlink() and haz_path.is_dir():
+                for fp in sorted(haz_path.glob("HAZ-*.md")):
+                    if fp.is_symlink() or not fp.is_file():
+                        continue
+                    try:
+                        rel = fp.resolve().relative_to(root_res).as_posix()
+                        st = fp.stat()
+                    except (OSError, ValueError):
+                        continue
+                    entries.append(f"{rel}:{st.st_size}:{st.st_mtime_ns}")
+        except SpecGuardError:
+            pass
+    hasher.update("\n".join(sorted(set(entries))).encode("utf-8"))
     return hasher.hexdigest()
 
 

@@ -1765,8 +1765,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         parser.error("--nodes requires --scaffold-missing-caps")
     if args.dry_run and not (args.defrag or args.scaffold_missing_caps):
         parser.error("--dry-run requires --defrag or --scaffold-missing-caps")
-    if args.include_bodies and not args.context_for:
-        parser.error("--include-bodies requires --context-for")
+    if args.include_bodies and (not args.context_for or args.reopen_triggers):
+        parser.error("--include-bodies requires --context-for without --reopen-triggers")
     validate_snapshot_args(parser, args)
 
     if not any(
@@ -2149,7 +2149,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if not ctx["ok"]:
             exit_code = 1
         else:
-            _record_cli_context_receipts(root, ctx, spec_dir=eff_spec_dir, hazards_dir=args.hazards_dir)
+            eff_haz_dir = args.hazards_dir if args.hazards_dir is not None else cfg.spec.hazards_dir
+            _record_cli_context_receipts(root, ctx, spec_dir=eff_spec_dir, hazards_dir=eff_haz_dir)
         if args.json:
             json_payload["context_for"] = ctx
         else:

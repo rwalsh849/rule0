@@ -1964,19 +1964,46 @@ def _extract_issue_body_targets(body: str) -> List[str]:
     return found
 
 
-def _parse_queue_create_targets(tokens: Sequence[str], cur_dir: Path) -> Optional[Tuple[List[str], List[str]]]:
-    """Return ``(direct_files, body_files_or_inline)`` if ``tokens`` invokes ``queue create``, else ``None``."""
+_QUEUE_TOP_VALUE_FLAGS: frozenset[str] = frozenset({"--repo", "--repo-dir", "--config"})
+_QUEUE_TOP_BOOL_FLAGS: frozenset[str] = frozenset({"--no-hydrate-blocked-by"})
+
+
+def _skip_queue_top_flags(args: Sequence[str]) -> Tuple[Sequence[str], Optional[str]]:
+    """Advance past top-level `rule0/queue.py` parser flags before subcommand dispatch."""
+    i = 0
+    repo_dir_override: Optional[str] = None
+    while i < len(args):
+        tok = args[i]
+        if tok in _QUEUE_TOP_VALUE_FLAGS and i + 1 < len(args):
+            if tok == "--repo-dir":
+                repo_dir_override = args[i + 1]
+            i += 2
+            continue
+        val_inline = _extract_flag_inline_value(tok, tuple(_QUEUE_TOP_VALUE_FLAGS))
+        if val_inline is not None:
+            if tok.startswith("--repo-dir="):
+                repo_dir_override = val_inline
+            i += 1
+            continue
+        if tok in _QUEUE_TOP_BOOL_FLAGS:
+            i += 1
+            continue
+        break
+    return args[i:], repo_dir_override
+
+
+def _parse_queue_create_targets(tokens: Sequence[str], cur_dir: Path) -> Optional[Tuple[List[str], Optional[str]]]:
+    """Return ``(extracted_paths, repo_dir_override)`` if ``tokens`` invokes ``queue create``, else ``None``."""
     if not tokens:
         return None
     exe = _exe_stem(tokens[0])
-    sub_args: Optional[Sequence[str]] = None
+    rem_after_entry: Optional[Sequence[str]] = None
 
-    if exe in ("rule0-queue",):
-        if len(tokens) >= 2 and tokens[1] == "create":
-            sub_args = tokens[2:]
+    if exe == "rule0-queue":
+        rem_after_entry = tokens[1:]
     elif exe == "rule0":
-        if len(tokens) >= 3 and tokens[1] == "queue" and tokens[2] == "create":
-            sub_args = tokens[3:]
+        if len(tokens) >= 2 and tokens[1] == "queue":
+            rem_after_entry = tokens[2:]
     elif exe.startswith("python"):
         idx = 1
         while idx < len(tokens) and tokens[idx].startswith("-") and tokens[idx] != "-m":
@@ -1984,17 +2011,20 @@ def _parse_queue_create_targets(tokens: Sequence[str], cur_dir: Path) -> Optiona
         if idx + 1 < len(tokens) and tokens[idx] == "-m":
             mod = tokens[idx + 1]
             rem = tokens[idx + 2 :]
-            if mod == "rule0.queue" and rem and rem[0] == "create":
-                sub_args = rem[1:]
-            elif mod == "rule0.cli" and len(rem) >= 2 and rem[0] == "queue" and rem[1] == "create":
-                sub_args = rem[2:]
+            if mod == "rule0.queue":
+                rem_after_entry = rem
+            elif mod == "rule0.cli" and rem and rem[0] == "queue":
+                rem_after_entry = rem[1:]
         elif idx < len(tokens) and _exe_stem(tokens[idx]) == "queue" and tokens[idx].replace("\\", "/").endswith("rule0/queue.py"):
-            rem = tokens[idx + 1 :]
-            if rem and rem[0] == "create":
-                sub_args = rem[1:]
+            rem_after_entry = tokens[idx + 1 :]
 
-    if sub_args is None:
+    if rem_after_entry is None:
         return None
+
+    after_top, repo_dir_override = _skip_queue_top_flags(rem_after_entry)
+    if not after_top or after_top[0] != "create":
+        return None
+    sub_args = after_top[1:]
 
     direct_files: List[str] = []
     inline_bodies: List[str] = []
@@ -2032,7 +2062,19 @@ def _parse_queue_create_targets(tokens: Sequence[str], cur_dir: Path) -> Optiona
         for t in _extract_issue_body_targets(text):
             if t not in extracted:
                 extracted.append(t)
-    return extracted, []
+    return extracted, repo_dir_override
+
+
+def _resolve_target_against_source_root(raw_path: str, cmd_dir: Path, source_base: Path) -> Optional[str]:
+    cleaned = str(raw_path or "").strip().strip("`'\"")
+    if not cleaned or "\x00" in cleaned:
+        return None
+    cand = Path(cleaned)
+    try:
+        resolved = cand.resolve() if cand.is_absolute() else (cmd_dir / cand).resolve()
+        return resolved.relative_to(source_base).as_posix()
+    except (OSError, ValueError):
+        return None
 
 
 def extract_issue_create_targets(
@@ -2042,11 +2084,15 @@ def extract_issue_create_targets(
     config: Optional[ProjectConfig] = None,
     source_root: Optional[Path] = None,
 ) -> List[str]:
-    """Extract target file paths from `rule0 queue create` or local `gh issue create` commands."""
+    """Extract repo-relative target paths from `rule0 queue create` or local `gh issue create` commands."""
     base_dir = Path(os.path.abspath(str(worktree_dir)))
     if base_dir.exists():
         base_dir = base_dir.resolve()
-    source_base = Path(os.path.abspath(str(source_root))).resolve() if source_root is not None and Path(os.path.abspath(str(source_root))).exists() else base_dir
+    source_base = (
+        Path(os.path.abspath(str(source_root))).resolve()
+        if source_root is not None and Path(os.path.abspath(str(source_root))).exists()
+        else base_dir
+    )
     cfg = config if config is not None else load_config(source_base)
     configured_source = _normalize_github_repo_slug(cfg.github_repo) if cfg.github_repo else None
     local_origin = _resolve_origin_github_repo(source_base)
@@ -2064,19 +2110,22 @@ def extract_issue_create_targets(
 
         q_parsed = _parse_queue_create_targets(tokens, cur_dir)
         if q_parsed is not None:
-            for item in q_parsed[0]:
-                if item not in found:
-                    found.append(item)
+            q_items, q_repo_dir = q_parsed
+            target_base = _resolve_cmd_dir(cur_dir, q_repo_dir) if q_repo_dir else cur_dir
+            for item in q_items:
+                rel = _resolve_target_against_source_root(item, target_base, source_base)
+                if rel and rel not in found:
+                    found.append(rel)
             continue
 
         if _exe_stem(tokens[0]) == "gh":
             gh_parsed = _parse_gh_write_cmd(tokens, tok_substs, cur_dir=cur_dir)
             if gh_parsed is not None and gh_parsed.command_label == "gh issue create":
-                if (
-                    gh_parsed.target_slug is not None
-                    and local_slug is not None
-                    and gh_parsed.target_slug.lower() != local_slug.lower()
+                if gh_parsed.target_slug is not None and (
+                    local_slug is None or gh_parsed.target_slug.lower() != local_slug.lower()
                 ):
+                    continue
+                if not cur_dir.is_relative_to(source_base):
                     continue
                 texts = list(gh_parsed.inline_texts)
                 for raw_bf in gh_parsed.body_files:
@@ -2091,7 +2140,8 @@ def extract_issue_create_targets(
                             pass
                 for text in texts:
                     for item in _extract_issue_body_targets(text):
-                        if item not in found:
-                            found.append(item)
+                        rel = _resolve_target_against_source_root(item, cur_dir, source_base)
+                        if rel and rel not in found:
+                            found.append(rel)
     return found
 

@@ -883,7 +883,12 @@ def evaluate_pre_edit_context_gate(
     tool_call = payload.get("toolCall") if isinstance(payload.get("toolCall"), Mapping) else {}
     tool_name = str(tool_call.get("name") or "").strip()
     args = tool_call.get("args") if isinstance(tool_call.get("args"), Mapping) else {}
-    root_res = Path(hook_root).resolve()
+    cand_root = Path(hook_root).resolve()
+    fallback_root = Path(repo_root).resolve()
+    if (cand_root / ".git").exists() or (cand_root / ".agents" / "rule0.json").is_file() or (cand_root / ".rule0.json").is_file():
+        root_res = cand_root
+    else:
+        root_res = fallback_root
     base_dir = Path(cmd_worktree).resolve() if cmd_worktree else root_res
 
     raw_targets: List[str] = []
@@ -936,9 +941,20 @@ def evaluate_pre_edit_context_gate(
     graph_loaded = _load_system_graph_node_globs(root_res, spec_rel)
     node_globs, graph_err = graph_loaded if graph_loaded is not None else ([], "Invalid system_graph.json")
     if graph_err is not None or node_globs is None:
-        strict_dirs = tuple(str(d).strip() for d in getattr(config.rule0, "strict_src_dirs", ()) if str(d).strip())
-        if any(_is_under_any_dir(rel, strict_dirs) for rel in rel_targets):
-            return f"[SpecUnmappedTarget] {graph_err}; cannot resolve SDID context for {rel_targets}."
+        in_scope_missing = [
+            rel
+            for rel in rel_targets
+            if _is_target_in_pre_edit_scope(
+                rel,
+                config=config,
+                spec_rel=spec_rel,
+                hazards_rel=hazards_rel,
+                pending_rel=pending_rel,
+                node_globs=(),
+            )[0]
+        ]
+        if in_scope_missing:
+            return f"[SpecUnmappedTarget] {graph_err}; cannot resolve SDID context for {in_scope_missing}."
         return None
 
     scoped_targets: List[Tuple[str, bool]] = []
