@@ -82,29 +82,27 @@ LEVEL_ASSETS: Dict[int, Dict[str, Tuple[str, ...]]] = {
     2: {
         "standards": (
             "RULE0.md",
-            "SDID.md",
-            "EXPERIMENT_LEDGER.md",
-            "ML_HILL_CLIMBING.md",
-            "EVAL_AND_OUTPUT_AUDIT.md",
+            "LOOKING_FOR_TROUBLE.md",
+            "GITHUB_WORKFLOW.md",
         ),
         "skills": (
             "rule0-diff-audit",
-            "spec-distill-and-audit",
             "looking-for-trouble",
+            "session-shutdown-check",
         ),
     },
 }
+
+_EXTRACTED_SDID_SUBCOMMANDS: frozenset[str] = frozenset({"spec", "ledger", "split-audit"})
+_SDID_REPO_URL = "https://github.com/rwalsh849/sdid"
 
 _DELEGATED_DESCRIPTIONS: Tuple[Tuple[str, str], ...] = (
     ("guard", "Run Rule 0 AST/diff guard, baseline report, advise, or lifecycle hooks"),
     ("check", "Alias for `rule0 guard` (defaults to --check when no guard action flag is given)"),
     ("stats", "Show read-only local friction telemetry report (DEC-010)"),
-    ("spec", "Validate/compile 5-layer SDID `spec/` trees and retrieve `--context-for`"),
     ("test-audit", "Audit unit-test timing budgets, JUnit XML reports, and static anti-patterns"),
-    ("review-pack", "Assemble or verify commit-bound 3-pillar PR review receipts (DEC-012)"),
-    ("pr-receipt", "Alias for `rule0 review-pack` (3-pillar PR review receipt & risk routing)"),
-    ("ledger", "Append/verify experiment ledger rows, P/R/F1 guard, and checkpoint vault"),
-    ("split-audit", "Audit train/eval split manifests for data leakage"),
+    ("review-pack", "Assemble or verify commit-bound PR review receipts (DEC-012)"),
+    ("pr-receipt", "Alias for `rule0 review-pack` (commit-bound PR review receipt & risk routing)"),
     ("queue", "Coordinate multi-worker issue queue with file-overlap and DAG locking"),
     ("train", "Run rolling `--no-ff` integration train sweeps and promotion gates"),
     ("worktree", "Audit and safely clean merged Git worktrees"),
@@ -445,7 +443,7 @@ def _render_cursor_rule_mdc(level: int) -> str:
     ]
     if level >= 2:
         lines.append(
-            "- When editing architecture or specs, follow `.agents/rule0/standards/SDID.md` and run `rule0 spec --check`."
+            "- Run proactive audits using `.agents/rule0/standards/LOOKING_FOR_TROUBLE.md` (and install optional `sdid` from https://github.com/rwalsh849/sdid if using `spec/` or experiment ledgers)."
         )
     if level >= 3:
         lines.append(
@@ -474,7 +472,7 @@ def _render_codex_agents_md(repo_name: str, level: int) -> str:
     ]
     if level >= 2:
         lines.append("| Proactive audit | `.agents/rule0/skills/looking-for-trouble/SKILL.md` |")
-        lines.append("| Distill / audit `spec/` (SDID) | `.agents/rule0/skills/spec-distill-and-audit/SKILL.md` |")
+        lines.append("| Pre-close shutdown check | `.agents/rule0/skills/session-shutdown-check/SKILL.md` |")
     if level >= 3:
         lines.append("| Upgrading `rule0` | `.agents/rule0/skills/upgrade-rule0/SKILL.md` |")
         lines.append("| Multi-worker queue & train | `.agents/rule0/standards/WORK_QUEUE_AND_TRAIN.md` |")
@@ -482,11 +480,11 @@ def _render_codex_agents_md(repo_name: str, level: int) -> str:
         [
             "",
             "## Verify",
-            "- `rule0 verify --repo-root .` *(1-line token-lean check; wraps `rule0 guard --repo-root . --check --check-diff`)*",
+            "- `rule0 verify --repo-root .` *(1-line token-lean check; wraps `rule0 guard --repo-root . --check --check-diff` + any installed plugins such as `sdid`)*",
         ]
     )
     if level >= 2:
-        lines.append("- `rule0 spec --repo-root . --check --check-index-fresh` *(when `spec/` is present)*")
+        lines.append("- `sdid spec --repo-root . --check --check-index-fresh` *(optional: install `sdid` from https://github.com/rwalsh849/sdid when `spec/` is present)*")
     return "\n".join(lines) + "\n"
 
 
@@ -503,7 +501,7 @@ def _render_antigravity_rule_md(level: int) -> str:
     ]
     if level >= 2:
         lines.append(
-            "3. **Living Specs (SDID):** Follow `.agents/rule0/standards/SDID.md` and `.agents/rule0/skills/spec-distill-and-audit/SKILL.md`."
+            "3. **Proactive Audits & Reviews:** Follow `.agents/rule0/standards/LOOKING_FOR_TROUBLE.md` and `.agents/rule0/skills/looking-for-trouble/SKILL.md` (optional SDID specs & ledgers: https://github.com/rwalsh849/sdid)."
         )
     if level >= 3:
         lines.append(
@@ -1264,10 +1262,6 @@ def _dispatch_delegated(command: str, rest: Sequence[str]) -> int:
         from rule0 import guard
 
         return guard.stats_main(argv_list)
-    if command == "spec":
-        from rule0 import spec
-
-        return spec.main(argv_list)
     if command == "test-audit":
         from rule0 import test_audit
 
@@ -1276,14 +1270,6 @@ def _dispatch_delegated(command: str, rest: Sequence[str]) -> int:
         from rule0 import review_pack
 
         return review_pack.main(argv_list)
-    if command == "ledger":
-        from rule0 import ledger
-
-        return ledger.main(argv_list)
-    if command == "split-audit":
-        from rule0 import split_audit
-
-        return split_audit.main(argv_list)
     if command == "queue":
         from rule0 import queue
 
@@ -1322,7 +1308,7 @@ def _dispatch_delegated(command: str, rest: Sequence[str]) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="rule0",
-        description="Unified pure-stdlib Rule 0, SDID, experiment ledger, and SDLC CLI.",
+        description="Unified pure-stdlib Rule 0 mechanical guardrails, test audit, PR review pack, and SDLC CLI.",
     )
     parser.add_argument(
         "-V",
@@ -1446,6 +1432,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if not raw_argv:
         parser.print_help()
         return 0
+    if raw_argv[0] in _EXTRACTED_SDID_SUBCOMMANDS:
+        moved_cmd = raw_argv[0]
+        print(
+            f"ERROR: `rule0 {moved_cmd}` moved to the standalone `sdid` package ({_SDID_REPO_URL}) in rule0 v1.0.0.\n"
+            f"Install `sdid` (`pip install git+{_SDID_REPO_URL}.git` or attach `.sdid` submodule with "
+            f"`rule0.plugin_modules: [\".sdid/sdid/rule0_plugin.py\"]`) and run `sdid {moved_cmd} ...` instead.\n"
+            "See CHANGELOG.md (`## 1.0.0` -> `### Upgrade Notes`) for complete migration instructions.",
+            file=sys.stderr,
+        )
+        return 2
     if raw_argv[0] in _DELEGATED_NAMES:
         return _dispatch_delegated(raw_argv[0], raw_argv[1:])
 

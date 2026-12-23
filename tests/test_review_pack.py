@@ -28,13 +28,19 @@ import sys
 import tempfile
 import unittest
 
-from rule0 import cli, review_pack, spec
-from rule0.ledger import (
+from rule0 import cli, review_pack
+from tests._sdid_test_helper import ensure_sdid_plugin_registered
+
+if not ensure_sdid_plugin_registered():
+    raise unittest.SkipTest("Optional companion `sdid` package (https://github.com/rwalsh849/sdid) not installed")
+
+from sdid import spec
+from sdid.ledger import (
     compute_canonical_json_sha256,
     compute_env_provenance_sha256,
     upsert_experiment_run,
 )
-from rule0.split_audit import compute_split_audit_sha256
+from sdid.split_audit import compute_split_audit_sha256
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CANONICAL_SCHEMA_PATH = REPO_ROOT / "spec" / "schemas" / "review_receipt.schema.json"

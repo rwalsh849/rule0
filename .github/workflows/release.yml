@@ -36,8 +36,10 @@ jobs:
       - name: Run cold Rule 0 structural & self-check guard
         run: python3 rule0/guard.py --repo-root . --check --no-cache
 
-      - name: Run strict SDID self-spec & zero-pending-fragment gate
-        run: python3 rule0/spec.py --repo-root . --check --check-index-fresh --check-graph-imports --strict-undeclared-deps --check-module-coverage --disallow-ambiguous-ownership --check-polyglot-roots --check-pending-fragments --fail-on-pending-fragments
+      - name: Run strict SDID self-spec & zero-pending-fragment gate (via companion sdid)
+        run: |
+          python3 -m pip install --no-cache-dir --no-deps --quiet "git+https://github.com/rwalsh849/sdid.git@main"
+          sdid spec --repo-root . --check --check-index-fresh --check-graph-imports --strict-undeclared-deps --check-module-coverage --disallow-ambiguous-ownership --check-polyglot-roots --check-pending-fragments --fail-on-pending-fragments
 
   release:
     name: Build, Attest & Publish GitHub Release

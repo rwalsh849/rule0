@@ -25,13 +25,19 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Run unit tests & timing audit
+      - name: Run standalone lean rule0 unit tests & timing audit (zero sdid installed)
         run: python3 rule0/test_audit.py --repo-root . --run-unittest --check-static --fail-on-budget --fail-on-static
 
-      - name: Run Rule 0 structural guard
+      - name: Run standalone Rule 0 structural guard
         run: python3 rule0/guard.py --repo-root . --check --no-cache
 
-      - name: Run Rule 0 diff guard (PR)
+      - name: Install companion sdid plugin & dogfood rule0 + sdid end-to-end
+        run: |
+          python3 -m pip install --no-cache-dir --no-deps --quiet "git+https://github.com/rwalsh849/sdid.git@main"
+          sdid spec --repo-root . --check --check-index-fresh --check-graph-imports --strict-undeclared-deps --check-module-coverage --disallow-ambiguous-ownership
+          python3 rule0/test_audit.py --repo-root . --run-unittest --fail-on-budget
+
+      - name: Run Rule 0 diff guard (PR, with sdid plugin active)
         if: github.event_name == 'pull_request'
         env:
           BASE_REF: ${{ github.base_ref }}
@@ -129,9 +135,6 @@ jobs:
               sys.exit(1)
           print(f"Diff-scoped ruff check passed across {len(changed_lines)} changed path(s).")
           PYEOF
-
-      - name: Run SDID self-spec validation
-        run: python3 rule0/spec.py --repo-root . --check --check-index-fresh --check-graph-imports --check-module-coverage --disallow-ambiguous-ownership
 
   review-pack:
     if: github.event_name == 'pull_request'

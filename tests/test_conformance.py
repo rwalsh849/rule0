@@ -12,17 +12,22 @@ from typing import Any, Dict, List
 import unittest
 
 from rule0._guard_hooks import check_cross_repo_gh_leak_guard, check_pr_integration_command_guard
-from rule0._spec_yaml import SpecGuardError, parse_yaml_subset_frontmatter
 from rule0.config import ConfigError, load_config
 from rule0.guard import _check_dockerignore_airgap, handle_hook_payload
-from rule0.ledger import (
+from tests._sdid_test_helper import ensure_sdid_plugin_registered
+
+if not ensure_sdid_plugin_registered():
+    raise unittest.SkipTest("Optional companion `sdid` package (https://github.com/rwalsh849/sdid) not installed")
+
+from sdid._spec_yaml import SpecGuardError, parse_yaml_subset_frontmatter
+from sdid.ledger import (
     VALID_RUN_STATUSES,
     compute_canonical_json_sha256,
     compute_env_provenance_sha256,
     validate_ledger_row_status,
     verify_env_provenance_block,
 )
-from rule0.spec import compile_index, defrag_pending_fragments, validate_spec
+from sdid.spec import compile_index, defrag_pending_fragments, validate_spec
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SPEC_DIR = REPO_ROOT / "spec"
@@ -269,7 +274,7 @@ class TestSpecSchemas(unittest.TestCase):
         dec_ids_with_neg = {
             d["id"] for d in compiled["decisions"] if d.get("negative_verification_tests")
         }
-        self.assertTrue({"DEC-007", "DEC-009", "DEC-010", "DEC-011"} <= dec_ids_with_neg)
+        self.assertTrue({"DEC-010", "DEC-012", "DEC-013", "DEC-021"} <= dec_ids_with_neg)
 
         bad_decision = copy.deepcopy(compiled)
         bad_decision["decisions"][0]["unexpected_key"] = True

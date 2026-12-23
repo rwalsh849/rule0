@@ -605,25 +605,39 @@ class TestEndToEndSubprocessOverlayDualProfiles(unittest.TestCase):
             )
             _commit_all(root, "implement guarded drain loop")
 
-            cfg = load_config(root)
-            mb, _changed = collect_diff_changed_src_lines(root, base_ref="main", strict_src_dirs=("src",))
-            cmd, sel_source = select_mutation_test_command(
-                root,
-                rel_posix="src/drain.py",
-                merge_base=mb,
-                cfg=cfg,
-                test_dirs=("tests",),
-            )
-            self.assertEqual(sel_source, "spec_and_convention")
-            self.assertIn("tests.verify_drain_suite.TestDrainSpec.test_drains_to_zero", cmd)
+            from rule0.plugins import Rule0Plugin, register_builtin_plugin_factory, unregister_builtin_plugin_factory
 
-            report = audit_diff_mutations(
-                root,
-                base_ref="main",
-                config=cfg,
-                max_mutants=2,
-                mutant_timeout_s=0.15,
-            )
+            class _StubDrainSpecPlugin(Rule0Plugin):
+                name = "stub_drain_spec"
+
+                def on_discover_mutation_tests(self, repo_root, config, changed_files):
+                    if any(str(f).endswith("src/drain.py") for f in changed_files):
+                        return ["tests/verify_drain_suite.py::TestDrainSpec::test_drains_to_zero"]
+                    return []
+
+            register_builtin_plugin_factory("stub_drain_spec", lambda _r, _c: _StubDrainSpecPlugin())
+            try:
+                cfg = load_config(root)
+                mb, _changed = collect_diff_changed_src_lines(root, base_ref="main", strict_src_dirs=("src",))
+                cmd, sel_source = select_mutation_test_command(
+                    root,
+                    rel_posix="src/drain.py",
+                    merge_base=mb,
+                    cfg=cfg,
+                    test_dirs=("tests",),
+                )
+                self.assertEqual(sel_source, "spec_and_convention")
+                self.assertIn("tests.verify_drain_suite.TestDrainSpec.test_drains_to_zero", cmd)
+
+                report = audit_diff_mutations(
+                    root,
+                    base_ref="main",
+                    config=cfg,
+                    max_mutants=2,
+                    mutant_timeout_s=0.15,
+                )
+            finally:
+                unregister_builtin_plugin_factory("stub_drain_spec")
             self.assertTrue(report["ok"])
             self.assertGreaterEqual(report["timed_out"], 1)
             self.assertGreaterEqual(report["killed"], 1)

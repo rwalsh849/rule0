@@ -11,6 +11,7 @@ import tempfile
 import unittest
 
 from rule0.config import load_config
+from tests._sdid_test_helper import require_sdid
 from rule0.train import (
     CommandResult,
     TrainSweepError,
@@ -473,7 +474,8 @@ class TestTrainSweep(unittest.TestCase):
                 )
 
     def test_promotion_sdid_gate_argv_seam_rollback_and_cli_validation(self) -> None:
-        from rule0.spec import build_parser as build_spec_parser
+        require_sdid(self)
+        from sdid.spec import build_parser as build_spec_parser
 
         # Parser validation: --check-promotion-gate works without --prs; --check-api-drift and --base-ref require --check-promotion-gate
         t_parser = build_parser()
@@ -645,7 +647,8 @@ class TestTrainSweep(unittest.TestCase):
             self.assertTrue(any(c == ["git", "reset", "--hard", "base111"] for c in fail_calls))
 
     def test_promotion_sdid_gate_real_spec_blocks_pending_undeclared_polyglot_and_passes_clean(self) -> None:
-        from rule0.spec import compile_index, defrag_pending_fragments
+        require_sdid(self)
+        from sdid.spec import compile_index, defrag_pending_fragments
 
         with tempfile.TemporaryDirectory() as td:
             root = Path(td).resolve()
@@ -769,7 +772,8 @@ class TestTrainSweep(unittest.TestCase):
             self.assertEqual(gate_ok["amended_accepted_specs"][0]["id"], "DEC-001")
 
     def test_merge_main_mid_sprint_sync_allows_pending_fragments_while_promotion_gate_blocks(self) -> None:
-        from rule0.spec import compile_index, defrag_pending_fragments
+        require_sdid(self)
+        from sdid.spec import compile_index, defrag_pending_fragments
 
         def _git(cwd: Path, *args: str) -> str:
             return subprocess.run(
@@ -963,8 +967,9 @@ class TestTrainSweep(unittest.TestCase):
         self.assertEqual(a_skipped, ["ENG-99", "LOCAL-8"])
 
     def test_promote_main_dry_run_and_full_execution_dual_profile_with_cli_seams(self) -> None:
+        require_sdid(self)
         from rule0.queue import build_parser as build_queue_parser
-        from rule0.spec import build_parser as build_spec_parser
+        from sdid.spec import build_parser as build_spec_parser
 
         # CLI parser validation
         t_parser = build_parser()
@@ -1423,6 +1428,7 @@ class TestTrainSweep(unittest.TestCase):
             self.assertEqual(res_local["skipped_ref_issues"], ["112"])
 
     def test_promote_main_skips_sdid_gate_for_non_sdid_repos_and_enforces_when_enabled(self) -> None:
+        require_sdid(self)
         def _make_runner(captured: list[list[str]], *, spec_ok: bool = True):
             def _runner(cmd, cwd, env):
                 captured.append(list(cmd))
@@ -1537,7 +1543,8 @@ class TestTrainSweep(unittest.TestCase):
             self.assertFalse(any(c[:2] == ["git", "push"] for c in fail_spec_calls))
 
     def test_promotion_gate_surfaces_amended_accepted_specs_and_fails_closed_when_unacked(self) -> None:
-        from rule0.spec import compile_index
+        require_sdid(self)
+        from sdid.spec import compile_index
 
         def _git(cwd: Path, *args: str) -> str:
             return subprocess.run(

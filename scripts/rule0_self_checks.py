@@ -1015,8 +1015,6 @@ _CONFIG_SECTION_CLASSES: Tuple[str, ...] = (
     "QueueConfig",
     "TrainConfig",
     "WorktreeConfig",
-    "LedgerConfig",
-    "SpecConfig",
     "TestAuditConfig",
 )
 
