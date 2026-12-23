@@ -24,6 +24,7 @@ from rule0 import guard, queue, spec, test_audit
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RELEASE_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "release.yml"
 RESOLVE_MAIN_WORKFLOW_PATH = REPO_ROOT / "enforcement" / "github-actions" / "rule0-resolve-main.yml"
+REVIEW_PACK_WORKFLOW_PATH = REPO_ROOT / "enforcement" / "github-actions" / "rule0-review-pack.yml"
 PRE_COMMIT_HOOKS_PATH = REPO_ROOT / ".pre-commit-hooks.yaml"
 COMPOSITE_ACTION_PATH = REPO_ROOT / "action.yml"
 HOMEBREW_FORMULA_PATH = REPO_ROOT / "docs" / "homebrew" / "rule0.rb"
@@ -627,6 +628,33 @@ class PackagingDeliverablesTests(unittest.TestCase):
             )
             self.assertEqual(same_proc.returncode, 0, same_proc.stderr)
             self.assertIn("BEFORE_SHA equals HEAD_SHA", same_proc.stdout)
+
+    def test_review_pack_workflow_template_is_safe_and_valid_bash(self) -> None:
+        self.assertTrue(REVIEW_PACK_WORKFLOW_PATH.is_file())
+        text = REVIEW_PACK_WORKFLOW_PATH.read_text(encoding="utf-8")
+
+        self.assertIn("GH_TOKEN: ${{ github.token }}", text)
+        self.assertNotIn("secrets.GITHUB_TOKEN", text)
+        self.assertIn("<!-- rule0-review-receipt:begin -->", text)
+        self.assertIn("--verify-receipt", text)
+        self.assertIn("v0.25.0", text)
+        self.assertEqual(_find_unsafe_run_interpolations(text), [])
+
+        lines = text.splitlines()
+        run_idx = next(i for i, ln in enumerate(lines) if ln.strip() == "run: |")
+        bash_indent = len(lines[run_idx + 1]) - len(lines[run_idx + 1].lstrip(" "))
+        bash_script = "\n".join(
+            ln[bash_indent:] if len(ln) >= bash_indent else ""
+            for ln in lines[run_idx + 1 :]
+        )
+        syntax_proc = subprocess.run(
+            ["bash", "-n", "-c", bash_script],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10.0,
+        )
+        self.assertEqual(syntax_proc.returncode, 0, syntax_proc.stderr)
 
 
 if __name__ == "__main__":
