@@ -29,8 +29,6 @@ from rule0._guard_friction import (
 from rule0.config import (
     ConfigError,
     FRICTION_LOG_FILENAME,
-    ProjectConfig,
-    Rule0Config,
     load_config,
     record_friction_event,
     resolve_friction_log_path,
