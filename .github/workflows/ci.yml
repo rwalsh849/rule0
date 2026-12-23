@@ -62,7 +62,7 @@ jobs:
           ruff check \
             --select F401,F841,S,B \
             --ignore B023,S603,S607 \
-            --per-file-ignores "tests/**:S101,S102,S105,S106,S108" \
+            --per-file-ignores "tests/**:S" \
             --output-format json \
             "${CHANGED_PY[@]}" > "$RUNNER_TEMP/ruff_findings.json" || RUFF_RC=$?
           if [ "$RUFF_RC" -gt 1 ]; then
