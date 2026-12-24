@@ -148,7 +148,7 @@ Evaluated in strict sequence; first violation denies immediately:
   - `ts`: ISO-8601 UTC timestamp (`...Z`).
   - `branch`: Git branch name (truncated to 128 chars; `"unknown"` fallback).
   - `source`: `"pre_tool_use"` | `"stop"` | `"pre_commit"` | `"ci"` | `"manual"`.
-  - `tool`: `"guard"` | `"spec"` | `"test_audit"`.
+  - `tool`: `"guard"` | `"spec"` | `"test_audit"` | `"review_pack"`.
   - `outcome`: `"pass"` | `"block"` | `"fail"`.
   - `codes`: mapping of sanitized `[RuleCode]` identifiers (`"unspecified"` fallback) to positive integer counts (never raw commands, paths, diffs, or secrets).
   - `model` *(optional)*: trimmed `RULE0_MODEL` tag (up to 128 chars; omitted when unset/blank).
