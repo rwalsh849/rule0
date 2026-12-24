@@ -630,10 +630,29 @@ def _render_managed_hook(hook_name: str) -> str:
         raise ValueError(f"Unsupported managed hook name: {hook_name}")
     return (
         "#!/usr/bin/env sh\n"
-        f"{MANAGED_HOOK_MARKER} v2\n"
+        f"{MANAGED_HOOK_MARKER} v3\n"
         "# Installed by `rule0 init` and refreshed by `rule0 sync`.\n"
         "set -eu\n\n"
         'REPO_ROOT="$(git rev-parse --show-toplevel)"\n'
+        'REPO_ROOT_PHYS="$(CDPATH= cd -- "$REPO_ROOT" 2>/dev/null && pwd -P || printf \'%s\' "$REPO_ROOT")"\n'
+        'COMMON_ROOT=""\n'
+        'COMMON_DIR="$(git -C "$REPO_ROOT" rev-parse --git-common-dir 2>/dev/null || true)"\n'
+        'if [ -n "$COMMON_DIR" ]; then\n'
+        '  case "$COMMON_DIR" in\n'
+        "    /*|[A-Za-z]:/*|[A-Za-z]:\\\\*)\n"
+        '      COMMON_GIT_ABS="$COMMON_DIR"\n'
+        "      ;;\n"
+        "    *)\n"
+        '      COMMON_GIT_ABS="$REPO_ROOT/$COMMON_DIR"\n'
+        "      ;;\n"
+        "  esac\n"
+        '  if [ -d "$COMMON_GIT_ABS" ]; then\n'
+        '    COMMON_CAND="$(CDPATH= cd -- "$COMMON_GIT_ABS/.." 2>/dev/null && pwd -P || true)"\n'
+        '    if [ -n "$COMMON_CAND" ] && [ "$COMMON_CAND" != "$REPO_ROOT" ] && [ "$COMMON_CAND" != "$REPO_ROOT_PHYS" ]; then\n'
+        '      COMMON_ROOT="$COMMON_CAND"\n'
+        "    fi\n"
+        "  fi\n"
+        "fi\n\n"
         "if command -v rule0 >/dev/null 2>&1; then\n"
         f"  exec rule0 guard {guard_args}\n"
         "fi\n\n"
@@ -644,6 +663,12 @@ def _render_managed_hook(hook_name: str) -> str:
         '  "$REPO_ROOT/.local_env/venv/Scripts/rule0.exe" \\\n'
         '  "$REPO_ROOT/backend/.venv/bin/rule0" \\\n'
         '  "$REPO_ROOT/backend/.venv/Scripts/rule0.exe" \\\n'
+        '  "${COMMON_ROOT:+$COMMON_ROOT/.venv/bin/rule0}" \\\n'
+        '  "${COMMON_ROOT:+$COMMON_ROOT/.venv/Scripts/rule0.exe}" \\\n'
+        '  "${COMMON_ROOT:+$COMMON_ROOT/.local_env/venv/bin/rule0}" \\\n'
+        '  "${COMMON_ROOT:+$COMMON_ROOT/.local_env/venv/Scripts/rule0.exe}" \\\n'
+        '  "${COMMON_ROOT:+$COMMON_ROOT/backend/.venv/bin/rule0}" \\\n'
+        '  "${COMMON_ROOT:+$COMMON_ROOT/backend/.venv/Scripts/rule0.exe}" \\\n'
         '  "${HOME:+$HOME/.local/bin/rule0}" \\\n'
         '  "/opt/homebrew/bin/rule0" \\\n'
         '  "/usr/local/bin/rule0"\n'
@@ -659,10 +684,16 @@ def _render_managed_hook(hook_name: str) -> str:
         '  "$REPO_ROOT/.local_env/venv/Scripts/python.exe" \\\n'
         '  "$REPO_ROOT/backend/.venv/bin/python" \\\n'
         '  "$REPO_ROOT/backend/.venv/Scripts/python.exe" \\\n'
+        '  "${COMMON_ROOT:+$COMMON_ROOT/.venv/bin/python}" \\\n'
+        '  "${COMMON_ROOT:+$COMMON_ROOT/.venv/Scripts/python.exe}" \\\n'
+        '  "${COMMON_ROOT:+$COMMON_ROOT/.local_env/venv/bin/python}" \\\n'
+        '  "${COMMON_ROOT:+$COMMON_ROOT/.local_env/venv/Scripts/python.exe}" \\\n'
+        '  "${COMMON_ROOT:+$COMMON_ROOT/backend/.venv/bin/python}" \\\n'
+        '  "${COMMON_ROOT:+$COMMON_ROOT/backend/.venv/Scripts/python.exe}" \\\n'
         '  "/opt/homebrew/bin/python3" \\\n'
         '  "/usr/local/bin/python3"\n'
         "do\n"
-        '  if [ -f "$py_cand" ] && [ -x "$py_cand" ]; then\n'
+        '  if [ -n "$py_cand" ] && [ -f "$py_cand" ] && [ -x "$py_cand" ]; then\n'
         f'    exec "$py_cand" -m rule0.cli guard {guard_args}\n'
         "  fi\n"
         "done\n\n"
