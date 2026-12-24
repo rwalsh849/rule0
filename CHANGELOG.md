@@ -2,6 +2,15 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
+## 1.0.2 (2026-12-23)
+
+- **Linked Git Worktree Venv Resolution in Managed Git Hooks (`rule0/cli.py`, `tests/test_cli.py` — closes #227):**
+  - Bumped `_render_managed_hook()` from `# rule0-managed-hook: v2` to `v3` so `rule0 sync` upgrades existing managed `pre-commit` / `pre-push` hooks automatically.
+  - Resolved the primary checkout root (`COMMON_ROOT`) via `git -C "$REPO_ROOT" rev-parse --git-common-dir` in POSIX `sh` (`set -eu`, safe across macOS, Linux, Windows Git Bash, and paths with spaces), probing worktree-local venvs first and primary-repo venvs second before falling back to `$HOME/.local/bin` and system Python.
+
+### Upgrade Notes
+- **Drop-in patch release (`1.0.1` → `1.0.2`):** Zero breaking changes. Upgrade via `pip install -U "rule0==1.0.2" && rule0 sync --repo-root . --show-upgrade-notes` (or `pip install -U "rule0[sdid]==1.0.2"` / `git -C .rule0 checkout v1.0.2`). Running `rule0 sync` automatically refreshes existing `v2` managed Git hooks to `v3` for seamless linked-worktree execution.
+
 ## 1.0.1 (2026-12-23)
 
 - **PyPI Packaging Fix, `rule0[sdid]` Extra & Companion Rename (`pyproject.toml`, `scripts/rule0_self_checks.py`, `.github/workflows/release.yml`, `.github/workflows/ci.yml`, `action.yml`, `rule0/cli.py`, `README.md`, `HARNESS_INTEGRATION.md`, `tests/test_self_checks.py`):**
