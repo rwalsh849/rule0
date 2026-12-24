@@ -34,7 +34,7 @@
 | ID | Title | Status | Owner Node | Tier | Schemas | Decisions | Contracts |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | `CAP-001` | Fail-Closed Config & Manifest Validation | `active` | `config_core` | `core` | spec/schemas/rule0_config.schema.json | DEC-001, DEC-002, DEC-004, DEC-006, DEC-011, DEC-016, DEC-017, DEC-018, DEC-021, DEC-022 | spec/contracts/CONTRACT-001-plugin-security.md |
-| `CAP-002` | Rule 0 AST/Diff Guard, Air-Gap & Non-Intrusive Advisor | `active` | `guard_engine` | `service` | spec/schemas/rule0_config.schema.json | DEC-001, DEC-002, DEC-003, DEC-004, DEC-005, DEC-006, DEC-010, DEC-013, DEC-014, DEC-015, DEC-016, DEC-017, DEC-018, DEC-020 | spec/contracts/CONTRACT-001-plugin-security.md, spec/contracts/CONTRACT-002-release-and-upgrade.md, spec/contracts/CONTRACT-003-ast-invariants.md, spec/contracts/CONTRACT-004-hook-protocols.md |
+| `CAP-002` | Rule 0 AST/Diff Guard, Air-Gap & Non-Intrusive Advisor | `active` | `guard_engine` | `service` | spec/schemas/rule0_config.schema.json | DEC-001, DEC-002, DEC-003, DEC-004, DEC-005, DEC-006, DEC-010, DEC-013, DEC-014, DEC-015, DEC-016, DEC-017, DEC-018, DEC-020, DEC-023 | spec/contracts/CONTRACT-001-plugin-security.md, spec/contracts/CONTRACT-002-release-and-upgrade.md, spec/contracts/CONTRACT-003-ast-invariants.md, spec/contracts/CONTRACT-004-hook-protocols.md |
 | `CAP-005` | Pluggable Multi-Worker Issue Tracker & Work Queue | `active` | `queue_tracker` | `service` | spec/schemas/issue_record.schema.json, spec/schemas/rule0_config.schema.json | DEC-001, DEC-004, DEC-006, DEC-015, DEC-020 | spec/contracts/CONTRACT-001-plugin-security.md |
 | `CAP-006` | Rolling `--no-ff` Integration Train Orchestrator | `active` | `train_engine` | `service` | spec/schemas/rule0_config.schema.json | DEC-001, DEC-004, DEC-017 | - |
 | `CAP-007` | Safe Worktree Lifecycle & Session Bootstrap | `active` | `worktree_runtime` | `runtime` | spec/schemas/rule0_config.schema.json | DEC-001, DEC-004, DEC-006 | spec/contracts/CONTRACT-002-release-and-upgrade.md |
@@ -67,6 +67,7 @@
 | `DEC-020` | PreToolUse --context-for Gate, All-Issue-Type Queue Context Injection & --reopen-triggers Export | `accepted` | CAP-002, CAP-005 | doc:spec/capabilities/CAP-002.md, doc:spec/capabilities/CAP-005.md, doc:spec/contracts/CONTRACT-004-hook-protocols.md, doc:spec/schemas/rule0_config.schema.json, issue:197, pr:198, pr:199, test:tests/test_spec_dec_020.py | Antigravity or Claude Code adds native PreToolUse non-blocking context injection across all file-editing tools without requiring a 1-bounce receipt gate; Cross-language or multi-repo issue trackers require asynchronous background --context-for resolution beyond local subprocess calls in queue create |
 | `DEC-021` | Pure-Stdlib Rule0Plugin Extension Seam, Dual Plugin Discovery & Top-Level plugins Config Passthrough | `accepted` | CAP-001 | doc:spec/architecture/system_graph.json, doc:spec/capabilities/CAP-001.md, doc:spec/contracts/CONTRACT-001-plugin-security.md, doc:spec/schemas/rule0_config.schema.json, issue:211, issue:216, test:tests/test_plugins.py | External plugins require asynchronous or parallel execution ordering guarantees (explicit priority weights or dependency ordering between multiple co-installed plugins) beyond deterministic alphabetical discovery; A non-Python plugin host protocol (JSON-RPC over stdin/stdout) is required so compiled Rust/Go/TypeScript extensions can participate in Rule0Plugin hooks without a Python shim |
 | `DEC-022` | IP-Safe Engineering Assurance Brief (`rule0 assurance-brief`) & Optional `Rule0Plugin.on_assurance_brief` Composition Seam | `accepted` | CAP-001 | doc:spec/capabilities/CAP-001.md, doc:spec/decisions/DEC-021.md, issue:231, test:tests/test_assurance_brief.py | Multiple third-party assurance plugins need deterministic section-ordering priorities or schema versioning beyond alphabetical plugin-name ordering; External compliance consumers require signed attestation envelopes (e.g., DSSE / in-toto) in addition to SHA-256 commitment hashes |
+| `DEC-023` | Read-Only Process Drift & Exemption/Friction Harvest Audit | `provisional` | CAP-002 | doc:spec/capabilities/CAP-002.md, doc:spec/decisions/DEC-003.md, doc:spec/decisions/DEC-010.md, issue:244 | Clustered # rule0-ok: normalization produces >10% false groupings across real consumer repositories, requiring structured rule-code tags or configurable reason maps; Multi-repository governance teams require cross-repo metadata bundle aggregation beyond single-repository read-only harvest outputs |
 
 ### Decision Lineage & Operating Envelopes
 
@@ -75,6 +76,7 @@
 | `DEC-020` | DEC-015, DEC-016 | - | - |
 | `DEC-021` | DEC-001, DEC-002, DEC-004, DEC-006 | - | - |
 | `DEC-022` | DEC-021 | - | - |
+| `DEC-023` | DEC-003, DEC-010 | - | - |
 
 ### Decision Alternatives & Tradeoffs
 
@@ -85,6 +87,8 @@
 | `DEC-021` | Pure-stdlib Rule0Plugin base class + importlib.metadata.entry_points('rule0.plugins') + repo-confined rule0.plugin_modules + top-level plugins config passthrough | `selected` | Zero third-party dependencies, 0s startup when unused, works identically for pip-installed wheels and zero-install Git submodules, and eliminates lockstep config releases | - |
 | `DEC-022` | Keep assurance briefs exclusively inside `rule0-sdid` with no `rule0` CLI or plugin seam | `rejected` | Zero code in `rule0`, but Level-1 `rule0` users get no IP-safe engineering assurance brief and paired `rule0 + rule0-sdid` users cannot generate one unified brief. | Violates clean Level-1 standalone value and `DEC-021` plugin-seam composition. |
 | `DEC-022` | Add standalone allowlist-only `rule0 assurance-brief` in `rule0` core + optional `Rule0Plugin.on_assurance_brief()` hook | `selected` | Keeps `rule0` core 100% pure-stdlib and decoupled from SDID while automatically composing `rule0-sdid`'s requirements/safety/eval assurance metrics when installed. | - |
+| `DEC-023` | Add a separate top-level subcommand (rule0 process-drift) with independent file walkers and telemetry parsers | `rejected` | Cleanly isolated entrypoint, but splits operator discovery across three overlapping read-only tools (--advise, stats, and a third CLI) and duplicates AST scanning. | Violates single-surface pull-based discovery (DEC-003) and adds redundant CLI/walker surface. |
+| `DEC-023` | Extend read-only rule0 guard --advise and rule0 stats with metadata-only Exemption & Config Drift Inventory + optional Rule0Plugin.on_advise() composition + cadence-triggered skills/process-drift-audit/SKILL.md | `selected` | Reuses existing AST cache, config loader, friction telemetry (DEC-010), and Rule0Plugin seam (DEC-021) with zero hot-path overhead and zero rule0 <-> sdid coupling. | - |
 
 ## Pending Decisions & Open Questions
 
@@ -169,6 +173,10 @@
 | `DEC-022` | `accepted` | Never break existing third-party `Rule0Plugin` subclasses that do not override `on_assurance_brief()` (base method MUST default to returning `None`) |
 | `DEC-022` | `accepted` | Never import `sdid` or parse `spec/` directly inside `rule0` core (`rule0/cli.py`, `rule0/plugins.py`, `rule0/guard.py`) — compose optional requirements/safety/eval sections strictly through `Rule0Plugin.on_assurance_brief()` |
 | `DEC-022` | `accepted` | Never leak repository file paths, source snippets, `rule0-ok` inline comments, or private URLs into `public` or `partner` assurance briefs |
+| `DEC-023` | `provisional` | Never auto-modify .agents/rule0.json flags, ratchet_caps, or inline # rule0-ok: annotations without explicit human sign-off |
+| `DEC-023` | `provisional` | Never emit process-drift or exemption-harvest advisories on --check, --check-diff, pre-commit, pre-push, or CI hot paths (strictly pull-based per DEC-003) |
+| `DEC-023` | `provisional` | Never export source snippets, file contents, private paths, credentials, or consumer repository names in harvest outputs (strictly metadata-only: counts, rule codes, normalized reasons, config keys, and ADR IDs) |
+| `DEC-023` | `provisional` | Never statically import sdid or parse spec/ inside rule0 core for reopen_triggers or SDID config drift (compose strictly via Rule0Plugin.on_advise or sdid spec --reopen-triggers) |
 
 ## Historical PR / Issue Reconstruction Traceability
 
@@ -200,6 +208,7 @@
 | `issue` | `216` | CAP-001 | DEC-021 |
 | `issue` | `231` | CAP-001 | DEC-022 |
 | `issue` | `239` | CAP-001 | - |
+| `issue` | `244` | CAP-002 | DEC-023 |
 | `issue` | `35` | CAP-002 | - |
 | `issue` | `37` | CAP-006 | - |
 | `issue` | `38` | CAP-002 | - |
