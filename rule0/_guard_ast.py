@@ -705,6 +705,8 @@ def scan_python_file(
     runtime_airgap: List[Dict[str, Any]] = []
     inline_vocabs: List[Dict[str, Any]] = []
     subprocess_timeouts: List[Dict[str, Any]] = []
+    magic_numbers: List[Dict[str, Any]] = []
+    unguarded_env_casts: List[Dict[str, Any]] = []
 
     parent_map: Dict[ast.AST, ast.AST] = {}
     for pnode in ast.walk(tree):
@@ -876,6 +878,15 @@ def scan_python_file(
                 if not has_kwargs_unpack and missing_timeout and not has_rule0_ok(lines, node.lineno):
                     subprocess_timeouts.append({"file": rel_posix, "line": node.lineno, "call": call_label})
 
+    if in_strict_src and r0.check_magic_numbers_in_diff:
+        magic_numbers, unguarded_env_casts = _scan_magic_numbers_and_env_casts(
+            tree,
+            lines=lines,
+            rel_posix=rel_posix,
+            parent_map=parent_map,
+            exempt_literals=r0.magic_number_exempt_literals,
+        )
+
     return {
         "broad": broad,
         "data_swallow": data_swallow,
@@ -885,4 +896,202 @@ def scan_python_file(
         "runtime_airgap": runtime_airgap,
         "inline_vocabs": inline_vocabs,
         "subprocess_timeouts": subprocess_timeouts,
+        "magic_numbers": magic_numbers,
+        "unguarded_env_casts": unguarded_env_casts,
     }
+
+
+_UPPER_CONST_RE = re.compile(r"^_?[A-Z][A-Z0-9_]*$")
+_ENUM_BASE_SUFFIXES: Tuple[str, ...] = ("Enum", "Flag")
+
+
+def _is_enum_class(cls_node: ast.ClassDef) -> bool:
+    for base in cls_node.bases:
+        if isinstance(base, ast.Name) and base.id.endswith(_ENUM_BASE_SUFFIXES):
+            return True
+        if isinstance(base, ast.Attribute) and base.attr.endswith(_ENUM_BASE_SUFFIXES):
+            return True
+    return False
+
+
+def _is_named_upper_const_assign(stmt: ast.AST, parent_map: Dict[ast.AST, ast.AST]) -> bool:
+    parent = parent_map.get(stmt)
+    if not isinstance(parent, (ast.Module, ast.ClassDef)):
+        return False
+    if isinstance(stmt, ast.Assign):
+        return bool(stmt.targets) and all(
+            isinstance(t, ast.Name) and bool(_UPPER_CONST_RE.fullmatch(t.id)) for t in stmt.targets
+        )
+    if isinstance(stmt, ast.AnnAssign):
+        return isinstance(stmt.target, ast.Name) and bool(_UPPER_CONST_RE.fullmatch(stmt.target.id))
+    return False
+
+
+def _is_inside_exempt_const_or_enum(node: ast.AST, parent_map: Dict[ast.AST, ast.AST]) -> bool:
+    cur: Optional[ast.AST] = node
+    while cur is not None:
+        if isinstance(cur, (ast.Assign, ast.AnnAssign)) and _is_named_upper_const_assign(cur, parent_map):
+            return True
+        if isinstance(cur, ast.ClassDef) and _is_enum_class(cur):
+            return True
+        cur = parent_map.get(cur)
+    return False
+
+
+def _collect_os_env_aliases(tree: ast.AST) -> Tuple[Set[str], Set[str]]:
+    os_aliases: Set[str] = {"os"}
+    getenv_aliases: Set[str] = set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Import):
+            for alias in n.names:
+                if alias.name == "os":
+                    os_aliases.add(alias.asname or "os")
+        elif isinstance(n, ast.ImportFrom) and n.module == "os":
+            for alias in n.names:
+                if alias.name == "getenv":
+                    getenv_aliases.add(alias.asname or "getenv")
+    return os_aliases, getenv_aliases
+
+
+def _is_env_lookup_expr(expr: ast.AST, os_aliases: Set[str], getenv_aliases: Set[str]) -> bool:
+    if isinstance(expr, ast.Call):
+        fn = expr.func
+        if isinstance(fn, ast.Name) and fn.id in getenv_aliases:
+            return True
+        if isinstance(fn, ast.Attribute):
+            if fn.attr == "getenv" and isinstance(fn.value, ast.Name) and fn.value.id in os_aliases:
+                return True
+            if (
+                fn.attr == "get"
+                and isinstance(fn.value, ast.Attribute)
+                and fn.value.attr == "environ"
+                and isinstance(fn.value.value, ast.Name)
+                and fn.value.value.id in os_aliases
+            ):
+                return True
+    if (
+        isinstance(expr, ast.Subscript)
+        and isinstance(expr.value, ast.Attribute)
+        and expr.value.attr == "environ"
+        and isinstance(expr.value.value, ast.Name)
+        and expr.value.value.id in os_aliases
+    ):
+        return True
+    return False
+
+
+def _is_env_cast_clamped_or_validated(call_node: ast.Call, parent_map: Dict[ast.AST, ast.AST]) -> bool:
+    # 1. Directly wrapped inside min(...) / max(...) clamping expression
+    cur: Optional[ast.AST] = parent_map.get(call_node)
+    depth = 0
+    while cur is not None and depth < 4:
+        if isinstance(cur, ast.Call) and isinstance(cur.func, ast.Name) and cur.func.id in ("min", "max"):
+            return True
+        if isinstance(cur, ast.stmt):
+            break
+        cur = parent_map.get(cur)
+        depth += 1
+
+    # 2. Assigned to a variable validated/clamped in the immediately following sibling statements
+    stmt: Optional[ast.AST] = call_node
+    while stmt is not None and not isinstance(stmt, ast.stmt):
+        stmt = parent_map.get(stmt)
+    if stmt is None:
+        return False
+    assigned_name: Optional[str] = None
+    if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
+        assigned_name = stmt.targets[0].id
+    elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+        assigned_name = stmt.target.id
+    if not assigned_name:
+        return False
+
+    block_owner = parent_map.get(stmt)
+    if block_owner is None:
+        return False
+    body_lists: List[Sequence[ast.stmt]] = []
+    for attr in ("body", "orelse", "finalbody"):
+        seq = getattr(block_owner, attr, None)
+        if isinstance(seq, list):
+            body_lists.append(seq)
+    siblings: Optional[Sequence[ast.stmt]] = None
+    stmt_idx = -1
+    for seq in body_lists:
+        for i, item in enumerate(seq):
+            if item is stmt:
+                siblings = seq
+                stmt_idx = i
+                break
+        if siblings is not None:
+            break
+    if siblings is None:
+        return False
+
+    for follow in siblings[stmt_idx + 1 : stmt_idx + 7]:
+        refs_var = any(isinstance(sub, ast.Name) and sub.id == assigned_name for sub in ast.walk(follow))
+        if not refs_var:
+            continue
+        has_bound_check = any(
+            isinstance(sub, ast.Compare)
+            and any(isinstance(op, (ast.Lt, ast.LtE, ast.Gt, ast.GtE)) for op in sub.ops)
+            for sub in ast.walk(follow)
+        )
+        has_clamp = any(
+            isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name) and sub.func.id in ("min", "max")
+            for sub in ast.walk(follow)
+        )
+        if has_bound_check or has_clamp:
+            return True
+    return False
+
+
+def _scan_magic_numbers_and_env_casts(
+    tree: ast.AST,
+    *,
+    lines: Sequence[str],
+    rel_posix: str,
+    parent_map: Dict[ast.AST, ast.AST],
+    exempt_literals: Sequence[int | float],
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    exempt_set = {float(v) for v in exempt_literals}
+    os_aliases, getenv_aliases = _collect_os_env_aliases(tree)
+    magic_numbers: List[Dict[str, Any]] = []
+    unguarded_env_casts: List[Dict[str, Any]] = []
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub) and isinstance(node.operand, ast.Constant):
+            raw_val = node.operand.value
+            if isinstance(raw_val, (int, float)) and not isinstance(raw_val, bool):
+                signed_val = -raw_val
+                if (
+                    float(signed_val) not in exempt_set
+                    and not _is_inside_exempt_const_or_enum(node, parent_map)
+                    and not has_rule0_ok(lines, node.lineno)
+                ):
+                    magic_numbers.append({"file": rel_posix, "line": node.lineno, "value": repr(signed_val)})
+        elif isinstance(node, ast.Constant):
+            val = node.value
+            if isinstance(val, (int, float)) and not isinstance(val, bool):
+                parent = parent_map.get(node)
+                if isinstance(parent, ast.UnaryOp) and isinstance(parent.op, ast.USub) and parent.operand is node:
+                    continue
+                if (
+                    float(val) not in exempt_set
+                    and not _is_inside_exempt_const_or_enum(node, parent_map)
+                    and not has_rule0_ok(lines, node.lineno)
+                ):
+                    magic_numbers.append({"file": rel_posix, "line": node.lineno, "value": repr(val)})
+        elif isinstance(node, ast.Call):
+            if (
+                isinstance(node.func, ast.Name)
+                and node.func.id in ("int", "float")
+                and node.args
+                and _is_env_lookup_expr(node.args[0], os_aliases, getenv_aliases)
+                and not _is_env_cast_clamped_or_validated(node, parent_map)
+                and not has_rule0_ok(lines, node.lineno)
+            ):
+                unguarded_env_casts.append(
+                    {"file": rel_posix, "line": node.lineno, "expr": f"{node.func.id}(os.getenv(...))"}
+                )
+
+    return magic_numbers, unguarded_env_casts

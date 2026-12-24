@@ -81,6 +81,8 @@ DEFAULT_FORBIDDEN_RUNTIME_PREFIXES: Tuple[str, ...] = (
     "docs/agents/",
 )
 
+DEFAULT_MAGIC_NUMBER_EXEMPT_LITERALS: Tuple[int | float, ...] = (-1, 0, 1, 2, 100)
+
 VALID_RATCHET_CATEGORIES: Tuple[str, ...] = (
     "broad_except",
     "silent_swallower",
@@ -177,6 +179,8 @@ class Rule0Config:
     min_python_version: Tuple[int, int] = (3, 12)
     check_inline_vocab_in_diff: bool = False
     inline_vocab_min_items: int = 12
+    check_magic_numbers_in_diff: bool = False
+    magic_number_exempt_literals: Tuple[int | float, ...] = DEFAULT_MAGIC_NUMBER_EXEMPT_LITERALS
     enforce_pr_integration_guard: bool = True
     enforce_dependabot_gate: bool = True
     enforce_cross_repo_leak_guard: bool = True
@@ -378,6 +382,8 @@ _KNOWN_RULE0_KEYS = frozenset(
         "min_python_version",
         "check_inline_vocab_in_diff",
         "inline_vocab_min_items",
+        "check_magic_numbers_in_diff",
+        "magic_number_exempt_literals",
         "enforce_pr_integration_guard",
         "enforce_dependabot_gate",
         "enforce_cross_repo_leak_guard",
@@ -638,6 +644,23 @@ def _parse_plugins_section(raw: Mapping[str, Any]) -> Dict[str, Dict[str, Any]]:
     return out
 
 
+def _parse_numeric_literal_tuple(value: Any, field_name: str) -> Tuple[int | float, ...]:
+    if not isinstance(value, list):
+        raise ConfigError(f"{field_name} must be a list of finite numbers, got {type(value).__name__}")
+    out: List[int | float] = []
+    seen: set[float] = set()
+    for idx, item in enumerate(value):
+        if isinstance(item, bool) or not isinstance(item, (int, float)):
+            raise ConfigError(f"{field_name}[{idx}] must be a finite int or float, got {item!r}")
+        if not math.isfinite(float(item)):
+            raise ConfigError(f"{field_name}[{idx}] must be finite, got {item!r}")
+        key = float(item)
+        if key not in seen:
+            seen.add(key)
+            out.append(item)
+    return tuple(out)
+
+
 def _parse_rule0_section(raw: Mapping[str, Any]) -> Rule0Config:
     _reject_unknown_keys(raw, _KNOWN_RULE0_KEYS, "rule0")
     defaults = Rule0Config()
@@ -724,6 +747,16 @@ def _parse_rule0_section(raw: Mapping[str, Any]) -> Rule0Config:
         inline_vocab_min_items=_require_int(raw["inline_vocab_min_items"], "rule0.inline_vocab_min_items", minimum=2)
         if "inline_vocab_min_items" in raw
         else defaults.inline_vocab_min_items,
+        check_magic_numbers_in_diff=_require_bool(
+            raw["check_magic_numbers_in_diff"], "rule0.check_magic_numbers_in_diff"
+        )
+        if "check_magic_numbers_in_diff" in raw
+        else defaults.check_magic_numbers_in_diff,
+        magic_number_exempt_literals=_parse_numeric_literal_tuple(
+            raw["magic_number_exempt_literals"], "rule0.magic_number_exempt_literals"
+        )
+        if "magic_number_exempt_literals" in raw
+        else defaults.magic_number_exempt_literals,
         enforce_pr_integration_guard=_require_bool(
             raw["enforce_pr_integration_guard"], "rule0.enforce_pr_integration_guard"
         )

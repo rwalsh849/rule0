@@ -78,6 +78,7 @@ Defines the exact, implementation-independent semantics of Rule 0 structural AST
 
 - **`max_module_lines` (opt-in, integer >= 50 or `null`):** Any source file in `rule0.strict_src_dirs` exceeding `rule0.max_module_lines` fails closed.
 - **`check_inline_vocab_in_diff` (opt-in, default `false`):** Flags assignments of literal sets/lists/tuples/dicts (or `frozenset`/`set`/`tuple`/`list` wrappers around literals) containing at least `rule0.inline_vocab_min_items` (default `12`) strings matching `^[A-Za-z][A-Za-z0-9 '&-]{1,40}$`.
+- **`check_magic_numbers_in_diff` (opt-in, default `false`):** Flags newly added bare non-trivial numeric literals (`[Diff MagicNumber]`) and unguarded `int(os.getenv(...))` / `float(os.getenv(...))` / `os.environ` numeric casts (`[Diff UnguardedEnvCast]`) on touched diff lines under `rule0.strict_src_dirs`, exempting `rule0.magic_number_exempt_literals` (default `[-1, 0, 1, 2, 100]`), booleans, named `UPPER_CASE` module/class constants, `Enum`/`Flag` members, range-clamped/validated env casts, test files, and `# rule0-ok:` annotated lines.
 
 ## Import-DAG Resolution (`system_graph.json`)
 
