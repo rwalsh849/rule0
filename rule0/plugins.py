@@ -29,6 +29,7 @@ __all__ = [
     "register_builtin_plugin_factory",
     "resolve_plugin_spec_cli",
     "run_plugin_advise",
+    "run_plugin_assurance_brief",
     "run_plugin_checks",
     "run_plugin_diff_checks",
     "run_plugin_mutation_tests",

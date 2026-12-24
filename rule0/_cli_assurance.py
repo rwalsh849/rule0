@@ -78,6 +78,7 @@ def _git_working_tree_status(root: Path) -> Tuple[bool, bool, Optional[str]]:
 
 
 def _has_git_hooks(root: Path) -> bool:
+    configured_hooks = False
     try:
         hp = subprocess.run(
             ["git", "-C", str(root), "config", "--get", "core.hooksPath"],
@@ -86,10 +87,11 @@ def _has_git_hooks(root: Path) -> bool:
             check=False,
             timeout=10.0,
         )
-        if hp.returncode == 0 and hp.stdout.strip():
-            return True
+        configured_hooks = hp.returncode == 0 and bool(hp.stdout.strip())
     except (OSError, subprocess.SubprocessError):
-        pass
+        configured_hooks = False
+    if configured_hooks:
+        return True
     hooks_dir = root / ".git" / "hooks"
     return (hooks_dir / "pre-commit").is_file() or (hooks_dir / "pre-push").is_file()
 
