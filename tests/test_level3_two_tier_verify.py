@@ -15,7 +15,7 @@ from rule0._guard_test_selection import select_affected_test_files
 from rule0.cli import main as cli_main, run_verify
 from rule0.config import ConfigError, load_config
 from rule0.guard import audit_diff_rule0_invariants, handle_hook_payload, main as guard_main
-from rule0.test_audit import main as test_audit_main
+from rule0.test_audit import main as audit_main
 from tests._sdid_test_helper import ensure_sdid_plugin_registered
 
 if not ensure_sdid_plugin_registered():
@@ -155,7 +155,7 @@ class TestAffectedByDiffAndWorkerVerifyTier(unittest.TestCase):
             self.assertEqual(rep_cold["tests"]["tests_run"], 2)
 
             # 4. CLI `test_audit --run-unittest --affected-by-diff --base-ref main` succeeds
-            rc = test_audit_main(["--repo-root", str(root), "--run-unittest", "--affected-by-diff", "--base-ref", "main"])
+            rc = audit_main(["--repo-root", str(root), "--run-unittest", "--affected-by-diff", "--base-ref", "main"])
             self.assertEqual(rc, 0)
 
     def test_shared_helper_change_and_missing_base_ref_fail_closed(self) -> None:
@@ -165,7 +165,7 @@ class TestAffectedByDiffAndWorkerVerifyTier(unittest.TestCase):
             _git(root, "checkout", "-b", "feat/helper-edit")
 
             # Missing --base-ref on --affected-by-diff fails closed with exit 1
-            rc_missing = test_audit_main(["--repo-root", str(root), "--affected-by-diff"])
+            rc_missing = audit_main(["--repo-root", str(root), "--affected-by-diff"])
             self.assertNotEqual(rc_missing, 0)
 
             # Editing tests/helpers.py triggers fail-closed full-suite fallback
@@ -224,7 +224,7 @@ class TestAffectedByDiffAndWorkerVerifyTier(unittest.TestCase):
                 "from mypkg.math_core import double\n\ndef compute(x: int) -> int:\n    return (double(x) + 1)\n",
                 encoding="utf-8",
             )
-            rc_nested = test_audit_main(["--repo-root", str(root), "--run-unittest", "--affected-by-diff", "--base-ref", "main"])
+            rc_nested = audit_main(["--repo-root", str(root), "--run-unittest", "--affected-by-diff", "--base-ref", "main"])
             self.assertEqual(rc_nested, 0)
 
             # 5. Deleting math_core.py selects tests/test_service.py + tests/unit/test_sub.py (reverse-import) + tests/test_dynamic.py (dynamic-import fail-closed seed)
