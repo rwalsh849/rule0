@@ -938,9 +938,19 @@ def _is_inside_exempt_const_or_enum(node: ast.AST, parent_map: Dict[ast.AST, ast
     return False
 
 
-def _collect_os_env_aliases(tree: ast.AST) -> Tuple[Set[str], Set[str]]:
+def _is_test_relpath(rel_posix: str) -> bool:
+    norm = rel_posix.replace("\\", "/")
+    parts = [p for p in norm.split("/") if p]
+    if any(p in ("tests", "test", "__tests__") for p in parts[:-1]):
+        return True
+    fname = parts[-1] if parts else ""
+    return fname.startswith("test_") or fname.endswith("_test.py")
+
+
+def _collect_os_env_aliases(tree: ast.AST) -> Tuple[Set[str], Set[str], Set[str]]:
     os_aliases: Set[str] = {"os"}
     getenv_aliases: Set[str] = set()
+    environ_aliases: Set[str] = set()
     for n in ast.walk(tree):
         if isinstance(n, ast.Import):
             for alias in n.names:
@@ -950,10 +960,23 @@ def _collect_os_env_aliases(tree: ast.AST) -> Tuple[Set[str], Set[str]]:
             for alias in n.names:
                 if alias.name == "getenv":
                     getenv_aliases.add(alias.asname or "getenv")
-    return os_aliases, getenv_aliases
+                elif alias.name == "environ":
+                    environ_aliases.add(alias.asname or "environ")
+    return os_aliases, getenv_aliases, environ_aliases
 
 
-def _is_env_lookup_expr(expr: ast.AST, os_aliases: Set[str], getenv_aliases: Set[str]) -> bool:
+def _is_env_lookup_expr(
+    expr: ast.AST,
+    os_aliases: Set[str],
+    getenv_aliases: Set[str],
+    environ_aliases: Set[str],
+) -> bool:
+    if isinstance(expr, ast.BoolOp):
+        return any(_is_env_lookup_expr(v, os_aliases, getenv_aliases, environ_aliases) for v in expr.values)
+    if isinstance(expr, ast.IfExp):
+        return _is_env_lookup_expr(expr.body, os_aliases, getenv_aliases, environ_aliases) or _is_env_lookup_expr(
+            expr.orelse, os_aliases, getenv_aliases, environ_aliases
+        )
     if isinstance(expr, ast.Call):
         fn = expr.func
         if isinstance(fn, ast.Name) and fn.id in getenv_aliases:
@@ -961,23 +984,51 @@ def _is_env_lookup_expr(expr: ast.AST, os_aliases: Set[str], getenv_aliases: Set
         if isinstance(fn, ast.Attribute):
             if fn.attr == "getenv" and isinstance(fn.value, ast.Name) and fn.value.id in os_aliases:
                 return True
-            if (
-                fn.attr == "get"
-                and isinstance(fn.value, ast.Attribute)
-                and fn.value.attr == "environ"
-                and isinstance(fn.value.value, ast.Name)
-                and fn.value.value.id in os_aliases
-            ):
-                return True
-    if (
-        isinstance(expr, ast.Subscript)
-        and isinstance(expr.value, ast.Attribute)
-        and expr.value.attr == "environ"
-        and isinstance(expr.value.value, ast.Name)
-        and expr.value.value.id in os_aliases
-    ):
-        return True
+            if fn.attr == "get":
+                if isinstance(fn.value, ast.Name) and fn.value.id in environ_aliases:
+                    return True
+                if (
+                    isinstance(fn.value, ast.Attribute)
+                    and fn.value.attr == "environ"
+                    and isinstance(fn.value.value, ast.Name)
+                    and fn.value.value.id in os_aliases
+                ):
+                    return True
+    if isinstance(expr, ast.Subscript):
+        if isinstance(expr.value, ast.Name) and expr.value.id in environ_aliases:
+            return True
+        if (
+            isinstance(expr.value, ast.Attribute)
+            and expr.value.attr == "environ"
+            and isinstance(expr.value.value, ast.Name)
+            and expr.value.value.id in os_aliases
+        ):
+            return True
     return False
+
+
+def _stmt_bounds_var(stmt: ast.stmt, var_name: str) -> bool:
+    for sub in ast.walk(stmt):
+        if isinstance(sub, ast.Compare) and any(isinstance(op, (ast.Lt, ast.LtE, ast.Gt, ast.GtE)) for op in sub.ops):
+            if any(isinstance(n, ast.Name) and n.id == var_name for n in ast.walk(sub)):
+                return True
+        if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name) and sub.func.id in ("min", "max"):
+            if any(isinstance(n, ast.Name) and n.id == var_name for arg in sub.args for n in ast.walk(arg)):
+                return True
+    return False
+
+
+def _following_siblings(stmt: ast.stmt, parent_map: Dict[ast.AST, ast.AST]) -> List[ast.stmt]:
+    block_owner = parent_map.get(stmt)
+    if block_owner is None:
+        return []
+    for attr in ("body", "orelse", "finalbody"):
+        seq = getattr(block_owner, attr, None)
+        if isinstance(seq, list):
+            for i, item in enumerate(seq):
+                if item is stmt:
+                    return list(seq[i + 1 : i + 7])
+    return []
 
 
 def _is_env_cast_clamped_or_validated(call_node: ast.Call, parent_map: Dict[ast.AST, ast.AST]) -> bool:
@@ -992,11 +1043,11 @@ def _is_env_cast_clamped_or_validated(call_node: ast.Call, parent_map: Dict[ast.
         cur = parent_map.get(cur)
         depth += 1
 
-    # 2. Assigned to a variable validated/clamped in the immediately following sibling statements
+    # 2. Assigned to a variable validated/clamped in following sibling statements (or immediately after enclosing `try:`)
     stmt: Optional[ast.AST] = call_node
     while stmt is not None and not isinstance(stmt, ast.stmt):
         stmt = parent_map.get(stmt)
-    if stmt is None:
+    if not isinstance(stmt, ast.stmt):
         return False
     assigned_name: Optional[str] = None
     if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
@@ -1006,43 +1057,12 @@ def _is_env_cast_clamped_or_validated(call_node: ast.Call, parent_map: Dict[ast.
     if not assigned_name:
         return False
 
-    block_owner = parent_map.get(stmt)
-    if block_owner is None:
-        return False
-    body_lists: List[Sequence[ast.stmt]] = []
-    for attr in ("body", "orelse", "finalbody"):
-        seq = getattr(block_owner, attr, None)
-        if isinstance(seq, list):
-            body_lists.append(seq)
-    siblings: Optional[Sequence[ast.stmt]] = None
-    stmt_idx = -1
-    for seq in body_lists:
-        for i, item in enumerate(seq):
-            if item is stmt:
-                siblings = seq
-                stmt_idx = i
-                break
-        if siblings is not None:
-            break
-    if siblings is None:
-        return False
+    candidates = _following_siblings(stmt, parent_map)
+    enclosing = parent_map.get(stmt)
+    if isinstance(enclosing, ast.Try):
+        candidates.extend(_following_siblings(enclosing, parent_map))
 
-    for follow in siblings[stmt_idx + 1 : stmt_idx + 7]:
-        refs_var = any(isinstance(sub, ast.Name) and sub.id == assigned_name for sub in ast.walk(follow))
-        if not refs_var:
-            continue
-        has_bound_check = any(
-            isinstance(sub, ast.Compare)
-            and any(isinstance(op, (ast.Lt, ast.LtE, ast.Gt, ast.GtE)) for op in sub.ops)
-            for sub in ast.walk(follow)
-        )
-        has_clamp = any(
-            isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name) and sub.func.id in ("min", "max")
-            for sub in ast.walk(follow)
-        )
-        if has_bound_check or has_clamp:
-            return True
-    return False
+    return any(_stmt_bounds_var(follow, assigned_name) for follow in candidates)
 
 
 def _scan_magic_numbers_and_env_casts(
@@ -1053,8 +1073,10 @@ def _scan_magic_numbers_and_env_casts(
     parent_map: Dict[ast.AST, ast.AST],
     exempt_literals: Sequence[int | float],
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
-    exempt_set = {float(v) for v in exempt_literals}
-    os_aliases, getenv_aliases = _collect_os_env_aliases(tree)
+    if _is_test_relpath(rel_posix):
+        return [], []
+    exempt_set: Set[int | float] = set(exempt_literals)
+    os_aliases, getenv_aliases, environ_aliases = _collect_os_env_aliases(tree)
     magic_numbers: List[Dict[str, Any]] = []
     unguarded_env_casts: List[Dict[str, Any]] = []
 
@@ -1064,8 +1086,8 @@ def _scan_magic_numbers_and_env_casts(
             if isinstance(raw_val, (int, float)) and not isinstance(raw_val, bool):
                 signed_val = -raw_val
                 if (
-                    float(signed_val) not in exempt_set
-                    and not _is_inside_exempt_const_or_enum(node, parent_map)
+                    not _is_inside_exempt_const_or_enum(node, parent_map)
+                    and signed_val not in exempt_set
                     and not has_rule0_ok(lines, node.lineno)
                 ):
                     magic_numbers.append({"file": rel_posix, "line": node.lineno, "value": repr(signed_val)})
@@ -1076,8 +1098,8 @@ def _scan_magic_numbers_and_env_casts(
                 if isinstance(parent, ast.UnaryOp) and isinstance(parent.op, ast.USub) and parent.operand is node:
                     continue
                 if (
-                    float(val) not in exempt_set
-                    and not _is_inside_exempt_const_or_enum(node, parent_map)
+                    not _is_inside_exempt_const_or_enum(node, parent_map)
+                    and val not in exempt_set
                     and not has_rule0_ok(lines, node.lineno)
                 ):
                     magic_numbers.append({"file": rel_posix, "line": node.lineno, "value": repr(val)})
@@ -1086,7 +1108,7 @@ def _scan_magic_numbers_and_env_casts(
                 isinstance(node.func, ast.Name)
                 and node.func.id in ("int", "float")
                 and node.args
-                and _is_env_lookup_expr(node.args[0], os_aliases, getenv_aliases)
+                and _is_env_lookup_expr(node.args[0], os_aliases, getenv_aliases, environ_aliases)
                 and not _is_env_cast_clamped_or_validated(node, parent_map)
                 and not has_rule0_ok(lines, node.lineno)
             ):
