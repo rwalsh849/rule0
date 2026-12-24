@@ -681,6 +681,17 @@ def audit_diff_rule0_invariants(
                     violations.append(
                         f"[Diff InlineVocab] {rel}:{item['line']} `{item['target']}` has {item['count']} inline strings"
                     )
+        if r0.check_magic_numbers_in_diff and in_strict_src:
+            for item in res.get("magic_numbers", ()):
+                if _is_touched(int(item["line"])):
+                    violations.append(
+                        f"[Diff MagicNumber] {rel}:{item['line']} bare numeric literal `{item['value']}` — promote to a named UPPER_CASE constant or annotate with `# rule0-ok:`"
+                    )
+            for item in res.get("unguarded_env_casts", ()):
+                if _is_touched(int(item["line"])):
+                    violations.append(
+                        f"[Diff UnguardedEnvCast] {rel}:{item['line']} unguarded `{item['expr']}` numeric cast without bounds clamping/validation"
+                    )
         if r0.check_subprocess_timeout:
             for item in res.get("subprocess_timeouts", ()):
                 if _is_touched(int(item["line"])):

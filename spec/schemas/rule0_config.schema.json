@@ -52,6 +52,12 @@
         },
         "check_inline_vocab_in_diff": { "type": "boolean", "default": false },
         "inline_vocab_min_items": { "type": "integer", "minimum": 2, "default": 12 },
+        "check_magic_numbers_in_diff": { "type": "boolean", "default": false },
+        "magic_number_exempt_literals": {
+          "type": "array",
+          "items": { "type": "number" },
+          "default": [-1, 0, 1, 2, 100]
+        },
         "enforce_pr_integration_guard": { "type": "boolean", "default": true },
         "enforce_dependabot_gate": { "type": "boolean", "default": true },
         "enforce_cross_repo_leak_guard": { "type": "boolean", "default": true },
