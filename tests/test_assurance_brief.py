@@ -134,6 +134,15 @@ class TestEngineeringAssuranceBrief(unittest.TestCase):
                 self.assertNotIn("proprietary_billing_core.py", md_text)
                 unregister_builtin_plugin_factory("dummy_assurance")
 
+                # 3. Standalone CLI --format json outputs parseable JSON without plugin section
+                out_json = io.StringIO()
+                with redirect_stdout(out_json):
+                    rc_json = cli_main(["assurance-brief", "--repo-root", str(root), "--format", "json", "--allow-dirty"])
+                self.assertEqual(rc_json, 0, out_json.getvalue())
+                parsed_json = json.loads(out_json.getvalue())
+                self.assertTrue(parsed_json["engineering_guardrails"]["guard_clean"])
+                self.assertNotIn("plugins", parsed_json)
+
     def test_assurance_leak_guard_and_dirty_tree_fail_closed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
