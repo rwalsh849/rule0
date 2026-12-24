@@ -2,6 +2,17 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
+## 1.2.1 (2026-12-24)
+
+- **CI `review-pack` Companion Receipt Parity (`.github/workflows/ci.yml` — PR #247, closes #245):** Installed companion `"rule0-sdid>=0.1.1"` (`--no-deps`) in the `review-pack` job so CI `--verify-receipt` matches local `rule0-sdid`-enriched `pillar_design` payloads.
+- **`pytest` Helper Collection Fix (`tests/test_level3_two_tier_verify.py`, `tests/test_test_audit.py`, `tests/test_test_audit_mutation.py`, `tests/test_test_audit_quality.py` — PR #248, closes #246):** Aliased imported `main as audit_main` so `python3 -m pytest` runs cleanly with zero `-k` exclusions.
+- **Friction Tool Validation & Docs Polish (`rule0/config.py`, `skills/session-shutdown-check/SKILL.md`, `docs/agents/DOMAIN_PROBES.md` — PR #241, PR #242, PR #243, closes #238, #239, #240):** Allowed `tool="review_pack"` in `VALID_FRICTION_TOOLS`, surfaced `ssc` close blockers at the top of readouts, and documented cold-audit regression probes 8–10.
+
+### Upgrade Notes
+- **Drop-in patch release (`1.2.0` → `1.2.1`):** Zero breaking changes.
+- **Level-1 consumers:** Upgrade via `pip install -U "rule0==1.2.1" && rule0 sync --repo-root . --show-upgrade-notes` (or `git -C .rule0 checkout v1.2.1`).
+- **Level-2/3 consumers pairing with `rule0-sdid`:** Upgrade via `pip install -U "rule0[sdid]==1.2.1" "rule0-sdid>=0.5.1"`.
+
 ## 1.2.0 (2026-12-24)
 
 - **Opt-In Diff-Level Magic-Number & Unguarded Env-Var Numeric Cast Guard (`rule0/config.py`, `rule0/_guard_ast.py`, `rule0/guard.py`, `spec/schemas/rule0_config.schema.json`, `spec/contracts/CONTRACT-003-ast-invariants.md`, `tests/test_magic_number_guard.py` — PR #236, closes #230):**
