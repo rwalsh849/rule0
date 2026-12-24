@@ -19,7 +19,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from rule0 import cli, guard, test_audit
+from rule0 import cli, guard, review_pack, test_audit
 from rule0._guard_friction import (
     HUMAN_DIAGNOSTIC_NOTE,
     build_friction_report,
@@ -29,6 +29,7 @@ from rule0._guard_friction import (
 from rule0.config import (
     ConfigError,
     FRICTION_LOG_FILENAME,
+    VALID_FRICTION_TOOLS,
     load_config,
     record_friction_event,
     resolve_friction_log_path,
@@ -582,6 +583,67 @@ class TestFrictionReportingAndThrashAdvisory(unittest.TestCase):
             for non_finite in (float("nan"), float("inf"), float("-inf"), -0.5):
                 with self.assertRaises(ValueError):
                     build_friction_report(repo, since_days=non_finite)
+
+    def test_review_pack_records_friction_event_and_unknown_tool_fails_closed(self) -> None:
+        self.assertIn("review_pack", VALID_FRICTION_TOOLS)
+        for profile_name, scan_dirs, strict_dirs, src_rel in (
+            ("profile_a", ["src", "scripts"], ["src"], "src/app.py"),
+            ("profile_b", ["backend", "frontend/src"], ["backend"], "backend/app.py"),
+        ):
+            with self.subTest(profile=profile_name), tempfile.TemporaryDirectory() as tmp:
+                repo = Path(tmp)
+                _init_git_repo(repo, branch="main")
+                _write_config(
+                    repo,
+                    scan_dirs=scan_dirs,
+                    strict_src_dirs=strict_dirs,
+                    friction_telemetry=True,
+                )
+                src_path = repo / src_rel
+                src_path.parent.mkdir(parents=True, exist_ok=True)
+                src_path.write_text("def value() -> int:\n    return 1\n", encoding="utf-8")
+                _git(repo, "add", "-A")
+                _git(repo, "commit", "-m", "base")
+                _git(repo, "checkout", "-b", f"feat/{profile_name}-rp")
+                src_path.write_text("def value() -> int:\n    return 2\n", encoding="utf-8")
+                _git(repo, "add", "-A")
+                _git(repo, "commit", "-m", "update value")
+
+                cfg = load_config(repo)
+                with mock.patch.dict(os.environ, _clean_env(), clear=False):
+                    out_buf = io.StringIO()
+                    err_buf = io.StringIO()
+                    with redirect_stdout(out_buf), redirect_stderr(err_buf):
+                        rc = review_pack.main(["--repo-root", str(repo), "--base-ref", "main", "--json"])
+                    self.assertEqual(rc, 0, err_buf.getvalue())
+                    receipt = json.loads(out_buf.getvalue())
+                    self.assertIn("receipt_sha256", receipt)
+
+                    log_path = resolve_friction_log_path(repo)
+                    self.assertIsNotNone(log_path)
+                    assert log_path is not None
+                    lines = [json.loads(ln) for ln in log_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+                    self.assertEqual(len(lines), 1)
+                    self.assertEqual(lines[0]["tool"], "review_pack")
+                    self.assertEqual(lines[0]["outcome"], "pass")
+
+                    stats_buf = io.StringIO()
+                    with redirect_stdout(stats_buf):
+                        self.assertEqual(cli.main(["stats", "--repo-root", str(repo), "--json"]), 0)
+                    report = json.loads(stats_buf.getvalue())
+                    self.assertEqual(report["total_events"], 1)
+                    self.assertEqual(report["pass_events"], 1)
+                    self.assertIn("Events: 1 total", format_friction_report_text(report))
+
+                    # Fail-closed: unknown friction tool names are still rejected.
+                    with self.assertRaises(ValueError):
+                        record_friction_event(
+                            repo,
+                            source="manual",
+                            tool="unknown_tool",
+                            outcome="pass",
+                            config=cfg,
+                        )
 
     def test_rule0_core_never_imports_extracted_sdid_modules(self) -> None:
         forbidden = ("sdid", "rule0.spec", "rule0._spec_", "rule0.ledger", "rule0.split_audit")
