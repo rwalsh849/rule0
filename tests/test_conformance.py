@@ -17,7 +17,7 @@ from rule0.guard import _check_dockerignore_airgap, handle_hook_payload
 from tests._sdid_test_helper import ensure_sdid_plugin_registered
 
 if not ensure_sdid_plugin_registered():
-    raise unittest.SkipTest("Optional companion `sdid` package (https://github.com/rwalsh849/sdid) not installed")
+    raise unittest.SkipTest("Optional companion `sdid` package (https://github.com/rwalsh849/rule0-sdid) not installed")
 
 from sdid._spec_yaml import SpecGuardError, parse_yaml_subset_frontmatter
 from sdid.ledger import (

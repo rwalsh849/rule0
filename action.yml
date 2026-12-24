@@ -24,7 +24,7 @@ inputs:
     required: false
     default: "true"
   spec-check:
-    description: "Run optional SDID spec validation via companion rwalsh849/sdid ('true', 'false', or 'auto')."
+    description: "Run optional SDID spec validation via companion rwalsh849/rule0-sdid ('true', 'false', or 'auto')."
     required: false
     default: "false"
 
@@ -100,7 +100,7 @@ runs:
           elif command -v sdid >/dev/null 2>&1; then
             SPEC_CMD=(sdid spec)
           else
-            python3 -m pip install --no-cache-dir --no-deps --quiet "git+https://github.com/rwalsh849/sdid.git@main"
+            python3 -m pip install --no-cache-dir --no-deps --quiet "rule0-sdid>=0.1.1"
             SPEC_CMD=(sdid spec)
           fi
           "${SPEC_CMD[@]}" --repo-root . --check --check-index-fresh --check-graph-imports --check-module-coverage --disallow-ambiguous-ownership

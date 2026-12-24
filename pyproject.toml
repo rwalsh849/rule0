@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rule0"
-version = "1.0.0"
+version = "1.0.1"
 description = "Harness-agnostic Rule 0 AST/diff enforcement, unit-test timing & quality audits, commit-bound PR review receipts, plugin seam, and SDLC tooling."
 readme = "README.md"
 license = "Apache-2.0"
@@ -47,7 +47,7 @@ Changelog = "https://github.com/rwalsh849/rule0/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
-sdid = ["sdid @ git+https://github.com/rwalsh849/sdid.git"]
+sdid = ["rule0-sdid>=0.1.1"]
 
 [project.scripts]
 rule0 = "rule0.cli:main"

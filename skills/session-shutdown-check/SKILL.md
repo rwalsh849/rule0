@@ -38,7 +38,7 @@ git log --oneline origin/main..HEAD
 ### 3. Verification & Runtime State
 - Confirm `rule0/guard.py --check --check-diff`, cold diff audit, relevant unit/integration tests, and any triggered CI run passed against the latest `HEAD` (flag stale checks after subsequent edits).
 - If `rule0.ratchet_caps` is configured, optionally run `python3 <rule0>/rule0/guard.py --repo-root . --advise` to catch ratchet-tightening opportunities or newly applicable capabilities (read-only, zero noise when clean).
-- When `spec` is configured (`.agents/rule0.json` defines `spec` or `spec/` exists) and companion [`rwalsh849/sdid`](https://github.com/rwalsh849/sdid) is installed, run:
+- When `spec` is configured (`.agents/rule0.json` defines `spec` or `spec/` exists) and companion [`rwalsh849/rule0-sdid`](https://github.com/rwalsh849/rule0-sdid) is installed, run:
   ```bash
   sdid spec --repo-root . --check --check-index-fresh --check-graph-imports --check-module-coverage --pending-decisions
   ```

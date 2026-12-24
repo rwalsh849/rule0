@@ -31,9 +31,9 @@ jobs:
       - name: Run standalone Rule 0 structural guard
         run: python3 rule0/guard.py --repo-root . --check --no-cache
 
-      - name: Install companion sdid plugin & dogfood rule0 + sdid end-to-end
+      - name: Install companion rule0-sdid plugin & dogfood rule0 + sdid end-to-end
         run: |
-          python3 -m pip install --no-cache-dir --no-deps --quiet "git+https://github.com/rwalsh849/sdid.git@main"
+          python3 -m pip install --no-cache-dir --no-deps --quiet "rule0-sdid>=0.1.1"
           sdid spec --repo-root . --check --check-index-fresh --check-graph-imports --strict-undeclared-deps --check-module-coverage --disallow-ambiguous-ownership
           python3 rule0/test_audit.py --repo-root . --run-unittest --fail-on-budget
 

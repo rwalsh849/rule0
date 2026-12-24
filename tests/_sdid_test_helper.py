@@ -1,7 +1,7 @@
 """Shared helper for optional companion `sdid` integration tests inside `rule0`.
 
-When `sdid` (https://github.com/rwalsh849/sdid) is installed in the active environment
-(e.g. via `pip install git+https://github.com/rwalsh849/sdid.git` or `PYTHONPATH`),
+When `sdid` (https://github.com/rwalsh849/rule0-sdid) is installed in the active environment
+(e.g. via `pip install git+https://github.com/rwalsh849/rule0-sdid.git` or `PYTHONPATH`),
 registers `SdidPlugin` if not already discovered via entry points so integration tests
 exercise the full `rule0` + `sdid` plugin seam end-to-end. When `sdid` is absent,
 `require_sdid()` skips cleanly so standalone lean `rule0` passes with zero external deps.
@@ -34,4 +34,4 @@ def ensure_sdid_plugin_registered() -> bool:
 
 def require_sdid(test_case: unittest.TestCase) -> None:
     if not ensure_sdid_plugin_registered():
-        test_case.skipTest("Optional companion `sdid` package (https://github.com/rwalsh849/sdid) not installed")
+        test_case.skipTest("Optional companion `sdid` package (https://github.com/rwalsh849/rule0-sdid) not installed")
