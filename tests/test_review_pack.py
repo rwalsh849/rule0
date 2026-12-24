@@ -32,7 +32,7 @@ from rule0 import cli, review_pack
 from tests._sdid_test_helper import ensure_sdid_plugin_registered
 
 if not ensure_sdid_plugin_registered():
-    raise unittest.SkipTest("Optional companion `sdid` package (https://github.com/rwalsh849/sdid) not installed")
+    raise unittest.SkipTest("Optional companion `sdid` package (https://github.com/rwalsh849/rule0-sdid) not installed")
 
 from sdid import spec
 from sdid.ledger import (

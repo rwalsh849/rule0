@@ -36,9 +36,9 @@ jobs:
       - name: Run cold Rule 0 structural & self-check guard
         run: python3 rule0/guard.py --repo-root . --check --no-cache
 
-      - name: Run strict SDID self-spec & zero-pending-fragment gate (via companion sdid)
+      - name: Run strict SDID self-spec & zero-pending-fragment gate (via companion rule0-sdid)
         run: |
-          python3 -m pip install --no-cache-dir --no-deps --quiet "git+https://github.com/rwalsh849/sdid.git@main"
+          python3 -m pip install --no-cache-dir --no-deps --quiet "rule0-sdid>=0.1.1"
           sdid spec --repo-root . --check --check-index-fresh --check-graph-imports --strict-undeclared-deps --check-module-coverage --disallow-ambiguous-ownership --check-polyglot-roots --check-pending-fragments --fail-on-pending-fragments
 
   release:
@@ -174,9 +174,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 -m pip install --no-cache-dir --upgrade build
+          python3 -m pip install --no-cache-dir --upgrade build twine
           rm -rf dist build
           python3 -m build --sdist --wheel --outdir dist
+          python3 -m twine check --strict dist/*.tar.gz dist/*.whl
           (
             cd dist
             shopt -s nullglob

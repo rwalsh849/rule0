@@ -193,6 +193,42 @@ def _check_pyproject_version(root: Path, expected_ver: str, violations: List[str
         )
 
 
+_PYPI_DIRECT_URL_DEP_RE = re.compile(r"@\s*(?:https?://|git\+|file://)", re.IGNORECASE)
+
+
+def _check_pyproject_pypi_metadata(root: Path, violations: List[str]) -> None:
+    """Fail closed if pyproject.toml declares PEP 508 direct-URL deps rejected by PyPI."""
+    pyproject_path = root / PYPROJECT_RELPATH
+    if not pyproject_path.is_file():
+        return
+    try:
+        data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return
+    project = data.get("project")
+    if not isinstance(project, dict):
+        return
+    deps = project.get("dependencies")
+    if isinstance(deps, list):
+        for dep in deps:
+            if _PYPI_DIRECT_URL_DEP_RE.search(str(dep)):
+                violations.append(
+                    f"[SelfCheckPyPI] {PYPROJECT_RELPATH} [project].dependencies contains "
+                    f"PyPI-disallowed direct URL dependency: {dep!r}"
+                )
+    opt_deps = project.get("optional-dependencies")
+    if isinstance(opt_deps, dict):
+        for group, items in sorted(opt_deps.items()):
+            if not isinstance(items, list):
+                continue
+            for dep in items:
+                if _PYPI_DIRECT_URL_DEP_RE.search(str(dep)):
+                    violations.append(
+                        f"[SelfCheckPyPI] {PYPROJECT_RELPATH} [project.optional-dependencies].{group} "
+                        f"contains PyPI-disallowed direct URL dependency: {dep!r}"
+                    )
+
+
 def _check_changelog_upgrade_notes(root: Path, expected_ver: str, violations: List[str]) -> None:
     changelog_path = root / CHANGELOG_RELPATH
     if not changelog_path.is_file():
@@ -1140,6 +1176,7 @@ def audit_repo(repo_root: Path, config: Any) -> List[str]:
         expected_tag = f"v{version_str}"
         _check_package_init_version(root, version_str, violations)
         _check_pyproject_version(root, version_str, violations)
+        _check_pyproject_pypi_metadata(root, violations)
         _check_changelog_upgrade_notes(root, version_str, violations)
         _check_doc_version_pins(root, expected_tag, violations)
         _check_readme_pypi_links(root, expected_tag, violations)

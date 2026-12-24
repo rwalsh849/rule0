@@ -4,7 +4,7 @@
 
 This repository is the shared, harness-agnostic foundation for **mechanical Rule 0 guardrails, test auditing, commit-bound PR review receipts, `Rule0Plugin` extensions, and Level-3 SDLC tooling**. Keep this root guide crisp (`< 24,000` bytes).
 
-> **SDID (`spec/`), Twin-Loop Design Development, Experiment Ledger (`ledger`), and Split-Audit (`split-audit`)** now live in the standalone companion repo [`rwalsh849/sdid`](https://github.com/rwalsh849/sdid) and plug into `rule0` automatically via the `rule0.plugins` entry point.
+> **SDID (`spec/`), Twin-Loop Design Development, Experiment Ledger (`ledger`), and Split-Audit (`split-audit`)** now live in the standalone companion repo [`rwalsh849/rule0-sdid`](https://github.com/rwalsh849/rule0-sdid) and plug into `rule0` automatically via the `rule0.plugins` entry point.
 
 ## Core Standards
 

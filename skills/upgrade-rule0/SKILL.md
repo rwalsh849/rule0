@@ -39,7 +39,7 @@ Never jump across tags blindly, and **never** read the full `CHANGELOG.md` file:
 
 ## Step 2 — Apply Required Migrations & Thin-Router `AGENTS.md` Audit
 
-1. Apply **only** the required migrations noted in `### Upgrade Notes` for the consumer repo's currently adopted Level (config keys, companion `rwalsh849/sdid` installation when upgrading across `v1.0.0` with `spec/` or experiment ledgers, adapter snippets). Do not escalate a Level-1 repo into Level-2/3 (`spec/`, `spec_first`, `DEC-009` test backfills) unprompted. <!-- rule0-version-exempt -->
+1. Apply **only** the required migrations noted in `### Upgrade Notes` for the consumer repo's currently adopted Level (config keys, companion `rwalsh849/rule0-sdid` installation when upgrading across `v1.0.0` with `spec/` or experiment ledgers, adapter snippets). Do not escalate a Level-1 repo into Level-2/3 (`spec/`, `spec_first`, `DEC-009` test backfills) unprompted. <!-- rule0-version-exempt -->
 2. Check root `AGENTS.md`: replace any duplicated prose summarizing `standards/*.md` with 1-line `<trigger> → <pointer>` rows so upgrading `rule0` **shrinks** always-on context instead of bloating it.
 
 ---

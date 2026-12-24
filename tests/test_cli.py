@@ -152,11 +152,11 @@ class TestUnifiedCliDispatch(unittest.TestCase):
             self.assertEqual(rc_ta, 0, err_ta)
             self.assertIn("OK:", out_ta)
 
-            # Extracted SDID/ledger subcommands fail closed (exit 2) with explicit migration guidance to rwalsh849/sdid
+            # Extracted SDID/ledger subcommands fail closed (exit 2) with explicit migration guidance to rwalsh849/rule0-sdid
             for moved in ("spec", "ledger", "split-audit"):
                 rc_m, _out_m, err_m = _run_cli([moved, "--help"])
                 self.assertEqual(rc_m, 2)
-                self.assertIn("https://github.com/rwalsh849/sdid", err_m)
+                self.assertIn("https://github.com/rwalsh849/rule0-sdid", err_m)
                 self.assertIn(f"sdid {moved}", err_m)
                 self.assertIn("CHANGELOG.md", err_m)
 

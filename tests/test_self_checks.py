@@ -832,6 +832,39 @@ class TestRule0SelfChecks(unittest.TestCase):
             )
             self.assertEqual(self.self_checks.audit_repo(root, None), [])
 
+    def test_pyproject_rejects_pypi_disallowed_direct_url_dependencies(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write_minimal_repo(root, version="1.0.1", readme_pin="v1.0.1", harness_pin="v1.0.1")
+
+            # Direct URL inside optional-dependencies fails closed with [SelfCheckPyPI]
+            (root / "pyproject.toml").write_text(
+                '[project]\nname = "rule0"\nversion = "1.0.1"\n'
+                '[project.optional-dependencies]\n'
+                'sdid = ["rule0-sdid @ git+https://github.com/rwalsh849/rule0-sdid.git"]\n',
+                encoding="utf-8",
+            )
+            viols_opt = self.self_checks.audit_repo(root, None)
+            self.assertTrue(any("[SelfCheckPyPI]" in v and "optional-dependencies" in v for v in viols_opt), viols_opt)
+
+            # Direct URL inside core dependencies also fails closed
+            (root / "pyproject.toml").write_text(
+                '[project]\nname = "rule0"\nversion = "1.0.1"\n'
+                'dependencies = ["pkg @ https://example.com/pkg.whl"]\n',
+                encoding="utf-8",
+            )
+            viols_core = self.self_checks.audit_repo(root, None)
+            self.assertTrue(any("[SelfCheckPyPI]" in v and "[project].dependencies" in v for v in viols_core), viols_core)
+
+            # Standard PyPI version specifier passes cleanly
+            (root / "pyproject.toml").write_text(
+                '[project]\nname = "rule0"\nversion = "1.0.1"\n'
+                '[project.optional-dependencies]\n'
+                'sdid = ["rule0-sdid>=0.1.1"]\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(self.self_checks.audit_repo(root, None), [])
+
 
 if __name__ == "__main__":
     unittest.main()

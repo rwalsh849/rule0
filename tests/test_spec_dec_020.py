@@ -27,7 +27,7 @@ from rule0.tracker import LocalJsonlTrackerBackend, WorkQueueError
 from tests._sdid_test_helper import ensure_sdid_plugin_registered
 
 if not ensure_sdid_plugin_registered():
-    raise unittest.SkipTest("Optional companion `sdid` package (https://github.com/rwalsh849/sdid) not installed")
+    raise unittest.SkipTest("Optional companion `sdid` package (https://github.com/rwalsh849/rule0-sdid) not installed")
 
 from sdid.spec import main as spec_main, query_reopen_triggers
 

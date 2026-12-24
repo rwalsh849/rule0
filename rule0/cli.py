@@ -94,7 +94,7 @@ LEVEL_ASSETS: Dict[int, Dict[str, Tuple[str, ...]]] = {
 }
 
 _EXTRACTED_SDID_SUBCOMMANDS: frozenset[str] = frozenset({"spec", "ledger", "split-audit"})
-_SDID_REPO_URL = "https://github.com/rwalsh849/sdid"
+_SDID_REPO_URL = "https://github.com/rwalsh849/rule0-sdid"
 
 _DELEGATED_DESCRIPTIONS: Tuple[Tuple[str, str], ...] = (
     ("guard", "Run Rule 0 AST/diff guard, baseline report, advise, or lifecycle hooks"),
@@ -443,7 +443,7 @@ def _render_cursor_rule_mdc(level: int) -> str:
     ]
     if level >= 2:
         lines.append(
-            "- Run proactive audits using `.agents/rule0/standards/LOOKING_FOR_TROUBLE.md` (and install optional `sdid` from https://github.com/rwalsh849/sdid if using `spec/` or experiment ledgers)."
+            "- Run proactive audits using `.agents/rule0/standards/LOOKING_FOR_TROUBLE.md` (and install optional `sdid` from https://github.com/rwalsh849/rule0-sdid if using `spec/` or experiment ledgers)."
         )
     if level >= 3:
         lines.append(
@@ -484,7 +484,7 @@ def _render_codex_agents_md(repo_name: str, level: int) -> str:
         ]
     )
     if level >= 2:
-        lines.append("- `sdid spec --repo-root . --check --check-index-fresh` *(optional: install `sdid` from https://github.com/rwalsh849/sdid when `spec/` is present)*")
+        lines.append("- `sdid spec --repo-root . --check --check-index-fresh` *(optional: install `sdid` from https://github.com/rwalsh849/rule0-sdid when `spec/` is present)*")
     return "\n".join(lines) + "\n"
 
 
@@ -501,7 +501,7 @@ def _render_antigravity_rule_md(level: int) -> str:
     ]
     if level >= 2:
         lines.append(
-            "3. **Proactive Audits & Reviews:** Follow `.agents/rule0/standards/LOOKING_FOR_TROUBLE.md` and `.agents/rule0/skills/looking-for-trouble/SKILL.md` (optional SDID specs & ledgers: https://github.com/rwalsh849/sdid)."
+            "3. **Proactive Audits & Reviews:** Follow `.agents/rule0/standards/LOOKING_FOR_TROUBLE.md` and `.agents/rule0/skills/looking-for-trouble/SKILL.md` (optional SDID specs & ledgers: https://github.com/rwalsh849/rule0-sdid)."
         )
     if level >= 3:
         lines.append(
@@ -1435,9 +1435,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if raw_argv[0] in _EXTRACTED_SDID_SUBCOMMANDS:
         moved_cmd = raw_argv[0]
         print(
-            f"ERROR: `rule0 {moved_cmd}` moved to the standalone `sdid` package ({_SDID_REPO_URL}) in rule0 v1.0.0.\n"
-            f"Install `sdid` (`pip install git+{_SDID_REPO_URL}.git` or attach `.sdid` submodule with "
-            f"`rule0.plugin_modules: [\".sdid/sdid/rule0_plugin.py\"]`) and run `sdid {moved_cmd} ...` instead.\n"
+            f"ERROR: `rule0 {moved_cmd}` moved to the standalone `rule0-sdid` package ({_SDID_REPO_URL}) in rule0 v1.0.0.\n"  # rule0-version-exempt
+            'Install `rule0-sdid` (`pip install "rule0[sdid]"` or `pip install rule0-sdid`, or attach `.sdid` submodule with '
+            f'`rule0.plugin_modules: [".sdid/sdid/rule0_plugin.py"]`) and run `sdid {moved_cmd} ...` instead.\n'
             "See CHANGELOG.md (`## 1.0.0` -> `### Upgrade Notes`) for complete migration instructions.",
             file=sys.stderr,
         )
