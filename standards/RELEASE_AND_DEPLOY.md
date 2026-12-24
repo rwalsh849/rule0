@@ -64,3 +64,9 @@ For shared libraries, CLIs, and developer toolkits consumed by external reposito
 1. **Dispatch a Fresh Cold-Context Audit Before Tagging:** Run a zero-backstory read-only subagent using [`skills/looking-for-trouble/SKILL.md`](../skills/looking-for-trouble/SKILL.md) and the repository's `docs/agents/DOMAIN_PROBES.md` against the release candidate branch — **before** tagging, not after.
 2. **Triage Every `P0`/`P1` Finding:** Fix release-blocking bugs or self-contradictions before cutting the tag, and file tracked issues for deferred items so nothing silently slips through.
 3. **Climb the 4-Rung Defense Ladder:** Promote every newly discovered static failure class (schema drift, workflow script injection, missing CLI entrypoints, version parity) into deterministic checks (`scripts/rule0_repo_checks.py` / `scripts/rule0_self_checks.py`) and every semantic class into `docs/agents/DOMAIN_PROBES.md` so the cold audit never has to rediscover the same class twice.
+
+---
+
+## 8. Process Drift & Exemption Harvest Cadence Gate (`DEC-023`)
+
+Once per **minor/major release** (alongside Section 7) or on a scheduled governance cadence, run the read-only [`skills/process-drift-audit/SKILL.md`](../skills/process-drift-audit/SKILL.md) retro (`rule0 guard --repo-root . --advise --json`, `rule0 stats --repo-root . --since 30 --json`, and `sdid spec --repo-root . --reopen-triggers` when SDID is installed) to harvest clustered `# rule0-ok:` exemptions, disabled core guards, stagnant `ratchet_caps`, high-frequency friction rules, duplicated custom checks/probes, and crossed ADR `reopen_triggers` using metadata-only outputs.

@@ -373,22 +373,22 @@
     {
       "anti_spec": "Never auto-modify .agents/rule0.json flags, ratchet_caps, or inline # rule0-ok: annotations without explicit human sign-off",
       "decision_id": "DEC-023",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never emit process-drift or exemption-harvest advisories on --check, --check-diff, pre-commit, pre-push, or CI hot paths (strictly pull-based per DEC-003)",
       "decision_id": "DEC-023",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never export source snippets, file contents, private paths, credentials, or consumer repository names in harvest outputs (strictly metadata-only: counts, rule codes, normalized reasons, config keys, and ADR IDs)",
       "decision_id": "DEC-023",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never statically import sdid or parse spec/ inside rule0 core for reopen_triggers or SDID config drift (compose strictly via Rule0Plugin.on_advise or sdid spec --reopen-triggers)",
       "decision_id": "DEC-023",
-      "status": "provisional"
+      "status": "accepted"
     }
   ],
   "capabilities": [
@@ -1954,16 +1954,22 @@
         "CAP-002"
       ],
       "evidence_refs": [
+        "doc:skills/process-drift-audit/SKILL.md",
         "doc:spec/capabilities/CAP-002.md",
         "doc:spec/decisions/DEC-003.md",
         "doc:spec/decisions/DEC-010.md",
-        "issue:244"
+        "doc:standards/RELEASE_AND_DEPLOY.md",
+        "issue:244",
+        "test:tests/test_process_drift.py"
       ],
       "extends": [
         "DEC-003",
         "DEC-010"
       ],
       "id": "DEC-023",
+      "negative_verification_tests": [
+        "tests/test_process_drift.py::TestProcessDriftAndExemptionHarvest::test_missing_config_wiring_and_negative_fail_closed_and_hot_path_silence"
+      ],
       "path": "spec/decisions/DEC-023.md",
       "reopen_triggers": [
         "Clustered # rule0-ok: normalization produces >10% false groupings across real consumer repositories, requiring structured rule-code tags or configurable reason maps",
@@ -1973,8 +1979,12 @@
         "244"
       ],
       "source_prs": [],
-      "status": "provisional",
-      "title": "Read-Only Process Drift & Exemption/Friction Harvest Audit"
+      "status": "accepted",
+      "title": "Read-Only Process Drift & Exemption/Friction Harvest Audit",
+      "verification_tests": [
+        "tests/test_process_drift.py::TestProcessDriftAndExemptionHarvest::test_dual_profile_exemption_clusters_config_drift_and_stats_harvest",
+        "tests/test_process_drift.py::TestProcessDriftAndExemptionHarvest::test_missing_config_wiring_and_negative_fail_closed_and_hot_path_silence"
+      ]
     }
   ],
   "nodes": [
