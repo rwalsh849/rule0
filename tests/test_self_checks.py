@@ -404,6 +404,20 @@ class TestRule0SelfChecks(unittest.TestCase):
             viols = self.self_checks.audit_repo(root, None)
             self.assertTrue(any("[SelfCheckDomainProbes]" in v and "DOMAIN_PROBES.md" in v for v in viols))
 
+    def test_domain_probes_includes_cold_audit_regression_probes(self) -> None:
+        probes_text = (REPO_ROOT / "docs" / "agents" / "DOMAIN_PROBES.md").read_text(encoding="utf-8")
+        for expected in (
+            "## Probe 8",
+            "review_receipt.schema.json",
+            "additionalProperties: false",
+            "## Probe 9",
+            "OverflowError",
+            "## Probe 10",
+            "parse_yaml_subset_frontmatter",
+            "DEC_FLAT_MAPPING_KEYS",
+        ):
+            self.assertIn(expected, probes_text)
+
     def test_unregistered_cli_script_fails_closed(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
