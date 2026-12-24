@@ -23,6 +23,7 @@ if __package__ in (None, ""):
     if _THIS_ROOT not in sys.path:
         sys.path.insert(0, _THIS_ROOT)
 
+from rule0._guard_advise import build_process_drift_inventory
 from rule0.config import (
     ProjectConfig,
     load_config,
@@ -263,6 +264,8 @@ def build_friction_report(
     thrash_repeat_threshold: int = 3,
     window_minutes: int = 15,
     now: Optional[datetime] = None,
+    config: Optional[ProjectConfig] = None,
+    include_process_drift: bool = False,
 ) -> Dict[str, Any]:
     """Aggregate local friction telemetry into a human-diagnostic summary dict."""
     events, skipped, log_path = load_friction_events(repo_root, since_days=since_days, now=now)
@@ -383,7 +386,9 @@ def build_friction_report(
             }
         )
 
-    return {
+    top_rules_list = [{"code": code, "count": cnt} for code, cnt in rule_counts.most_common()]
+    high_frequency_rules = [row for row in top_rules_list if row["count"] >= repeat_thresh]
+    report: Dict[str, Any] = {
         "log_path": str(log_path) if log_path is not None else None,
         "log_exists": bool(log_path is not None and log_path.is_file()),
         "since_days": float(since_days) if since_days is not None else None,
@@ -397,7 +402,8 @@ def build_friction_report(
         "first_try_pass_rate": first_try_rate,
         "avg_retries_to_green": avg_retries,
         "resolved_cycles": len(retry_cycles),
-        "top_rules": [{"code": code, "count": cnt} for code, cnt in rule_counts.most_common()],
+        "top_rules": top_rules_list,
+        "high_frequency_rules": high_frequency_rules,
         "thrash_repeat_threshold": repeat_thresh,
         "thrash_window_minutes": int(window_minutes),
         "thrash_loop_count": len(thrash_loops),
@@ -406,6 +412,9 @@ def build_friction_report(
         "by_model": by_model,
         "note": HUMAN_DIAGNOSTIC_NOTE,
     }
+    if include_process_drift:
+        report["process_drift"] = build_process_drift_inventory(repo_root, config=config)
+    return report
 
 
 def format_friction_report_text(report: Mapping[str, Any]) -> str:
@@ -450,6 +459,42 @@ def format_friction_report_text(report: Mapping[str, Any]) -> str:
         for row in top_rules[:10]:
             lines.append(f"  - {row['code']}: {row['count']}")
 
+    high_freq = report.get("high_frequency_rules") or []
+    if high_freq:
+        thresh = int(report.get("thrash_repeat_threshold") or 3)
+        lines.append(f"High-frequency rules (>= {thresh} hits; refinement candidates):")
+        for row in high_freq[:10]:
+            lines.append(f"  - {row['code']}: {row['count']}")
+
+    drift = report.get("process_drift")
+    if isinstance(drift, Mapping):
+        lines.append(
+            "Process drift & exemption inventory (metadata-only): "
+            f"{int(drift.get('total_rule0_ok_count') or 0)} # rule0-ok: annotation(s) "
+            f"across {int(drift.get('distinct_reason_count') or 0)} normalized reason(s) "
+            f"(files_scanned={int(drift.get('files_scanned') or 0)})"
+        )
+        clusters = drift.get("clustered_exemptions") or []
+        if clusters:
+            lines.append(f"Clustered # rule0-ok: reasons (>= {int(drift.get('cluster_min_files') or 3)} files):")
+            for item in clusters[:10]:
+                lines.append(
+                    f"  - {item['reason']!r}: occurrences={item['occurrence_count']}, files={item['file_count']}"
+                )
+        disabled = drift.get("actionable_disabled_core_guards") or []
+        if disabled:
+            lines.append(f"Disabled core guards: {', '.join(disabled)}")
+        zero_caps = drift.get("zero_ratchet_caps") or []
+        if zero_caps:
+            lines.append(f"Stagnant zero ratchet_caps: {', '.join(zero_caps)}")
+        if drift.get("config_wiring_missing"):
+            lines.append("Config wiring drift: missing .agents/rule0.json manifest")
+        parse_errs = int(drift.get("parse_error_count") or 0)
+        if parse_errs:
+            lines.append(
+                f"Exemption inventory parse errors: {parse_errs} ({', '.join(drift.get('parse_error_types') or ())})"
+            )
+
     loops = report.get("thrash_loops") or []
     if loops:
         lines.append("Same-branch thrash loops:")
@@ -487,12 +532,20 @@ def run_friction_report_cli(
         repo_root,
         since_days=since_days,
         window_minutes=config.rule0.friction_thrash_window_minutes,
+        config=config,
+        include_process_drift=True,
     )
+    parse_errors = int((report.get("process_drift") or {}).get("parse_error_count") or 0)
     if as_json:
         print(json.dumps(report, indent=2, allow_nan=False))
     else:
         print(format_friction_report_text(report))
-    return 0
+        if parse_errors > 0:
+            print(
+                f"ERROR: Process drift inventory encountered {parse_errors} unparseable Python file(s).",
+                file=sys.stderr,
+            )
+    return 1 if parse_errors > 0 else 0
 
 
 def build_stats_parser() -> argparse.ArgumentParser:

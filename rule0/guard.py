@@ -38,6 +38,7 @@ if __package__ in (None, ""):
 from rule0._guard_advise import (
     build_adoption_advice,
     build_brownfield_baseline_report,
+    build_process_drift_inventory as build_process_drift_inventory,
     collect_ast_category_findings,
     find_dockerfiles,
     is_under_any_dir,
@@ -1202,6 +1203,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     if args.advise:
         advice = build_adoption_advice(root, config=cfg)
+        drift_parse_errors = int((advice.get("process_drift") or {}).get("parse_error_count") or 0)
         if args.json:
             print(json.dumps(advice, indent=2))
         elif not advice["recommendations"]:
@@ -1210,6 +1212,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(f"Adoption recommendations ({advice['recommendation_count']}) for {root}:")
             for rec in advice["recommendations"]:
                 print(f"  - [Level {rec['level']} / {rec['id']}] {rec['reason']} -> {rec['suggestion']}")
+        if drift_parse_errors > 0:
+            if not args.json:
+                print(
+                    f"ERROR: Process drift inventory encountered {drift_parse_errors} unparseable Python file(s).",
+                    file=sys.stderr,
+                )
+            exit_code = 1
 
     if args.friction_report:
         fr_rc = run_friction_report_cli(root, config=cfg, as_json=args.json, since_days=args.since)

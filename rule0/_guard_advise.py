@@ -6,14 +6,16 @@ Pure Python standard library; depends only on `rule0.config`, `rule0.plugins`, a
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import re
 import sys
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+import tokenize
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
-from rule0._guard_ast import scan_python_file
+from rule0._guard_ast import ABS_PATH_RE, scan_python_file
 from rule0.config import DEFAULT_SKIP_DIRS, ProjectConfig, load_config
 from rule0.plugins import PluginLoadError, run_plugin_advise
 
@@ -26,6 +28,20 @@ _NOQA_RE = re.compile(r"#\s*noqa\s*:", re.IGNORECASE)
 _POLYGLOT_SOURCE_EXTS: Tuple[str, ...] = (".ts", ".tsx", ".go", ".rs", ".java", ".kt")
 _AGENTS_MD_ADVISE_BYTES = 8000
 _AGENTS_MD_ADVISE_FENCES = 3
+_RULE0_OK_COMMENT_RE = re.compile(r"#\s*rule0-ok\s*:\s*(\S.*)$", re.IGNORECASE)
+_BARE_RULE0_OK_COMMENT_RE = re.compile(r"#\s*rule0-ok(?:\s*:?\s*)$", re.IGNORECASE)
+_ABS_PATH_SCRUB_RE = re.compile(rf"{ABS_PATH_RE.pattern}[^\s'\"]*")
+_CORE_DEFAULT_ON_GUARDS: Tuple[str, ...] = (
+    "check_broad_except",
+    "check_data_swallowers",
+    "check_auto_defaults",
+    "check_private_imports",
+    "check_hardcoded_paths_in_src",
+    "check_runtime_airgap",
+    "enforce_pr_integration_guard",
+    "enforce_dependabot_gate",
+    "enforce_cross_repo_leak_guard",
+)
 
 
 def resolve_git_dir(repo_root: Path) -> Optional[Path]:
@@ -512,6 +528,149 @@ def _find_polyglot_extensions(root: Path, cfg: ProjectConfig) -> List[str]:
     return sorted(found)
 
 
+def _normalize_exemption_reason(raw_reason: str) -> str:
+    """Normalize a `# rule0-ok:` reason for metadata-only grouping without leaking paths."""
+    scrubbed = _ABS_PATH_SCRUB_RE.sub("<path>", raw_reason.strip())
+    collapsed = re.sub(r"\s+", " ", scrubbed.lower()).rstrip(".,;:")
+    if len(collapsed) > 120:
+        collapsed = collapsed[:117].rstrip() + "..."
+    return collapsed
+
+
+def _extract_file_rule0_ok_reasons(source: str) -> Tuple[List[str], int]:
+    """Extract normalized `# rule0-ok: <reason>` comments and bare `# rule0-ok` count via tokenize."""
+    reasons: List[str] = []
+    bare_count = 0
+    try:
+        tokens = tokenize.generate_tokens(io.StringIO(source).readline)
+        for tok_type, tok_str, _, _, _ in tokens:
+            if tok_type != tokenize.COMMENT:
+                continue
+            m = _RULE0_OK_COMMENT_RE.search(tok_str)
+            if m:
+                norm = _normalize_exemption_reason(m.group(1))
+                if norm:
+                    reasons.append(norm)
+                continue
+            if _BARE_RULE0_OK_COMMENT_RE.search(tok_str):
+                bare_count += 1
+    except (tokenize.TokenError, IndentationError) as exc:
+        raise SyntaxError(str(exc)) from exc
+    return reasons, bare_count
+
+
+def _is_rule0_self_package(root: Path, cfg: ProjectConfig) -> bool:
+    """Return True structurally when `strict_src_dirs` points at the `rule0` package itself."""
+    for rel_dir in cfg.rule0.strict_src_dirs:
+        candidate = (root / rel_dir).resolve()
+        if (candidate / "guard.py").is_file() and (candidate / "config.py").is_file() and (candidate / "cli.py").is_file():
+            return True
+    return False
+
+
+def build_process_drift_inventory(
+    repo_root: Path,
+    *,
+    config: Optional[ProjectConfig] = None,
+    cluster_min_files: int = 3,
+    baseline: Optional[Mapping[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Build a strictly metadata-only Exemption & Config Drift Inventory (`DEC-023`)."""
+    if isinstance(cluster_min_files, bool) or cluster_min_files < 1:
+        raise ValueError(f"cluster_min_files must be >= 1, got {cluster_min_files!r}")
+
+    root = Path(repo_root).resolve()
+    cfg = config if config is not None else load_config(root)
+    r0 = cfg.rule0
+    skip_dirs = set(r0.skip_dirs)
+
+    candidate_files: Dict[Path, Path] = {}
+    for rel_dir in (*r0.scan_dirs, *r0.strict_src_dirs, *cfg.test_audit.test_dirs):
+        target = (root / rel_dir).resolve()
+        if target.is_file() and target.suffix == ".py" and not is_link_or_junction(target):
+            candidate_files[target] = target
+        elif target.is_dir():
+            for fp in walk_py_files(target, skip_dirs):
+                candidate_files[fp.resolve()] = fp
+
+    reason_occurrences: Dict[str, int] = {}
+    reason_files: Dict[str, Set[Path]] = {}
+    total_rule0_ok_count = 0
+    bare_rule0_ok_count = 0
+    parse_error_types: Set[str] = set()
+    parse_error_count = 0
+
+    for resolved_fp in sorted(candidate_files):
+        try:
+            source = resolved_fp.read_text(encoding="utf-8-sig")
+            reasons, bare = _extract_file_rule0_ok_reasons(source)
+        except (OSError, UnicodeDecodeError, SyntaxError) as exc:
+            parse_error_count += 1
+            parse_error_types.add(type(exc).__name__)
+            continue
+        bare_rule0_ok_count += bare
+        for norm in reasons:
+            total_rule0_ok_count += 1
+            reason_occurrences[norm] = reason_occurrences.get(norm, 0) + 1
+            reason_files.setdefault(norm, set()).add(resolved_fp)
+
+    exemption_clusters = sorted(
+        (
+            {
+                "reason": reason,
+                "occurrence_count": occ,
+                "file_count": len(reason_files[reason]),
+            }
+            for reason, occ in reason_occurrences.items()
+        ),
+        key=lambda item: (-int(item["file_count"]), -int(item["occurrence_count"]), str(item["reason"])),
+    )
+    clustered_exemptions = [
+        item for item in exemption_clusters if int(item["file_count"]) >= cluster_min_files
+    ]
+
+    disabled_core_guards = sorted(
+        name for name in _CORE_DEFAULT_ON_GUARDS if getattr(r0, name, True) is False
+    )
+    is_self_pkg = _is_rule0_self_package(root, cfg)
+    actionable_disabled_core_guards = [
+        name for name in disabled_core_guards if not (is_self_pkg and name == "check_runtime_airgap")
+    ]
+
+    zero_ratchet_caps = sorted(
+        cat for cat, cap in r0.ratchet_caps.items() if int(cap) == 0
+    )
+    tighten_ratchet_caps = dict((baseline or {}).get("tighten_opportunities") or {})
+
+    config_present = cfg.config_path is not None
+    suggested_dirs = list((baseline or {}).get("suggested_scan_dirs") or ())
+    if not baseline and not config_present:
+        suggested_dirs = _discover_unscanned_python_dirs(root, skip_dirs)
+    has_spec_dir = (root / cfg.spec.spec_dir).is_dir()
+    has_existing_scan = any((root / rel_dir).exists() for rel_dir in (*r0.scan_dirs, *r0.strict_src_dirs))
+    config_wiring_missing = (not config_present) and (bool(suggested_dirs) or has_spec_dir or has_existing_scan)
+
+    return {
+        "metadata_only": True,
+        "ok": parse_error_count == 0,
+        "files_scanned": len(candidate_files),
+        "total_rule0_ok_count": total_rule0_ok_count,
+        "bare_rule0_ok_count": bare_rule0_ok_count,
+        "distinct_reason_count": len(exemption_clusters),
+        "cluster_min_files": int(cluster_min_files),
+        "exemption_clusters": exemption_clusters,
+        "clustered_exemptions": clustered_exemptions,
+        "disabled_core_guards": disabled_core_guards,
+        "actionable_disabled_core_guards": actionable_disabled_core_guards,
+        "zero_ratchet_caps": zero_ratchet_caps,
+        "tighten_ratchet_caps": tighten_ratchet_caps,
+        "config_present": config_present,
+        "config_wiring_missing": config_wiring_missing,
+        "parse_error_count": parse_error_count,
+        "parse_error_types": sorted(parse_error_types),
+    }
+
+
 def build_adoption_advice(
     repo_root: Path,
     *,
@@ -641,8 +800,80 @@ def build_adoption_advice(
                 }
             )
 
+    # 9. Process drift & exemption harvest inventory (DEC-023, metadata-only)
+    drift = build_process_drift_inventory(root, config=cfg, baseline=baseline)
+    if drift["parse_error_count"] > 0:
+        recommendations.append(
+            {
+                "id": "exemption_inventory_parse_error",
+                "level": 1,
+                "reason": (
+                    f"{drift['parse_error_count']} Python file(s) failed to parse during exemption harvest "
+                    f"({drift['parse_error_types']})."
+                ),
+                "suggestion": "Fix syntax or encoding errors before trusting exemption harvest counts.",
+                "parse_error_count": drift["parse_error_count"],
+            }
+        )
+    if drift["config_wiring_missing"]:
+        recommendations.append(
+            {
+                "id": "missing_rule0_config",
+                "level": 1,
+                "reason": "No `.agents/rule0.json` (or `.rule0.json`) manifest found in a governed repository.",
+                "suggestion": "Run `rule0 init --repo-root . --level 1` (or commit `.agents/rule0.json`) so guardrails and CI settings are explicit.",
+            }
+        )
+    if drift["actionable_disabled_core_guards"]:
+        disabled = drift["actionable_disabled_core_guards"]
+        recommendations.append(
+            {
+                "id": "disabled_core_guard",
+                "level": 1,
+                "reason": f"Core default-on Rule 0 guard(s) disabled in config: {disabled}.",
+                "suggestion": "Re-enable disabled core guards (`true`) or replace broad config disablement with narrow `# rule0-ok: <reason>` boundaries.",
+                "disabled_core_guards": disabled,
+            }
+        )
+    if drift["zero_ratchet_caps"]:
+        zero_caps = drift["zero_ratchet_caps"]
+        recommendations.append(
+            {
+                "id": "stagnant_ratchet_cap",
+                "level": 1,
+                "reason": f"Zeroed `rule0.ratchet_caps` key(s) still present: {zero_caps}.",
+                "suggestion": "Delete keys that reached `0` from `rule0.ratchet_caps` (per `RULE0.md` §5.4).",
+                "zero_ratchet_caps": zero_caps,
+            }
+        )
+    if drift["clustered_exemptions"]:
+        clusters = drift["clustered_exemptions"]
+        recommendations.append(
+            {
+                "id": "clustered_exemption_harvest",
+                "level": 1,
+                "reason": (
+                    f"{len(clusters)} `# rule0-ok:` reason cluster(s) span >= {drift['cluster_min_files']} files "
+                    f"(top: {clusters[0]['reason']!r} across {clusters[0]['file_count']} files)."
+                ),
+                "suggestion": "Review clustered exemptions via `skills/process-drift-audit/SKILL.md` for false positives or missing first-class config seams.",
+                "clustered_exemptions": clusters,
+            }
+        )
+    if drift["bare_rule0_ok_count"] > 0:
+        recommendations.append(
+            {
+                "id": "bare_rule0_ok_exemption",
+                "level": 1,
+                "reason": f"{drift['bare_rule0_ok_count']} bare `# rule0-ok` comment(s) missing `: <reason>`.",
+                "suggestion": "Annotate every intentional exemption with `# rule0-ok: <reason>` or remove unused markers.",
+                "bare_rule0_ok_count": drift["bare_rule0_ok_count"],
+            }
+        )
+
     return {
         "repo_root": str(root),
         "recommendation_count": len(recommendations),
         "recommendations": recommendations,
+        "process_drift": drift,
     }
