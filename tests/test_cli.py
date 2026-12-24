@@ -1233,6 +1233,18 @@ class TestPackagingAndResourceResolution(unittest.TestCase):
         self.assertIn("rule0 quota-audit --hours 5", ssc_skill)
         self.assertNotIn("<rule0>/adapters/antigravity/quota_audit.py", ssc_skill)
 
+    def test_session_shutdown_check_skill_surfaces_close_blockers_and_verdict_criteria(self) -> None:
+        ssc_skill = (REPO_ROOT / "skills" / "session-shutdown-check" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("## Verdict Criteria", ssc_skill)
+        self.assertIn("### Close Blockers (Why Not Safe Yet)", ssc_skill)
+        self.assertIn("Action needed before closing", ssc_skill)
+        self.assertIn("blocking_for: none", ssc_skill)
+        self.assertIn("NEVER", ssc_skill)
+        self.assertLess(
+            ssc_skill.index("### Close Blockers (Why Not Safe Yet)"),
+            ssc_skill.index("### 1. Chat & Ephemeral Context"),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
