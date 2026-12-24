@@ -43,3 +43,21 @@
 - **Origin:** Issue #35 (`rule0/test_audit.py` / `rule0-test-audit` and `test_self_checks.py` running CLI `--help` subprocesses sequentially).
 - **Read-only check & sibling surfaces:** Run `python3 rule0/test_audit.py --repo-root . --run-unittest --check-static --fail-on-budget --fail-on-static` and inspect the top-N slowest tests and any `# rule0-ok:` exemptions across `tests/` and `.github/workflows/ci.yml`.
 - **Fail criterion:** Any suite exceeds `test_audit.max_total_seconds`, any unexempted test exceeds `test_audit.max_test_seconds` or regresses past `test_audit.max_regression_pct`, or any test uses unannotated `sleep()`, polling loops, or sequential `sys.executable` subprocess loops.
+
+## Probe 8 — Cross-Package `review_receipt.schema.json` Compatibility
+- **Failure class:** Plugin hooks enriching or mutating a PR review receipt payload (for example, adding keys or nested fields in `SdidPlugin.on_review_pack()`) that break strict `additionalProperties: false` schema validation against `spec/schemas/review_receipt.schema.json`.
+- **Origin:** Pre-release zero-context cold audits across `rule0` and `rule0-sdid` (`issue:240`).
+- **Read-only check & sibling surfaces:** Inspect `rule0/review_pack.py`, `rule0/_review_receipt.py`, `spec/schemas/review_receipt.schema.json`, `rule0/plugins.py`, and companion plugin implementations (`SdidPlugin.on_review_pack()` in `rule0-sdid`) plus cross-package receipt validation tests (`tests/test_review_pack.py`, `tests/test_plugins.py`).
+- **Fail criterion:** Any plugin-enriched review receipt emits undeclared keys, incompatible field types, or payloads rejected by `validate_review_receipt_schema()` / `spec/schemas/review_receipt.schema.json` (`additionalProperties: false`).
+
+## Probe 9 — Untrusted Lockfile Path Traversal & Huge-Integer Float Overflow
+- **Failure class:** External/cross-repo lockfile validators accepting `..` or absolute paths in untrusted entries, or numeric/schema/config parsers crashing with unhandled `OverflowError` when converting `>308`-digit integers via `float(...)`.
+- **Origin:** Pre-release zero-context cold audits across `rule0` and `rule0-sdid` (`issue:240`).
+- **Read-only check & sibling surfaces:** Sweep lockfile, manifest, config, and numeric parsing helpers across `rule0/config.py`, `rule0/_guard_ast.py`, `rule0/plugins.py`, `rule0/review_pack.py`, and companion `rule0-sdid` contract/numeric modules for unchecked `Path` joins, missing repo-root confinement, and unguarded `float(...)` conversions on arbitrary JSON integers or numeric strings.
+- **Fail criterion:** Any untrusted lockfile/manifest entry can escape the target root via `..` or absolute paths, or any `>308`-digit integer input triggers an unhandled `OverflowError` instead of failing closed cleanly.
+
+## Probe 10 — YAML Subset Frontmatter Option Parity
+- **Failure class:** Secondary consumers (diff audits, exporters, assurance briefers, or plugin bridges) calling `parse_yaml_subset_frontmatter(...)` without document-family-specific options (such as `flat_mapping_keys=DEC_FLAT_MAPPING_KEYS` for `DEC-*.md`), causing valid frontmatter accepted by the primary validator to crash secondary paths.
+- **Origin:** Pre-release zero-context cold audits across `rule0` and `rule0-sdid` (`issue:240`, `rule0-sdid#11`).
+- **Read-only check & sibling surfaces:** Grep every `parse_yaml_subset_frontmatter(` call site across validators, diff audits, exporters, and plugin bridges, and verify every document family (`DEC-*.md`, `CAP-*.md`, `CONTRACT-*.md`, `EVAL-*.md`) passes identical parser options everywhere it is parsed.
+- **Fail criterion:** Any secondary reader, diff audit, or exporter omits a document-family frontmatter option supported by the primary validator and fails on valid frontmatter.
