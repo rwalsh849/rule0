@@ -143,6 +143,41 @@ class TestEngineeringAssuranceBrief(unittest.TestCase):
                 self.assertTrue(parsed_json["engineering_guardrails"]["guard_clean"])
                 self.assertNotIn("plugins", parsed_json)
 
+                # 4. --format md --output <md> --json writes Markdown to file and JSON envelope to stdout
+                out_md_2 = root / "brief_md_only.md"
+                out_env = io.StringIO()
+                with redirect_stdout(out_env):
+                    rc_env = cli_main(
+                        [
+                            "assurance-brief",
+                            "--repo-root",
+                            str(root),
+                            "--format",
+                            "md",
+                            "--output",
+                            str(out_md_2),
+                            "--json",
+                            "--allow-dirty",
+                        ]
+                    )
+                self.assertEqual(rc_env, 0, out_env.getvalue())
+                self.assertTrue(out_md_2.read_text(encoding="utf-8").startswith("# Engineering Assurance Brief"))
+                env_parsed = json.loads(out_env.getvalue())
+                self.assertTrue(env_parsed["ok"])
+                self.assertIn("brief", env_parsed)
+
+                # 5. Repo with >= 1 AST finding computes clean_module_count cleanly without 3-tuple unpack crash
+                src_dir = "backend/src" if monorepo else "src"
+                (root / src_dir / "legacy_helper.py").write_text(
+                    "def flaky() -> int:\n    try:\n        return 1\n    except Exception:\n        return 0\n",
+                    encoding="utf-8",
+                )
+                res_ast = build_engineering_assurance_brief(root, redaction_level="public", allow_dirty=True)
+                self.assertTrue(res_ast["ok"], res_ast["errors"])
+                self.assertEqual(res_ast["brief"]["engineering_guardrails"]["scanned_module_count"], 2)
+                self.assertEqual(res_ast["brief"]["engineering_guardrails"]["clean_module_count"], 1)
+                self.assertFalse(res_ast["brief"]["engineering_guardrails"]["guard_clean"])
+
     def test_assurance_leak_guard_and_dirty_tree_fail_closed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
@@ -175,16 +210,40 @@ class TestEngineeringAssuranceBrief(unittest.TestCase):
                 )
             self.assertEqual(rc, 1, buf.getvalue())
             self.assertIn("[AssuranceLeakGuard]", buf.getvalue())
+            self.assertNotIn("Engineering Assurance Brief", buf.getvalue())
             self.assertFalse(blocked_out.exists())
 
-            # 3. Direct leak guard rejects leaked source paths
+            # 2b. Empty --forbid-terms-file "" and nonexistent --repo-root fail closed
+            buf_empty = io.StringIO()
+            with redirect_stdout(buf_empty):
+                rc_empty = cli_main(["assurance-brief", "--repo-root", str(root), "--allow-dirty", "--forbid-terms-file", ""])
+            self.assertEqual(rc_empty, 1, buf_empty.getvalue())
+            self.assertIn("[AssuranceLeakGuard]", buf_empty.getvalue())
+
+            res_missing = build_engineering_assurance_brief(root / "does_not_exist_dir")
+            self.assertFalse(res_missing["ok"])
+            self.assertTrue(any("[AssuranceBrief]" in e for e in res_missing["errors"]))
+
+            # 2c. Symlink --output target fails closed without overwriting real target
+            real_target = root / "do_not_touch.md"
+            real_target.write_text("original\n", encoding="utf-8")
+            sym_target = root / "sym_brief.md"
+            sym_target.symlink_to(real_target)
+            buf_sym = io.StringIO()
+            with redirect_stdout(buf_sym):
+                rc_sym = cli_main(["assurance-brief", "--repo-root", str(root), "--allow-dirty", "--output", str(sym_target)])
+            self.assertEqual(rc_sym, 1, buf_sym.getvalue())
+            self.assertEqual(real_target.read_text(encoding="utf-8"), "original\n")
+
+            # 3. Direct leak guard rejects leaked source paths and basenames
             leaks = audit_engineering_brief_for_leaks(
                 ["Accidental mention of src/proprietary_billing_core.py"],
                 repo_root=root,
                 scanned_relpaths=["src/proprietary_billing_core.py"],
             )
-            self.assertEqual(len(leaks), 1)
-            self.assertIn("[AssuranceLeakGuard]", leaks[0])
+            self.assertGreaterEqual(len(leaks), 2)
+            self.assertTrue(any("(source_path)" in item for item in leaks))
+            self.assertTrue(any("(source_filename)" in item for item in leaks))
 
 
 if __name__ == "__main__":

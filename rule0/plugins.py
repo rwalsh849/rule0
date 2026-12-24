@@ -535,6 +535,10 @@ def run_plugin_assurance_brief(
             forbid_terms=forbid_terms,
         )
         if res is not None:
+            if not isinstance(res, Mapping):
+                raise PluginLoadError(
+                    f"[Rule0Plugin] Plugin {plugin.name!r} on_assurance_brief returned non-mapping {type(res).__name__}"
+                )
             results[plugin.name] = dict(res)
     return results
 
