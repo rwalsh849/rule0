@@ -58,7 +58,9 @@ class TestMagicNumberAndEnvCastDiffGuard(unittest.TestCase):
                 # Add clean exempt constructs + one bad magic number + one negative magic + one unguarded env cast
                 mod.write_text(
                     mod.read_text(encoding="utf-8")
-                    + "\nMAX_RETRIES: int = 5\n"
+                    + "\nfrom os import environ\n"
+                    + "MAX_RETRIES: int = 5\n"
+                    + "BIG_MODULUS = " + ("9" * 350) + "\n"
                     + "TIMEOUT_BOUNDS = (0.5, 30.0)\n\n"
                     + "class Priority(IntEnum):\n"
                     + "    HIGH = 42\n\n"
@@ -66,29 +68,38 @@ class TestMagicNumberAndEnvCastDiffGuard(unittest.TestCase):
                     + "    flag = True\n"
                     + "    pct = (x + 1 - 1 + 0) * 2 / 100\n"
                     + "    clamped = max(1, min(MAX_RETRIES, int(os.getenv('RETRIES', '3'))))\n"
-                    + "    checked = float(os.environ.get('RATE', '1.0'))\n"
+                    + "    try:\n"
+                    + "        checked = float(os.environ.get('RATE', '1.0'))\n"
+                    + "    except ValueError:\n"
+                    + "        checked = 1.0\n"
                     + "    if checked < 0.0 or checked > 100.0:\n"
                     + "        raise ValueError('out of range')\n"
                     + "    annotated = 3.14159  # rule0-ok: intentional pi literal\n"
                     + "    return pct + clamped + checked + annotated + (1 if flag else 0)\n\n"
-                    + "def risky_compute(x: float) -> float:\n"
-                    + "    port = int(os.getenv('API_PORT', '8080'))\n"
+                    + "def risky_compute(x: float, other_flag: int) -> float:\n"
+                    + "    port = int(os.getenv('API_PORT') or '8080')\n"
+                    + "    if other_flag > 0:\n"
+                    + "        _ = port\n"
+                    + "    workers = int(environ['WORKERS'])\n"
                     + "    offset = -17.5\n"
-                    + "    return x * 0.85 + offset + port\n",
+                    + "    return x * 0.85 + offset + port + workers\n",
                     encoding="utf-8",
                 )
+                # Colocated test_*.py file under strict_src_dirs is exempt per CONTRACT-003
+                (mod.parent / "test_colocated.py").write_text("def test_x() -> None:\n    assert 42 == 42\n", encoding="utf-8")
 
                 viols = audit_diff_rule0_invariants(root, staged=False, base_ref="main", use_cache=False)
                 magic_viols = [v for v in viols if "[Diff MagicNumber]" in v]
                 env_viols = [v for v in viols if "[Diff UnguardedEnvCast]" in v]
 
-                # Exactly 2 bare magic numbers (0.85 and -17.5) and 1 unguarded env cast (API_PORT);
-                # untouched 999, UPPER_CASE constants, IntEnum HIGH=42, exempt {0,1,-1,2,100}, clamped/checked env casts, and # rule0-ok are all clean!
+                # Exactly 2 bare magic numbers (0.85 and -17.5) and 2 unguarded env casts (API_PORT and WORKERS);
+                # >308-digit BIG_MODULUS, try/except+validated checked, and colocated test_colocated.py are all clean!
                 self.assertEqual(len(magic_viols), 2, viols)
                 self.assertTrue(any("0.85" in v for v in magic_viols), magic_viols)
                 self.assertTrue(any("-17.5" in v for v in magic_viols), magic_viols)
-                self.assertEqual(len(env_viols), 1, viols)
+                self.assertEqual(len(env_viols), 2, viols)
                 self.assertFalse(any("999" in v for v in viols), viols)
+                self.assertFalse(any("test_colocated.py" in v for v in viols), viols)
 
     def test_default_disabled_and_config_validation_fail_closed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

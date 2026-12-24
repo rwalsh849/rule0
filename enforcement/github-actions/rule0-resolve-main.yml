@@ -21,7 +21,7 @@
 #       uses: ./.github/workflows/rule0-resolve-main.yml
 #       with:
 #         rule0_path: ".rule0"
-#         rule0_ref: "v1.1.0"
+#         rule0_ref: "v1.2.0"
 #         before_sha: ${{ github.event.before }}
 #         head_sha: ${{ github.sha }}
 #         default_branch: ${{ github.ref_name }}
@@ -43,7 +43,7 @@ on:
       rule0_ref:
         description: "Pinned rule0 git tag or commit SHA to install via pip when no submodule is present"
         required: false
-        default: "v1.1.0"
+        default: "v1.2.0"
         type: string
       python_version:
         description: "Python version (>= 3.12)"

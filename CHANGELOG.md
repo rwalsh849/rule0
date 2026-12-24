@@ -2,6 +2,18 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
+## 1.2.0 (2026-12-24)
+
+- **Opt-In Diff-Level Magic-Number & Unguarded Env-Var Numeric Cast Guard (`rule0/config.py`, `rule0/_guard_ast.py`, `rule0/guard.py`, `spec/schemas/rule0_config.schema.json`, `spec/contracts/CONTRACT-003-ast-invariants.md`, `tests/test_magic_number_guard.py` — PR #236, closes #230):**
+  - Added opt-in `rule0.check_magic_numbers_in_diff` (default `false`) and `rule0.magic_number_exempt_literals` (default `[-1, 0, 1, 2, 100]`, fail-closed finite number validation).
+  - Flags newly added bare non-trivial numeric literals (`[Diff MagicNumber]`) and unguarded `int(os.getenv(...))` / `float(os.getenv(...))` / `os.environ` numeric casts (`[Diff UnguardedEnvCast]`) on touched diff lines under `rule0.strict_src_dirs`, exempting named `UPPER_CASE` module/class constants, `Enum`/`Flag` members, clamped or bounds-validated env casts (including `try/except` followed by range validation), `magic_number_exempt_literals`, booleans, test files, and `# rule0-ok:` annotated lines.
+  - Hardened from the Pre-Release Zero-Context Cold Audit: eliminated `float()` `OverflowError` on >308-digit integer literals, added `from os import environ` and `or` fallback detection, tightened sibling bounds-validation checks to inspect the assigned variable directly, and enforced colocated `test_*.py` exemption.
+
+### Upgrade Notes
+- **100% backwards-compatible minor release (`1.1.0` → `1.2.0`):** `rule0.check_magic_numbers_in_diff` defaults to `false`, so existing repositories experience zero behavior changes unless opted in.
+- **Level-1 consumers:** Upgrade via `pip install -U "rule0==1.2.0" && rule0 sync --repo-root . --show-upgrade-notes` (or `git -C .rule0 checkout v1.2.0`).
+- **Level-2/3 consumers pairing with `rule0-sdid`:** Upgrade via `pip install -U "rule0[sdid]==1.2.0" "rule0-sdid>=0.5.0"`.
+
 ## 1.1.0 (2026-12-23)
 
 - **IP-Safe Engineering Assurance Brief (`rule0 assurance-brief`) & `Rule0Plugin.on_assurance_brief()` Composition Seam (`DEC-022`, `CAP-001`, `rule0/_cli_assurance.py`, `rule0/plugins.py`, `rule0/cli.py`, `tests/test_assurance_brief.py` — PR #233, PR #234, closes #231):**

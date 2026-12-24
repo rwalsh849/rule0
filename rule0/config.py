@@ -648,15 +648,14 @@ def _parse_numeric_literal_tuple(value: Any, field_name: str) -> Tuple[int | flo
     if not isinstance(value, list):
         raise ConfigError(f"{field_name} must be a list of finite numbers, got {type(value).__name__}")
     out: List[int | float] = []
-    seen: set[float] = set()
+    seen: set[int | float] = set()
     for idx, item in enumerate(value):
         if isinstance(item, bool) or not isinstance(item, (int, float)):
             raise ConfigError(f"{field_name}[{idx}] must be a finite int or float, got {item!r}")
-        if not math.isfinite(float(item)):
+        if isinstance(item, float) and not math.isfinite(item):
             raise ConfigError(f"{field_name}[{idx}] must be finite, got {item!r}")
-        key = float(item)
-        if key not in seen:
-            seen.add(key)
+        if item not in seen:
+            seen.add(item)
             out.append(item)
     return tuple(out)
 
