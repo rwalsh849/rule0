@@ -14,7 +14,7 @@ from rule0.test_audit import (
     audit_test_diff,
     audit_test_quality_static,
     build_parser,
-    main as test_audit_main,
+    main as audit_main,
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -100,7 +100,7 @@ def _run_cli(argv: list[str]) -> tuple[int, str, str]:
     out_buf = io.StringIO()
     err_buf = io.StringIO()
     with redirect_stdout(out_buf), redirect_stderr(err_buf):
-        rc = test_audit_main(argv)
+        rc = audit_main(argv)
     return rc, out_buf.getvalue(), err_buf.getvalue()
 
 

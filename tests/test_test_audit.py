@@ -14,7 +14,7 @@ from rule0.test_audit import (
     audit_test_files_static,
     evaluate_timing_budgets,
     load_timing_baseline,
-    main as test_audit_main,
+    main as audit_main,
     parse_junit_xml,
     run_unittest_timed,
     write_timing_baseline,
@@ -159,7 +159,7 @@ class TestTestAudit(unittest.TestCase):
     def test_cli_help_no_args_junit_and_static_modes(self) -> None:
         buf_help = io.StringIO()
         with redirect_stdout(buf_help):
-            rc_no_args = test_audit_main([])
+            rc_no_args = audit_main([])
         self.assertEqual(rc_no_args, 0)
         self.assertIn("usage:", buf_help.getvalue().lower())
 
@@ -180,7 +180,7 @@ class TestTestAudit(unittest.TestCase):
 
             out_buf = io.StringIO()
             with redirect_stdout(out_buf):
-                rc = test_audit_main(
+                rc = audit_main(
                     [
                         "--repo-root",
                         str(root),
@@ -238,7 +238,7 @@ class TestTestAudit(unittest.TestCase):
             from contextlib import redirect_stderr
 
             with redirect_stdout(stdout_buf), redirect_stderr(stderr_buf):
-                rc_fail = test_audit_main(
+                rc_fail = audit_main(
                     ["--repo-root", str(root), "--junit-xml", str(fail_xml), "--write-baseline", str(bp)]
                 )
             self.assertEqual(rc_fail, 1)
@@ -265,7 +265,7 @@ class TestTestAudit(unittest.TestCase):
             miss_out = io.StringIO()
             miss_err = io.StringIO()
             with redirect_stdout(miss_out), redirect_stderr(miss_err):
-                rc_miss = test_audit_main(
+                rc_miss = audit_main(
                     ["--repo-root", str(root), "--junit-xml", str(ok_xml), "--fail-on-budget"]
                 )
             self.assertEqual(rc_miss, 1)
@@ -311,7 +311,7 @@ class TestTestAudit(unittest.TestCase):
             out_buf = io.StringIO()
             err_buf = io.StringIO()
             with redirect_stdout(out_buf), redirect_stderr(err_buf):
-                rc_json = test_audit_main(["--repo-root", str(root), "--check-static", "--json"])
+                rc_json = audit_main(["--repo-root", str(root), "--check-static", "--json"])
             self.assertEqual(rc_json, 1)
             payload = json.loads(out_buf.getvalue())
             self.assertFalse(payload["ok"])
@@ -322,7 +322,7 @@ class TestTestAudit(unittest.TestCase):
             out_buf2 = io.StringIO()
             err_buf2 = io.StringIO()
             with redirect_stdout(out_buf2), redirect_stderr(err_buf2):
-                rc_txt = test_audit_main(["--repo-root", str(root), "--check-static"])
+                rc_txt = audit_main(["--repo-root", str(root), "--check-static"])
             self.assertEqual(rc_txt, 1)
             self.assertIn("ERROR: Test directory does not exist", err_buf2.getvalue())
             self.assertNotIn("Traceback", err_buf2.getvalue())

@@ -20,7 +20,7 @@ from rule0._guard_test_mutation import (
     select_mutation_test_command,
 )
 from rule0.config import load_config
-from rule0.test_audit import build_parser, main as test_audit_main
+from rule0.test_audit import build_parser, main as audit_main
 
 
 def _git(root: Path, *args: str) -> str:
@@ -103,7 +103,7 @@ def _run_cli(argv: list[str]) -> tuple[int, str, str]:
     out_buf = io.StringIO()
     err_buf = io.StringIO()
     with redirect_stdout(out_buf), redirect_stderr(err_buf):
-        rc = test_audit_main(argv)
+        rc = audit_main(argv)
     return rc, out_buf.getvalue(), err_buf.getvalue()
 
 
