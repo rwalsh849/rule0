@@ -369,6 +369,26 @@
       "anti_spec": "Never leak repository file paths, source snippets, `rule0-ok` inline comments, or private URLs into `public` or `partner` assurance briefs",
       "decision_id": "DEC-022",
       "status": "accepted"
+    },
+    {
+      "anti_spec": "Never auto-modify .agents/rule0.json flags, ratchet_caps, or inline # rule0-ok: annotations without explicit human sign-off",
+      "decision_id": "DEC-023",
+      "status": "provisional"
+    },
+    {
+      "anti_spec": "Never emit process-drift or exemption-harvest advisories on --check, --check-diff, pre-commit, pre-push, or CI hot paths (strictly pull-based per DEC-003)",
+      "decision_id": "DEC-023",
+      "status": "provisional"
+    },
+    {
+      "anti_spec": "Never export source snippets, file contents, private paths, credentials, or consumer repository names in harvest outputs (strictly metadata-only: counts, rule codes, normalized reasons, config keys, and ADR IDs)",
+      "decision_id": "DEC-023",
+      "status": "provisional"
+    },
+    {
+      "anti_spec": "Never statically import sdid or parse spec/ inside rule0 core for reopen_triggers or SDID config drift (compose strictly via Rule0Plugin.on_advise or sdid spec --reopen-triggers)",
+      "decision_id": "DEC-023",
+      "status": "provisional"
     }
   ],
   "capabilities": [
@@ -435,7 +455,8 @@
         "DEC-016",
         "DEC-017",
         "DEC-018",
-        "DEC-020"
+        "DEC-020",
+        "DEC-023"
       ],
       "id": "CAP-002",
       "owner_node": "guard_engine",
@@ -453,6 +474,7 @@
         "169",
         "197",
         "212",
+        "244",
         "35",
         "38",
         "39",
@@ -628,7 +650,7 @@
     "spec/contracts/CONTRACT-005-sdid-frontmatter-and-defrag.md"
   ],
   "coverage": {
-    "issue_count": 34,
+    "issue_count": 35,
     "issues": {
       "124": {
         "capabilities": [
@@ -823,6 +845,14 @@
         ],
         "decisions": []
       },
+      "244": {
+        "capabilities": [
+          "CAP-002"
+        ],
+        "decisions": [
+          "DEC-023"
+        ]
+      },
       "35": {
         "capabilities": [
           "CAP-002"
@@ -1008,6 +1038,7 @@
       "216",
       "231",
       "239",
+      "244",
       "35",
       "37",
       "38",
@@ -1898,6 +1929,52 @@
       "verification_tests": [
         "tests/test_assurance_brief.py::TestEngineeringAssuranceBrief::test_standalone_and_plugin_composed_assurance_brief_dual_profile"
       ]
+    },
+    {
+      "alternatives_considered": [
+        {
+          "option": "Add a separate top-level subcommand (rule0 process-drift) with independent file walkers and telemetry parsers",
+          "rejected_reason": "Violates single-surface pull-based discovery (DEC-003) and adds redundant CLI/walker surface.",
+          "status": "rejected",
+          "tradeoffs": "Cleanly isolated entrypoint, but splits operator discovery across three overlapping read-only tools (--advise, stats, and a third CLI) and duplicates AST scanning."
+        },
+        {
+          "option": "Extend read-only rule0 guard --advise and rule0 stats with metadata-only Exemption & Config Drift Inventory + optional Rule0Plugin.on_advise() composition + cadence-triggered skills/process-drift-audit/SKILL.md",
+          "status": "selected",
+          "tradeoffs": "Reuses existing AST cache, config loader, friction telemetry (DEC-010), and Rule0Plugin seam (DEC-021) with zero hot-path overhead and zero rule0 <-> sdid coupling."
+        }
+      ],
+      "anti_specs": [
+        "Never emit process-drift or exemption-harvest advisories on --check, --check-diff, pre-commit, pre-push, or CI hot paths (strictly pull-based per DEC-003)",
+        "Never export source snippets, file contents, private paths, credentials, or consumer repository names in harvest outputs (strictly metadata-only: counts, rule codes, normalized reasons, config keys, and ADR IDs)",
+        "Never auto-modify .agents/rule0.json flags, ratchet_caps, or inline # rule0-ok: annotations without explicit human sign-off",
+        "Never statically import sdid or parse spec/ inside rule0 core for reopen_triggers or SDID config drift (compose strictly via Rule0Plugin.on_advise or sdid spec --reopen-triggers)"
+      ],
+      "capabilities": [
+        "CAP-002"
+      ],
+      "evidence_refs": [
+        "doc:spec/capabilities/CAP-002.md",
+        "doc:spec/decisions/DEC-003.md",
+        "doc:spec/decisions/DEC-010.md",
+        "issue:244"
+      ],
+      "extends": [
+        "DEC-003",
+        "DEC-010"
+      ],
+      "id": "DEC-023",
+      "path": "spec/decisions/DEC-023.md",
+      "reopen_triggers": [
+        "Clustered # rule0-ok: normalization produces >10% false groupings across real consumer repositories, requiring structured rule-code tags or configurable reason maps",
+        "Multi-repository governance teams require cross-repo metadata bundle aggregation beyond single-repository read-only harvest outputs"
+      ],
+      "source_issues": [
+        "244"
+      ],
+      "source_prs": [],
+      "status": "provisional",
+      "title": "Read-Only Process Drift & Exemption/Friction Harvest Audit"
     }
   ],
   "nodes": [
