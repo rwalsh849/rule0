@@ -393,6 +393,130 @@ class TestInitSyncAndAssetMaterialization(unittest.TestCase):
             self.assertIn("local-bin-mock:guard --repo-root", proc_home.stdout)
             self.assertIn("--no-cache", proc_home.stdout)
 
+    def test_managed_hooks_v3_resolve_primary_repo_venv_via_git_common_dir_in_linked_worktree(self) -> None:
+        for hook_name in ("pre-commit", "pre-push"):
+            rendered = cli._render_managed_hook(hook_name)
+            self.assertIn(f"{cli.MANAGED_HOOK_MARKER} v3", rendered)
+            self.assertIn("--git-common-dir", rendered)
+            self.assertIn("COMMON_ROOT", rendered)
+            idx_local = rendered.index('"$REPO_ROOT/.venv/bin/rule0"')
+            idx_common = rendered.index('"${COMMON_ROOT:+$COMMON_ROOT/.venv/bin/rule0}"')
+            idx_home = rendered.index('"${HOME:+$HOME/.local/bin/rule0}"')
+            self.assertLess(idx_local, idx_common)
+            self.assertLess(idx_common, idx_home)
+            idx_py_local = rendered.index('"$REPO_ROOT/.venv/bin/python"')
+            idx_py_common = rendered.index('"${COMMON_ROOT:+$COMMON_ROOT/.venv/bin/python}"')
+            self.assertLess(idx_py_local, idx_py_common)
+
+        if os.name == "nt":
+            return
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td).resolve()
+            # Include spaces in both primary repo and linked worktree paths
+            primary = base / "primary repo"
+            wt_dir = base / "linked worktrees" / "feat branch"
+            primary.mkdir(parents=True)
+            wt_dir.parent.mkdir(parents=True)
+
+            _git(primary, "init", "-b", "main")
+            _git(primary, "config", "user.email", "test@example.com")
+            _git(primary, "config", "user.name", "Test User")
+            (primary / "README.md").write_text("# primary\n", encoding="utf-8")
+            _git(primary, "add", "README.md")
+            _git(primary, "commit", "-m", "chore: init")
+            _git(primary, "worktree", "add", "-b", "feat/wt", str(wt_dir))
+
+            hooks_dir = primary / ".git" / "hooks"
+            written = cli._write_managed_hooks(hooks_dir, only_existing_managed=False)
+            self.assertEqual(written, ["pre-commit", "pre-push"])
+            pre_commit = hooks_dir / "pre-commit"
+            pre_push = hooks_dir / "pre-push"
+
+            # Syntax-check both hooks with POSIX sh -n
+            for hp in (pre_commit, pre_push):
+                syn = subprocess.run(["sh", "-n", str(hp)], capture_output=True, text=True, check=False)
+                self.assertEqual(syn.returncode, 0, syn.stderr)
+
+            # 1. Primary repo backend/.venv/bin/rule0 is resolved from linked worktree under minimal PATH
+            prim_rule0 = primary / "backend" / ".venv" / "bin" / "rule0"
+            prim_rule0.parent.mkdir(parents=True)
+            prim_rule0.write_text('#!/bin/sh\nprintf "primary-rule0:%s\\n" "$*"\n', encoding="utf-8")
+            prim_rule0.chmod(0o755)
+
+            proc_pc = subprocess.run(
+                [str(pre_commit)],
+                cwd=wt_dir,
+                env={"PATH": "/usr/bin:/bin"},
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10.0,
+            )
+            self.assertEqual(proc_pc.returncode, 0, proc_pc.stderr)
+            self.assertIn(f"primary-rule0:guard --repo-root {wt_dir}", proc_pc.stdout)
+            self.assertIn("--staged", proc_pc.stdout)
+
+            proc_pp = subprocess.run(
+                [str(pre_push)],
+                cwd=wt_dir,
+                env={"PATH": "/usr/bin:/bin"},
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10.0,
+            )
+            self.assertEqual(proc_pp.returncode, 0, proc_pp.stderr)
+            self.assertIn(f"primary-rule0:guard --repo-root {wt_dir}", proc_pp.stdout)
+            self.assertIn("--no-cache", proc_pp.stdout)
+
+            # 2. Worktree-local .venv/bin/rule0 takes precedence over primary repo stub
+            wt_rule0 = wt_dir / ".venv" / "bin" / "rule0"
+            wt_rule0.parent.mkdir(parents=True)
+            wt_rule0.write_text('#!/bin/sh\nprintf "wt-local-rule0:%s\\n" "$*"\n', encoding="utf-8")
+            wt_rule0.chmod(0o755)
+
+            proc_wt = subprocess.run(
+                [str(pre_commit)],
+                cwd=wt_dir,
+                env={"PATH": "/usr/bin:/bin"},
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10.0,
+            )
+            self.assertEqual(proc_wt.returncode, 0, proc_wt.stderr)
+            self.assertIn(f"wt-local-rule0:guard --repo-root {wt_dir}", proc_wt.stdout)
+
+            # 3. Removing both rule0 stubs falls back to primary backend/.venv/bin/python -m rule0.cli guard ...
+            wt_rule0.unlink()
+            prim_rule0.unlink()
+            prim_py = primary / "backend" / ".venv" / "bin" / "python"
+            prim_py.write_text('#!/bin/sh\nprintf "primary-python:%s\\n" "$*"\n', encoding="utf-8")
+            prim_py.chmod(0o755)
+
+            proc_py = subprocess.run(
+                [str(pre_commit)],
+                cwd=wt_dir,
+                env={"PATH": "/usr/bin:/bin"},
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10.0,
+            )
+            self.assertEqual(proc_py.returncode, 0, proc_py.stderr)
+            self.assertIn(f"primary-python:-m rule0.cli guard --repo-root {wt_dir}", proc_py.stdout)
+
+            # 4. rule0 sync upgrades an existing v2 managed hook to v3 cleanly
+            rc_init, _o, err_init = _run_cli(["init", "--repo-root", str(primary), "--level", "1", "--harness", "none"])
+            self.assertEqual(rc_init, 0, err_init)
+            pre_commit.write_text(f"#!/usr/bin/env sh\n{cli.MANAGED_HOOK_MARKER} v2\necho legacy-v2\n", encoding="utf-8")
+            rc_sync, _os, err_sync = _run_cli(["sync", "--repo-root", str(primary)])
+            self.assertEqual(rc_sync, 0, err_sync)
+            refreshed = pre_commit.read_text(encoding="utf-8")
+            self.assertIn(f"{cli.MANAGED_HOOK_MARKER} v3", refreshed)
+            self.assertIn("--git-common-dir", refreshed)
+
     def test_init_refuses_to_clobber_custom_hooks_and_preserves_submodule_hooks(self) -> None:
         # 1. Existing non-rule0 .git/hooks/pre-commit fails closed without writing partial config.
         with tempfile.TemporaryDirectory() as td:
