@@ -4,9 +4,8 @@ Provides:
   - `rule0 --help` / `rule0 --version`
   - `rule0 verify` single-command token-lean Level 1/2/3 verification (`VERIFY [OK]` / `VERIFY [FAIL]`)
   - `rule0 upgrade-notes` and `rule0 sync --show-upgrade-notes` surgical `### Upgrade Notes` extraction
-  - Zero-duplication subcommand dispatch to all `rule0` CLIs (`guard`/`check`, `stats`, `spec`,
-    `test-audit`, `review-pack`/`pr-receipt`, `ledger`, `split-audit`, `queue`, `train`,
-    `worktree`, `bootstrap`, `quota-audit`)
+  - Zero-duplication subcommand dispatch to all `rule0` CLIs (`guard`/`check`, `stats`, `assurance-brief`,
+    `test-audit`, `review-pack`/`pr-receipt`, `queue`, `train`, `worktree`, `bootstrap`, `quota-audit`)
   - `rule0 init --level 1|2|3` and `rule0 sync` implementing Option A materialized,
     version-stamped `.agents/rule0/` assets loaded via `importlib.resources.files("rule0")`
     (falling back cleanly to a source/submodule checkout).

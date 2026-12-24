@@ -2,6 +2,18 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
+## 1.1.0 (2026-12-23)
+
+- **IP-Safe Engineering Assurance Brief (`rule0 assurance-brief`) & `Rule0Plugin.on_assurance_brief()` Composition Seam (`DEC-022`, `CAP-001`, `rule0/_cli_assurance.py`, `rule0/plugins.py`, `rule0/cli.py`, `tests/test_assurance_brief.py` — PR #233, PR #234, closes #231):**
+  - Added pure-stdlib allowlist-only `rule0 assurance-brief [--redaction-level public|partner|auditor] [--format md|json] [--output PATH] [--forbid-terms-file PATH] [--allow-dirty] [--json]` emitting executive engineering guardrail, test-hygiene, and air-gap assurance telemetry with zero source code, file paths, or `rule0-ok` comments leaked.
+  - Extended `Rule0Plugin` (`rule0/plugins.py`) with a backwards-compatible default no-op hook `on_assurance_brief(...) -> Optional[Dict[str, Any]]` + `run_plugin_assurance_brief()` helper so companion plugins (such as `rule0-sdid>=0.4.0`) automatically compose requirements, FMEA hazard, numeric bounds, and empirical evaluation assurance sections into one unified brief without coupling `rule0` core to SDID.
+  - Hardened from the Pre-Release Zero-Context Cold Audit: fixed 2-tuple AST category unpacking on repositories with active findings/ratchets, enforced fail-closed Git cleanliness (`--untracked-files=all`) & HEAD verification, worktree-aware hook detection via `--git-common-dir`, repo-confined test walking, atomic symlink-safe `--output` writes, strict `--format md --output <md> --json` separation, redacted `forbid_term` error logs, and `ConfigError`/`PluginLoadError` fail-closed handling.
+
+### Upgrade Notes
+- **100% backwards-compatible minor release (`1.0.2` → `1.1.0`):** Zero breaking changes for existing repositories or third-party `Rule0Plugin` subclasses (`on_assurance_brief` defaults to returning `None`).
+- **Level-1 consumers:** Upgrade via `pip install -U "rule0==1.1.0" && rule0 sync --repo-root . --show-upgrade-notes` (or `git -C .rule0 checkout v1.1.0`).
+- **Level-2/3 consumers pairing with `rule0-sdid`:** Upgrade via `pip install -U "rule0[sdid]==1.1.0" "rule0-sdid>=0.4.0"` to enable unified `rule0 assurance-brief` composition with `sdid` Requirements Assurance Briefs.
+
 ## 1.0.2 (2026-12-23)
 
 - **Linked Git Worktree Venv Resolution in Managed Git Hooks (`rule0/cli.py`, `tests/test_cli.py` — closes #227):**
