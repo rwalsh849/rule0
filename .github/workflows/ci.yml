@@ -150,6 +150,9 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Install companion rule0-sdid plugin for receipt parity
+        run: python3 -m pip install --no-cache-dir --no-deps --quiet "rule0-sdid>=0.1.1"
+
       - name: Publish & verify PR Review Pack (DEC-012)
         shell: bash
         env:
