@@ -119,6 +119,17 @@ class Rule0Plugin:
     ) -> Optional[Dict[str, Any]]:
         return None
 
+    def on_assurance_brief(
+        self,
+        repo_root: Path,
+        config: ProjectConfig,
+        *,
+        redaction_level: str = "public",
+        allow_dirty: bool = False,
+        forbid_terms: Sequence[str] = (),
+    ) -> Optional[Dict[str, Any]]:
+        return None
+
     def resolve_spec_cli(
         self,
         repo_root: Path,
@@ -500,6 +511,30 @@ def run_plugin_review_pack(
             item = dict(res)
             item.setdefault("plugin", plugin.name)
             results.append(item)
+    return results
+
+
+def run_plugin_assurance_brief(
+    repo_root: Path,
+    config: ProjectConfig,
+    *,
+    redaction_level: str = "public",
+    allow_dirty: bool = False,
+    forbid_terms: Sequence[str] = (),
+    plugins: Optional[Sequence[Rule0Plugin]] = None,
+) -> Dict[str, Dict[str, Any]]:
+    active = tuple(plugins) if plugins is not None else load_plugins(repo_root, config)
+    results: Dict[str, Dict[str, Any]] = {}
+    for plugin in active:
+        res = plugin.on_assurance_brief(
+            repo_root,
+            config,
+            redaction_level=redaction_level,
+            allow_dirty=allow_dirty,
+            forbid_terms=forbid_terms,
+        )
+        if res is not None:
+            results[plugin.name] = dict(res)
     return results
 
 

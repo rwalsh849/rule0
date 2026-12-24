@@ -358,17 +358,17 @@
     {
       "anti_spec": "Never break existing third-party `Rule0Plugin` subclasses that do not override `on_assurance_brief()` (base method MUST default to returning `None`)",
       "decision_id": "DEC-022",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never import `sdid` or parse `spec/` directly inside `rule0` core (`rule0/cli.py`, `rule0/plugins.py`, `rule0/guard.py`) — compose optional requirements/safety/eval sections strictly through `Rule0Plugin.on_assurance_brief()`",
       "decision_id": "DEC-022",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never leak repository file paths, source snippets, `rule0-ok` inline comments, or private URLs into `public` or `partner` assurance briefs",
       "decision_id": "DEC-022",
-      "status": "provisional"
+      "status": "accepted"
     }
   ],
   "capabilities": [
@@ -1866,12 +1866,16 @@
       "evidence_refs": [
         "doc:spec/capabilities/CAP-001.md",
         "doc:spec/decisions/DEC-021.md",
-        "issue:231"
+        "issue:231",
+        "test:tests/test_assurance_brief.py"
       ],
       "extends": [
         "DEC-021"
       ],
       "id": "DEC-022",
+      "negative_verification_tests": [
+        "tests/test_assurance_brief.py::TestEngineeringAssuranceBrief::test_assurance_leak_guard_and_dirty_tree_fail_closed"
+      ],
       "path": "spec/decisions/DEC-022.md",
       "reopen_triggers": [
         "Multiple third-party assurance plugins need deterministic section-ordering priorities or schema versioning beyond alphabetical plugin-name ordering",
@@ -1881,8 +1885,11 @@
         "231"
       ],
       "source_prs": [],
-      "status": "provisional",
-      "title": "IP-Safe Engineering Assurance Brief (`rule0 assurance-brief`) & Optional `Rule0Plugin.on_assurance_brief` Composition Seam"
+      "status": "accepted",
+      "title": "IP-Safe Engineering Assurance Brief (`rule0 assurance-brief`) & Optional `Rule0Plugin.on_assurance_brief` Composition Seam",
+      "verification_tests": [
+        "tests/test_assurance_brief.py::TestEngineeringAssuranceBrief::test_standalone_and_plugin_composed_assurance_brief_dual_profile"
+      ]
     }
   ],
   "nodes": [
