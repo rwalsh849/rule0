@@ -1450,6 +1450,29 @@ def build_parser() -> argparse.ArgumentParser:
     notes_parser.add_argument("--changelog-path", type=str, default=None, metavar="PATH", help="Optional explicit path to CHANGELOG.md")
     notes_parser.add_argument("--json", action="store_true", help="Emit deterministic JSON upgrade-notes payload")
 
+    ab_parser = subparsers.add_parser(
+        "assurance-brief",
+        help="Export a strict allowlist-projected, IP-safe Engineering Assurance Brief (+ installed plugin briefs)",
+    )
+    ab_parser.add_argument("--repo-root", type=str, default=None, help="Target repository root (default: cwd)")
+    ab_parser.add_argument(
+        "--redaction-level",
+        choices=("public", "partner", "auditor"),
+        default="public",
+        help="Strict allowlist redaction tier: public (default), partner, or auditor",
+    )
+    ab_parser.add_argument("--format", choices=("md", "json"), default="md", help="Output format: md (default) or json")
+    ab_parser.add_argument("--output", type=str, default=None, metavar="PATH", help="Write brief to PATH instead of stdout")
+    ab_parser.add_argument("--allow-dirty", action="store_true", help="Allow generating an uncertified brief on a dirty tree")
+    ab_parser.add_argument(
+        "--forbid-terms-file",
+        type=str,
+        default=None,
+        metavar="PATH",
+        help="Fail closed if any confidential term listed in PATH appears in the rendered brief",
+    )
+    ab_parser.add_argument("--json", action="store_true", help="Emit deterministic JSON payload")
+
     for sub_name, sub_help in _DELEGATED_DESCRIPTIONS:
         sub_p = subparsers.add_parser(sub_name, add_help=False, help=sub_help)
         sub_p.add_argument("args", nargs=argparse.REMAINDER)
@@ -1485,6 +1508,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return _run_verify(args)
     if args.command == "upgrade-notes":
         return run_upgrade_notes_cli(args, bundled_assets_root_fn=resolve_bundled_assets_root)
+    if args.command == "assurance-brief":
+        from rule0._cli_assurance import run_assurance_brief_cli
+
+        return run_assurance_brief_cli(args)
     parser.print_help()
     return 0
 
