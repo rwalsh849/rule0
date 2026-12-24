@@ -33,7 +33,7 @@
 
 | ID | Title | Status | Owner Node | Tier | Schemas | Decisions | Contracts |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `CAP-001` | Fail-Closed Config & Manifest Validation | `active` | `config_core` | `core` | spec/schemas/rule0_config.schema.json | DEC-001, DEC-002, DEC-004, DEC-006, DEC-011, DEC-016, DEC-017, DEC-018, DEC-021 | spec/contracts/CONTRACT-001-plugin-security.md |
+| `CAP-001` | Fail-Closed Config & Manifest Validation | `active` | `config_core` | `core` | spec/schemas/rule0_config.schema.json | DEC-001, DEC-002, DEC-004, DEC-006, DEC-011, DEC-016, DEC-017, DEC-018, DEC-021, DEC-022 | spec/contracts/CONTRACT-001-plugin-security.md |
 | `CAP-002` | Rule 0 AST/Diff Guard, Air-Gap & Non-Intrusive Advisor | `active` | `guard_engine` | `service` | spec/schemas/rule0_config.schema.json | DEC-001, DEC-002, DEC-003, DEC-004, DEC-005, DEC-006, DEC-010, DEC-013, DEC-014, DEC-015, DEC-016, DEC-017, DEC-018, DEC-020 | spec/contracts/CONTRACT-001-plugin-security.md, spec/contracts/CONTRACT-002-release-and-upgrade.md, spec/contracts/CONTRACT-003-ast-invariants.md, spec/contracts/CONTRACT-004-hook-protocols.md |
 | `CAP-005` | Pluggable Multi-Worker Issue Tracker & Work Queue | `active` | `queue_tracker` | `service` | spec/schemas/issue_record.schema.json, spec/schemas/rule0_config.schema.json | DEC-001, DEC-004, DEC-006, DEC-015, DEC-020 | spec/contracts/CONTRACT-001-plugin-security.md |
 | `CAP-006` | Rolling `--no-ff` Integration Train Orchestrator | `active` | `train_engine` | `service` | spec/schemas/rule0_config.schema.json | DEC-001, DEC-004, DEC-017 | - |
@@ -66,6 +66,7 @@
 | `DEC-019` | Structured Tradeoff Matrices, Non-Empirical Evidence Prefixes, Operating Envelopes, and Decision Lineage on DEC-*.md | `accepted` | - | doc:spec/contracts/CONTRACT-005-sdid-frontmatter-and-defrag.md, doc:spec/schemas/spec_graph.schema.json, issue:189, pr:192, pr:193 | Multi-option hardware/architecture evaluations require numeric scoring weights or multi-dimensional Pareto tables beyond flat {option, status, tradeoffs, rejected_reason} mappings; Downstream audit tooling requires automated cross-node or cross-decision budget-sum aggregation on operating_envelope beyond per-decision flat numeric/unit bounds |
 | `DEC-020` | PreToolUse --context-for Gate, All-Issue-Type Queue Context Injection & --reopen-triggers Export | `accepted` | CAP-002, CAP-005 | doc:spec/capabilities/CAP-002.md, doc:spec/capabilities/CAP-005.md, doc:spec/contracts/CONTRACT-004-hook-protocols.md, doc:spec/schemas/rule0_config.schema.json, issue:197, pr:198, pr:199, test:tests/test_spec_dec_020.py | Antigravity or Claude Code adds native PreToolUse non-blocking context injection across all file-editing tools without requiring a 1-bounce receipt gate; Cross-language or multi-repo issue trackers require asynchronous background --context-for resolution beyond local subprocess calls in queue create |
 | `DEC-021` | Pure-Stdlib Rule0Plugin Extension Seam, Dual Plugin Discovery & Top-Level plugins Config Passthrough | `accepted` | CAP-001 | doc:spec/architecture/system_graph.json, doc:spec/capabilities/CAP-001.md, doc:spec/contracts/CONTRACT-001-plugin-security.md, doc:spec/schemas/rule0_config.schema.json, issue:211, issue:216, test:tests/test_plugins.py | External plugins require asynchronous or parallel execution ordering guarantees (explicit priority weights or dependency ordering between multiple co-installed plugins) beyond deterministic alphabetical discovery; A non-Python plugin host protocol (JSON-RPC over stdin/stdout) is required so compiled Rust/Go/TypeScript extensions can participate in Rule0Plugin hooks without a Python shim |
+| `DEC-022` | IP-Safe Engineering Assurance Brief (`rule0 assurance-brief`) & Optional `Rule0Plugin.on_assurance_brief` Composition Seam | `provisional` | CAP-001 | doc:spec/capabilities/CAP-001.md, doc:spec/decisions/DEC-021.md, issue:231 | Multiple third-party assurance plugins need deterministic section-ordering priorities or schema versioning beyond alphabetical plugin-name ordering; External compliance consumers require signed attestation envelopes (e.g., DSSE / in-toto) in addition to SHA-256 commitment hashes |
 
 ### Decision Lineage & Operating Envelopes
 
@@ -73,6 +74,7 @@
 | :--- | :--- | :--- | :--- |
 | `DEC-020` | DEC-015, DEC-016 | - | - |
 | `DEC-021` | DEC-001, DEC-002, DEC-004, DEC-006 | - | - |
+| `DEC-022` | DEC-021 | - | - |
 
 ### Decision Alternatives & Tradeoffs
 
@@ -81,6 +83,8 @@
 | `DEC-021` | Hardcode optional try/except imports of external packages (e.g. try: import sdid) directly inside guard.py and review_pack.py | `rejected` | Quick to wire for one package, but couples rule0 core to a specific external package name and blocks zero-install Git submodule consumers | Violates clean extension-seam stewardship (DEC-006) and breaks zero-install submodule workflows |
 | `DEC-021` | Use pluggy or stevedore for plugin registration | `rejected` | Established ecosystems, but adds third-party runtime dependencies violating DEC-001 zero-dependency 0s startup | Violates DEC-001 pure-stdlib invariant |
 | `DEC-021` | Pure-stdlib Rule0Plugin base class + importlib.metadata.entry_points('rule0.plugins') + repo-confined rule0.plugin_modules + top-level plugins config passthrough | `selected` | Zero third-party dependencies, 0s startup when unused, works identically for pip-installed wheels and zero-install Git submodules, and eliminates lockstep config releases | - |
+| `DEC-022` | Keep assurance briefs exclusively inside `rule0-sdid` with no `rule0` CLI or plugin seam | `rejected` | Zero code in `rule0`, but Level-1 `rule0` users get no IP-safe engineering assurance brief and paired `rule0 + rule0-sdid` users cannot generate one unified brief. | Violates clean Level-1 standalone value and `DEC-021` plugin-seam composition. |
+| `DEC-022` | Add standalone allowlist-only `rule0 assurance-brief` in `rule0` core + optional `Rule0Plugin.on_assurance_brief()` hook | `selected` | Keeps `rule0` core 100% pure-stdlib and decoupled from SDID while automatically composing `rule0-sdid`'s requirements/safety/eval assurance metrics when installed. | - |
 
 ## Pending Decisions & Open Questions
 
@@ -162,6 +166,9 @@
 | `DEC-021` | `accepted` | Never import spec_engine, ledger_engine, or any external plugin package statically inside config_core (rule0/config.py or rule0/plugins.py) |
 | `DEC-021` | `accepted` | Never introduce third-party plugin-loading libraries (pluggy, stevedore) into rule0/plugins.py — stay strictly on Python >= 3.12 stdlib |
 | `DEC-021` | `accepted` | Never silently swallow plugin load failures, missing create_plugin factories, invalid plugin names, or duplicate plugin registrations |
+| `DEC-022` | `provisional` | Never break existing third-party `Rule0Plugin` subclasses that do not override `on_assurance_brief()` (base method MUST default to returning `None`) |
+| `DEC-022` | `provisional` | Never import `sdid` or parse `spec/` directly inside `rule0` core (`rule0/cli.py`, `rule0/plugins.py`, `rule0/guard.py`) — compose optional requirements/safety/eval sections strictly through `Rule0Plugin.on_assurance_brief()` |
+| `DEC-022` | `provisional` | Never leak repository file paths, source snippets, `rule0-ok` inline comments, or private URLs into `public` or `partner` assurance briefs |
 
 ## Historical PR / Issue Reconstruction Traceability
 
@@ -191,6 +198,7 @@
 | `issue` | `212` | CAP-002 | - |
 | `issue` | `213` | CAP-009 | - |
 | `issue` | `216` | CAP-001 | DEC-021 |
+| `issue` | `231` | CAP-001 | DEC-022 |
 | `issue` | `35` | CAP-002 | - |
 | `issue` | `37` | CAP-006 | - |
 | `issue` | `38` | CAP-002 | - |

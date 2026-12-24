@@ -354,6 +354,21 @@
       "anti_spec": "Never silently swallow plugin load failures, missing create_plugin factories, invalid plugin names, or duplicate plugin registrations",
       "decision_id": "DEC-021",
       "status": "accepted"
+    },
+    {
+      "anti_spec": "Never break existing third-party `Rule0Plugin` subclasses that do not override `on_assurance_brief()` (base method MUST default to returning `None`)",
+      "decision_id": "DEC-022",
+      "status": "provisional"
+    },
+    {
+      "anti_spec": "Never import `sdid` or parse `spec/` directly inside `rule0` core (`rule0/cli.py`, `rule0/plugins.py`, `rule0/guard.py`) — compose optional requirements/safety/eval sections strictly through `Rule0Plugin.on_assurance_brief()`",
+      "decision_id": "DEC-022",
+      "status": "provisional"
+    },
+    {
+      "anti_spec": "Never leak repository file paths, source snippets, `rule0-ok` inline comments, or private URLs into `public` or `partner` assurance briefs",
+      "decision_id": "DEC-022",
+      "status": "provisional"
     }
   ],
   "capabilities": [
@@ -370,7 +385,8 @@
         "DEC-016",
         "DEC-017",
         "DEC-018",
-        "DEC-021"
+        "DEC-021",
+        "DEC-022"
       ],
       "id": "CAP-001",
       "owner_node": "config_core",
@@ -385,6 +401,7 @@
         "169",
         "211",
         "216",
+        "231",
         "4"
       ],
       "source_prs": [
@@ -610,7 +627,7 @@
     "spec/contracts/CONTRACT-005-sdid-frontmatter-and-defrag.md"
   ],
   "coverage": {
-    "issue_count": 32,
+    "issue_count": 33,
     "issues": {
       "124": {
         "capabilities": [
@@ -789,6 +806,14 @@
         ],
         "decisions": [
           "DEC-021"
+        ]
+      },
+      "231": {
+        "capabilities": [
+          "CAP-001"
+        ],
+        "decisions": [
+          "DEC-022"
         ]
       },
       "35": {
@@ -974,6 +999,7 @@
       "212",
       "213",
       "216",
+      "231",
       "35",
       "37",
       "38",
@@ -1814,6 +1840,49 @@
         "tests/test_plugins.py::TestPluginConfigAndDiscovery::test_explicit_plugin_shadows_builtin_factory_cleanly",
         "tests/test_plugins.py::TestPluginConfigAndDiscovery::test_plugins_config_passthrough_and_plugin_modules_dual_profile"
       ]
+    },
+    {
+      "alternatives_considered": [
+        {
+          "option": "Keep assurance briefs exclusively inside `rule0-sdid` with no `rule0` CLI or plugin seam",
+          "rejected_reason": "Violates clean Level-1 standalone value and `DEC-021` plugin-seam composition.",
+          "status": "rejected",
+          "tradeoffs": "Zero code in `rule0`, but Level-1 `rule0` users get no IP-safe engineering assurance brief and paired `rule0 + rule0-sdid` users cannot generate one unified brief."
+        },
+        {
+          "option": "Add standalone allowlist-only `rule0 assurance-brief` in `rule0` core + optional `Rule0Plugin.on_assurance_brief()` hook",
+          "status": "selected",
+          "tradeoffs": "Keeps `rule0` core 100% pure-stdlib and decoupled from SDID while automatically composing `rule0-sdid`'s requirements/safety/eval assurance metrics when installed."
+        }
+      ],
+      "anti_specs": [
+        "Never import `sdid` or parse `spec/` directly inside `rule0` core (`rule0/cli.py`, `rule0/plugins.py`, `rule0/guard.py`) — compose optional requirements/safety/eval sections strictly through `Rule0Plugin.on_assurance_brief()`",
+        "Never leak repository file paths, source snippets, `rule0-ok` inline comments, or private URLs into `public` or `partner` assurance briefs",
+        "Never break existing third-party `Rule0Plugin` subclasses that do not override `on_assurance_brief()` (base method MUST default to returning `None`)"
+      ],
+      "capabilities": [
+        "CAP-001"
+      ],
+      "evidence_refs": [
+        "doc:spec/capabilities/CAP-001.md",
+        "doc:spec/decisions/DEC-021.md",
+        "issue:231"
+      ],
+      "extends": [
+        "DEC-021"
+      ],
+      "id": "DEC-022",
+      "path": "spec/decisions/DEC-022.md",
+      "reopen_triggers": [
+        "Multiple third-party assurance plugins need deterministic section-ordering priorities or schema versioning beyond alphabetical plugin-name ordering",
+        "External compliance consumers require signed attestation envelopes (e.g., DSSE / in-toto) in addition to SHA-256 commitment hashes"
+      ],
+      "source_issues": [
+        "231"
+      ],
+      "source_prs": [],
+      "status": "provisional",
+      "title": "IP-Safe Engineering Assurance Brief (`rule0 assurance-brief`) & Optional `Rule0Plugin.on_assurance_brief` Composition Seam"
     }
   ],
   "nodes": [
