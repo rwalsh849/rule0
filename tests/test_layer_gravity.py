@@ -390,6 +390,207 @@ class TestLayerGravityProfileBMultiStackAndCrud(unittest.TestCase):
             self.assertTrue(any("[Diff LayerGravityComplexity]" in v and "frontend_gcs/panel.js" in v for v in staged_viols), staged_viols)
             self.assertTrue(any("[Diff LayerGravityComplexity]" in v and "rta_core/src/safety_gate.rs" in v for v in staged_viols), staged_viols)
 
+    def test_cold_audit_polyglot_lexer_diff_exemption_and_telemetry_hardening(self) -> None:
+        from rule0._guard_layer_gravity import match_layer_glob
+        from rule0.config import extract_rule_codes
+
+        # 1) Friction telemetry preserves full LayerGravity* rule codes
+        codes = extract_rule_codes(
+            [
+                "[Diff LayerGravityCrossStack] a.py:1 msg",
+                "[Diff LayerGravityComplexity] b.py:1 msg",
+                "[Diff LayerGravitySyntaxError] c.py:1 msg",
+            ]
+        )
+        self.assertEqual(
+            codes,
+            {
+                "Diff LayerGravityCrossStack": 1,
+                "Diff LayerGravityComplexity": 1,
+                "Diff LayerGravitySyntaxError": 1,
+            },
+        )
+
+        # 2) Dot-directories and Next.js [id] / glob char-classes
+        self.assertTrue(match_layer_glob(".internal/a.py", ".internal/**"))
+        self.assertFalse(match_layer_glob(".internal/a.py", "internal/**"))
+        self.assertTrue(match_layer_glob("frontend/pages/[id]/page.tsx", "frontend/pages/[id]"))
+        self.assertTrue(match_layer_glob("src/v1/a.py", "src/v[12]/*.py"))
+        self.assertFalse(match_layer_glob("src/v3/a.py", "src/v[12]/*.py"))
+
+        # 3) Config hardening: duplicate stripped stack, Windows drive path, conflicting inline regex flags
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            for bad_lg, needle in [
+                (
+                    {"stacks": {"app": [{"name": "a", "paths": ["a/**"]}], " app ": [{"name": "b", "paths": ["b/**"]}]}},
+                    "Duplicate stack name",
+                ),
+                (
+                    {"stacks": {"app": [{"name": "a", "paths": ["C:\\Windows\\**"]}]}},
+                    "repo-relative",
+                ),
+                (
+                    {
+                        "stacks": {"app": [{"name": "a", "paths": ["a/**"]}]},
+                        "forbidden_patterns_above_layer": [{"layer": "a", "patterns": ["(?u)(?a)foo"]}],
+                    },
+                    "invalid regex",
+                ),
+            ]:
+                (root / ".agents").mkdir(exist_ok=True)
+                (root / ".agents" / "rule0.json").write_text(
+                    json.dumps({"rule0": {"layer_gravity": bad_lg}}),
+                    encoding="utf-8",
+                )
+                with self.assertRaises(ConfigError) as ctx:
+                    load_config(root, require_config=True)
+                self.assertIn(needle, str(ctx.exception))
+
+        # 4) End-to-end polyglot lexing, f-strings, exemptions, git mv, diff.noprefix, multiline imports
+        cfg_data = {
+            "rule0": {
+                "scan_dirs": ["src"],
+                "layer_gravity": {
+                    "stacks": {
+                        "backend": [
+                            {"name": "db", "paths": ["src/db/**", "cloud_crate/src/db/**"]},
+                            {"name": "api", "paths": ["src/api/**", "app_crate/src/api/**", ".internal/api/**"]},
+                        ],
+                        "web": [
+                            {"name": "ui", "paths": ["web/**"]},
+                        ],
+                    },
+                    "cross_stack_rules": [
+                        {"from": "web.ui", "forbid": ["backend.db"]},
+                        {"from": "backend.api", "forbid": ["web.ui"]},
+                    ],
+                    "forbidden_imports_above_layer": [
+                        {"stack": "backend", "layer": "db", "modules": ["sqlite3", "src/db/secret.py", "cloud_crate/src/db/repo.rs"]},
+                    ],
+                    "forbidden_patterns_above_layer": [
+                        {"stack": "backend", "layer": "db", "patterns": [r"\bDELETE\s+FROM\b"], "target": "strings_only"},
+                        {"stack": "backend", "layer": "db", "patterns": [r"\braw_exec\("], "target": "code_only"},
+                    ],
+                    "layer_complexity_ratchet": [
+                        {"stack": "backend", "layer": "api", "max_mutable_globals": 0, "max_handler_lines": 5, "max_handler_branches": 1},
+                        {"stack": "web", "layer": "ui", "max_mutable_globals": 0, "max_handler_lines": 4, "max_handler_branches": 1},
+                    ],
+                },
+            }
+        }
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write_files(
+                root,
+                {
+                    ".agents/rule0.json": json.dumps(cfg_data),
+                    "src/db/safe.py": "def ok() -> int:\n    return 1\n",
+                    "src/db/secret.py": "def drop() -> None:\n    pass\n",
+                    "src/db/movable.py": "import sqlite3\n\ndef keep() -> None:\n    pass\n",
+                    "src/api/multi.py": "from src.db import (\n    safe,\n)\n",
+                    "cloud_crate/src/db/repo.rs": "pub fn query() -> i32 { 1 }\n",
+                    "app_crate/src/api/handler.rs": "pub fn ok() -> i32 { 1 }\n",
+                    "web/view.ts": "export const ok = () => 1;\n",
+                },
+            )
+            _init_git_repo(root)
+            # Enable diff.noprefix=true to verify diff guard still catches violations
+            subprocess.run(["git", "-C", str(root), "config", "diff.noprefix", "true"], check=True, capture_output=True)
+            cfg = load_config(root, require_config=True)
+            self.assertEqual(audit_repo_rule0_invariants(root, config=cfg, use_cache=False), [])
+
+            # Move file upward from db -> api via git mv (100% rename!)
+            subprocess.run(["git", "-C", str(root), "mv", "src/db/movable.py", "src/api/movable.py"], check=True, capture_output=True)
+
+            # Mutate files with every cold-audit edge case
+            _write_files(
+                root,
+                {
+                    # Multiline Python import adding secret on line 3 + f-string SQL + concatenated docstring + spoofed rule0-ok + tuple globals
+                    "src/api/multi.py": (
+                        '"doc part 1 " "DELETE FROM ignored_doc"\n'
+                        "from src.db import (\n"
+                        "    safe,\n"
+                        "    secret,\n"
+                        ")\n"
+                        "a, b = {}, {}\n"
+                        'def f(fid: int) -> str:\n'
+                        '    q = f"DELETE FROM flights WHERE id = {fid} # rule0-ok: spoof"\n'
+                        '    s = "raw_exec(in_string_not_code)"\n'
+                        "    return q + s\n"
+                    ),
+                    # Dot-directory file
+                    ".internal/api/hidden.py": "import sqlite3\n",
+                    # Rust: lifetime &'static, raw string r#"..."#, multiline cross-crate grouped use, static mut, multiline fn
+                    "app_crate/src/api/handler.rs": (
+                        'const LABEL: &\'static str = r#"hello "world"#;\n'
+                        'const WIN: &str = r"C:\\";\n'
+                        "use cloud_crate::db::{\n"
+                        "    repo,\n"
+                        "};\n"
+                        "static mut BAD_STATE: u32 = 0;\n"
+                        "pub fn fat_rs(\n"
+                        "    x: i32,\n"
+                        ") -> i32 {\n"
+                        "    if x > 0 {\n"
+                        "        if x > 1 { return 2; }\n"
+                        "    }\n"
+                        "    0\n"
+                        "}\n"
+                    ),
+                    # JS/TS: regex literal /'/, multiline import with dotted filename, string require non-FP, reasonless /* rule0-ok: */, multiline & destructured & typed arrow handler
+                    "web/view.ts": (
+                        "import {\n"
+                        "  foo,\n"
+                        "} from '../src/db/flight.repo'; /* rule0-ok: */\n"
+                        "const note = \"never call require('../src/db/safe')\";\n"
+                        "const re = /'/g;\n"
+                        "let badGlobal = 1;\n"
+                        "export function fatDestruct({ id }: any)\n"
+                        "{\n"
+                        "  if (id > 0) {\n"
+                        "    if (id > 1) { return 2; }\n"
+                        "  }\n"
+                        "  return 0;\n"
+                        "}\n"
+                        "export const typedArrow = (x: number): number => {\n"
+                        "  if (x > 0) {\n"
+                        "    if (x > 1) { return 2; }\n"
+                        "  }\n"
+                        "  return 0;\n"
+                        "};\n"
+                    ),
+                },
+            )
+
+            repo_viols = audit_repo_rule0_invariants(root, config=cfg, use_cache=False)
+            # Python checks
+            self.assertTrue(any("[LayerGravityImport]" in v and "src/api/multi.py" in v and "secret" in v for v in repo_viols), repo_viols)
+            self.assertTrue(any("[LayerGravityPattern]" in v and "src/api/multi.py" in v and "DELETE" in v for v in repo_viols), repo_viols)
+            self.assertFalse(any("[LayerGravityPattern]" in v and "src/api/multi.py" in v and "raw_exec" in v for v in repo_viols), repo_viols)
+            self.assertFalse(any("[LayerGravityPattern]" in v and "src/api/multi.py:1" in v for v in repo_viols), repo_viols)
+            self.assertTrue(any("[LayerGravityComplexity]" in v and "src/api/multi.py" in v and "2 mutable" in v for v in repo_viols), repo_viols)
+            self.assertTrue(any("[LayerGravityImport]" in v and ".internal/api/hidden.py" in v for v in repo_viols), repo_viols)
+            # Rust checks (lifetimes & raw strings didn't blank file; grouped cross-crate use & static mut & multiline fn caught)
+            self.assertTrue(any("[LayerGravityImport]" in v and "app_crate/src/api/handler.rs" in v and "cloud_crate::db::repo" in v for v in repo_viols), repo_viols)
+            self.assertTrue(any("[LayerGravityComplexity]" in v and "app_crate/src/api/handler.rs" in v and "BAD_STATE" in v for v in repo_viols), repo_viols)
+            self.assertTrue(any("[LayerGravityComplexity]" in v and "app_crate/src/api/handler.rs" in v and "fat_rs" in v and "spans" in v for v in repo_viols), repo_viols)
+            self.assertTrue(any("[LayerGravityComplexity]" in v and "app_crate/src/api/handler.rs" in v and "fat_rs" in v and "branch" in v for v in repo_viols), repo_viols)
+            # JS/TS checks (multiline dotted import + reasonless /* rule0-ok: */ NOT exempted; string require NOT flagged; /'/ regex didn't desync; destructured + typedArrow caught)
+            self.assertTrue(any("[LayerGravityCrossStack]" in v and "web/view.ts" in v and "flight.repo" in v for v in repo_viols), repo_viols)
+            self.assertFalse(any("safe" in v and "web/view.ts" in v for v in repo_viols), repo_viols)
+            self.assertTrue(any("[LayerGravityComplexity]" in v and "web/view.ts" in v and "badGlobal" in v for v in repo_viols), repo_viols)
+            self.assertTrue(any("[LayerGravityComplexity]" in v and "web/view.ts" in v and "fatDestruct" in v for v in repo_viols), repo_viols)
+            self.assertTrue(any("[LayerGravityComplexity]" in v and "web/view.ts" in v and "typedArrow" in v for v in repo_viols), repo_viols)
+
+            # Diff checks (under diff.noprefix=true, git mv, and multiline Python import!)
+            diff_viols = audit_diff_rule0_invariants(root, config=cfg, base_ref="main", use_cache=False)
+            self.assertTrue(any("[Diff LayerGravityImport]" in v and "src/api/movable.py" in v and "sqlite3" in v for v in diff_viols), diff_viols)
+            self.assertTrue(any("[Diff LayerGravityImport]" in v and "src/api/multi.py" in v and "secret" in v for v in diff_viols), diff_viols)
+            self.assertTrue(any("[Diff LayerGravityImport]" in v and "app_crate/src/api/handler.rs" in v for v in diff_viols), diff_viols)
+            self.assertTrue(any("[Diff LayerGravityCrossStack]" in v and "web/view.ts" in v for v in diff_viols), diff_viols)
+
 
 if __name__ == "__main__":
     unittest.main()

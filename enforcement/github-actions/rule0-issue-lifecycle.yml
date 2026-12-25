@@ -33,7 +33,7 @@
 #       uses: ./.github/workflows/rule0-issue-lifecycle.yml
 #       with:
 #         rule0_path: ".rule0" # or "" to install via pip from rule0_ref
-#         rule0_ref: "v1.4.1"
+#         rule0_ref: "v1.5.0"
 name: Rule 0 Issue Lifecycle Guard
 
 on:
@@ -51,7 +51,7 @@ on:
       rule0_ref:
         description: "Pinned rule0 git tag or commit SHA to install via pip when no submodule is present"
         required: false
-        default: "v1.4.1"
+        default: "v1.5.0"
         type: string
       python_version:
         description: "Python version (>= 3.12)"
@@ -120,7 +120,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          RULE0_REF="${RULE0_REF:-v1.4.1}"
+          RULE0_REF="${RULE0_REF:-v1.5.0}"
           PR_OPEN_LABEL="${PR_OPEN_LABEL:-pr-open:local}"
           REMOTE_PR_OPEN_LABEL="${REMOTE_PR_OPEN_LABEL:-pr-open:remote}"
           if [ "${RULE0_DIR_IS_SET:-false}" != "true" ] && [ -z "${RULE0_DIR:-}" ]; then
@@ -181,7 +181,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          RULE0_REF="${RULE0_REF:-v1.4.1}"
+          RULE0_REF="${RULE0_REF:-v1.5.0}"
           if [ "${RULE0_DIR_IS_SET:-false}" != "true" ] && [ -z "${RULE0_DIR:-}" ]; then
             if [ -e ".rule0" ] || { [ -f .gitmodules ] && git config -f .gitmodules --get-regexp '^submodule\..*\.path$' 2>/dev/null | awk '{print $2}' | grep -Fxq -- ".rule0"; }; then
               RULE0_DIR=".rule0"
