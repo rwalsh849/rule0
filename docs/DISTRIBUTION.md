@@ -47,9 +47,9 @@ uvx --from rule0 rule0-guard --repo-root . --check
 2. **`release` Job (`needs: verify`):**
    - **Fail-closed version parity:** Verifies the `vX.Y.Z` tag matches `pyproject.toml` (`[project].version`), `rule0/__init__.py` (`__version__`), and `adapters/antigravity/plugin.json` (`version`).
    - **Release notes extraction:** Parses `CHANGELOG.md` in Python to extract the exact `## X.Y.Z` section and fails closed if the `### Upgrade Notes` subsection is missing.
-   - **Artifacts & checksums:** Builds `rule0-<version>.tar.gz` and `rule0-<version>-py3-none-any.whl` (`python3 -m build`), generates `dist/SHA256SUMS.txt`, and uploads those exact bytes to the GitHub Release (`softprops/action-gh-release@v2`) and downstream `publish-pypi` job.
+   - **Artifacts & checksums:** Builds `rule0-<version>.tar.gz` and `rule0-<version>-py3-none-any.whl` (`python3 -m build`), generates `dist/SHA256SUMS.txt`, and uploads those exact bytes to the GitHub Release (`softprops/action-gh-release@v3`) and downstream `publish-pypi` job.
    - **Isolated wheel smoke gate:** Installs `dist/*.whl` (`--no-deps --no-index`) into an isolated `$RUNNER_TEMP/wheel-smoke-venv` and verifies `rule0 --version`, `rule0 init --level 1 --harness claude,cursor,codex,antigravity`, `rule0 check --no-cache`, `rule0 upgrade-notes --from-version 0.18.0`, and `rule0 quota-audit --json` inside a clean `$RUNNER_TEMP/wheel-smoke-repo` outside `$GITHUB_WORKSPACE` (exercising packaged `rule0/_bundled_assets/` with zero source-checkout fallback) before uploading or attesting distributions.
-   - **SLSA build provenance:** Generates cryptographic GitHub Artifact Attestations (`actions/attest-build-provenance@v2`). Consumers can verify downloaded release artifacts via:
+   - **SLSA build provenance:** Generates cryptographic GitHub Artifact Attestations (`actions/attest-build-provenance@v4`). Consumers can verify downloaded release artifacts via:
      ```bash
      gh attestation verify rule0-*.whl --repo rwalsh849/rule0
      ```
@@ -110,7 +110,7 @@ Consumers can embed `rule0` as a single step inside an existing CI job via the r
 
 ```yaml
 steps:
-  - uses: actions/checkout@v4
+  - uses: actions/checkout@v7
     with:
       fetch-depth: 0
 
