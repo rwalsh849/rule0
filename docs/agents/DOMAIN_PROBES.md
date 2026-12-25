@@ -64,6 +64,6 @@
 
 ## Probe 11 — CRLF PR/Commit Parsing, Git `pre-push` `stdin` Refspecs & Standalone/Reusable Workflow Submodule Resolution
 - **Failure class:** Markdown/issue parsers failing to strip CRLF (`\r\n`) fenced code blocks, HTML comments, or foreign PR links; Git `pre-push` hooks inspecting only `HEAD` instead of `stdin` refspecs (`<local_ref> <local_sha> <remote_ref> <remote_sha>`); or dual-trigger (`pull_request`/`push` + `workflow_call`) workflows expanding `${{ inputs.rule0_path }}` to `""` on standalone runs and bypassing `.rule0/` submodules.
-- **Origin:** Pre-release zero-context cold audit for `v1.4.0`.
+- **Origin:** Pre-release zero-context cold audit for `v1.4.0` <!-- rule0-version-exempt -->.
 - **Read-only check & sibling surfaces:** Inspect `rule0/_queue_lifecycle.py`, `rule0/_guard_issue_claim.py`, `rule0/guard.py`, `rule0/cli.py`, `enforcement/git-hooks/pre-push`, and `enforcement/github-actions/*.yml`.
 - **Fail criterion:** CRLF fenced blocks or HTML comments leak `#<N>` issue references, `pre-push` skips pushed feature branches when `HEAD` is on `main` or blocks tag/delete pushes, or standalone workflow runs silently bypass `.rule0/` submodules.

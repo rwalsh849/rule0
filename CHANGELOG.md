@@ -2,13 +2,16 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
-## Unreleased
+## 1.4.1 (2026-12-25)
 
-- **Configurable Self-Hosted Runner Routing (`runs_on_json`) Across Reusable GitHub Actions Templates (`.github/workflows/rule0-ci.yml`, `enforcement/github-actions/rule0-ci.yml`, `enforcement/github-actions/rule0-issue-lifecycle.yml`, `enforcement/github-actions/rule0-review-pack.yml`, `enforcement/github-actions/rule0-resolve-main.yml`, `HARNESS_INTEGRATION.md`, `tests/test_packaging.py`):**
+- **Configurable Self-Hosted Runner Routing (`runs_on_json`) Across Reusable GitHub Actions Templates (`.github/workflows/rule0-ci.yml`, `enforcement/github-actions/rule0-ci.yml`, `enforcement/github-actions/rule0-issue-lifecycle.yml`, `enforcement/github-actions/rule0-review-pack.yml`, `enforcement/github-actions/rule0-resolve-main.yml`, `HARNESS_INTEGRATION.md`, `tests/test_packaging.py` — PR #255):**
   - Added optional `runs_on_json` input (default `'"ubuntu-latest"'`, evaluated via `fromJSON(inputs.runs_on_json || '"ubuntu-latest"')`) across all four reusable/copy-paste GitHub Actions templates so private repositories using self-hosted runners (e.g. `'["self-hosted", "linux", "ARM64"]'`) can route jobs without hand-patching templates or burning GitHub-hosted Actions minutes.
+- **Ignore Embedded PR Review Receipt `#<N>` Refs in `sync_pr_issue_lifecycle` (`rule0/_queue_lifecycle.py`, `tests/test_issue_lifecycle.py` — PR #258, closes #257):**
+  - Added `_strip_review_receipt_sections()` inside `_strip_code_and_noise_markup()` so historical Pillar 1 `source_issues` (`#<N>` tokens inside embedded `# PR Review Receipt` sections or receipt HTML comment markers) no longer trigger false-positive `blocked`/`needs-decision` failures or spurious `pr-open:*` label mutations (while author-written `#<N>` references before/after the receipt remain fail-closed).
 
 ### Upgrade Notes
-- **100% backwards-compatible:** `runs_on_json` defaults to `'"ubuntu-latest"'` when omitted or when workflows run standalone on `pull_request`/`push`. Private repositories on self-hosted runners can pass `runs_on_json: '["self-hosted", "linux", "ARM64"]'` via `workflow_call`.
+- **Drop-in patch release (`1.4.0` → `1.4.1`):** Zero breaking changes. `runs_on_json` defaults to `'"ubuntu-latest"'` when omitted or when workflows run standalone on `pull_request`/`push`.
+- Upgrade via `pip install -U "rule0==1.4.1" && rule0 sync --repo-root . --show-upgrade-notes` (or `pip install -U "rule0[sdid]==1.4.1" "rule0-sdid>=0.6.0"`, or `git -C .rule0 checkout v1.4.1`). Private repositories on self-hosted runners can pass `runs_on_json: '["self-hosted", "linux", "ARM64"]'` via `workflow_call`.
 
 ## 1.4.0 (2026-12-25)
 
