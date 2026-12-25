@@ -26,18 +26,13 @@ import subprocess
 import tokenize
 from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Set, Tuple
 
+from rule0._guard_ast import (
+    BARE_RULE0_OK_RE as _BARE_RULE0_OK_RE,
+    COMBINED_BARE_RULE0_OK_RE as _COMBINED_BARE_RULE0_OK_RE,
+    COMBINED_LINTER_RULE0_OK_RE as _COMBINED_LINTER_RULE0_OK_RE,
+    DIRECTIVE_RULE0_OK_RE as _DIRECTIVE_RULE0_OK_RE,
+)
 from rule0.config import DEFAULT_SKIP_DIRS
-
-_DIRECTIVE_RULE0_OK_RE = re.compile(r"^#\s*rule0-ok\s*:\s*(\S.*)$", re.IGNORECASE)
-_COMBINED_LINTER_RULE0_OK_RE = re.compile(
-    r"^#\s*(?:noqa|type\s*:|pragma\s*:|pylint\s*:|pyright\s*:|fmt\s*:).*?#\s*rule0-ok\s*:\s*(\S.*)$",
-    re.IGNORECASE,
-)
-_BARE_RULE0_OK_RE = re.compile(r"^#\s*rule0-ok(?:\s*:?\s*)$", re.IGNORECASE)
-_COMBINED_BARE_RULE0_OK_RE = re.compile(
-    r"^#\s*(?:noqa|type\s*:|pragma\s*:|pylint\s*:|pyright\s*:|fmt\s*:).*?#\s*rule0-ok(?:\s*:?\s*)$",
-    re.IGNORECASE,
-)
 _LEADING_RULE_TAG_RE = re.compile(r"^\[([A-Za-z][A-Za-z0-9_]+)\]")
 
 _EXTERNAL_HELPER_NAME_RE = re.compile(r"^(?:_?assert[A-Za-z0-9_]*|_?check_[A-Za-z0-9_]+|_?verify_[A-Za-z0-9_]+)$")

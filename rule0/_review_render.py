@@ -18,6 +18,8 @@ from pathlib import Path
 import re
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from rule0.config import safe_finite_float
+
 RECEIPT_BEGIN_MARKER = "<!-- rule0-review-receipt:begin -->"
 RECEIPT_END_MARKER = "<!-- rule0-review-receipt:end -->"
 
@@ -244,7 +246,7 @@ def _matches_json_type(val: Any, expected: str) -> bool:
     if expected == "integer":
         return isinstance(val, int) and not isinstance(val, bool)
     if expected == "number":
-        return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val))
+        return safe_finite_float(val) is not None
     if expected == "string":
         return isinstance(val, str)
     if expected == "array":

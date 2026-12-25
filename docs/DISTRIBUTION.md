@@ -43,7 +43,7 @@ uvx --from rule0 rule0-guard --repo-root . --check
 
 [`.github/workflows/release.yml`](../.github/workflows/release.yml) runs automatically on `v*` tag pushes (and supports manual `workflow_dispatch` for an existing `vX.Y.Z` tag):
 
-1. **`verify` Gate:** Blocks artifact creation unless unit tests + timing budgets + static test audits (`rule0/test_audit.py`), cold Rule 0 structural & self-check parity (`rule0/guard.py --check --no-cache`), and strict SDID self-spec validation (`rule0/spec.py --strict-undeclared-deps --check-polyglot-roots --fail-on-pending-fragments`) all pass.
+1. **`verify` Gate:** Blocks artifact creation unless unit tests + timing budgets + static test audits (`rule0/test_audit.py`), cold Rule 0 structural & self-check parity (`rule0/guard.py --check --no-cache`), and strict SDID self-spec validation via companion `rule0-sdid` (`sdid spec --strict-undeclared-deps --check-polyglot-roots --fail-on-pending-fragments`) all pass.
 2. **`release` Job (`needs: verify`):**
    - **Fail-closed version parity:** Verifies the `vX.Y.Z` tag matches `pyproject.toml` (`[project].version`), `rule0/__init__.py` (`__version__`), and `adapters/antigravity/plugin.json` (`version`).
    - **Release notes extraction:** Parses `CHANGELOG.md` in Python to extract the exact `## X.Y.Z` section and fails closed if the `### Upgrade Notes` subsection is missing.
@@ -136,7 +136,7 @@ Run `rule0 init --level 1 --harness auto` (or pass `--harness claude,cursor,code
 | **OpenAI Codex** | Root `AGENTS.md` + Open Agent Skills (`skills/*/SKILL.md`) | `rule0 init --level 1 --harness codex` (or `--harness auto` fallback) emits a concise non-clobbering `AGENTS.md` Thin-Router snippet alongside portable Git hooks and GitHub Actions CI. |
 
 #### Positioning: Standalone First — Works Underneath OpenSpec, GitHub Spec Kit & BMAD
-`rule0` is packaged first and foremost as **standalone, harness-agnostic mechanical guardrails** (Level 1 AST/diff/test/hook enforcement) with opt-in Level 2–3 SDID and experiment-ledger tooling. Teams already using **OpenSpec**, **GitHub Spec Kit**, or **BMAD** for pre-code feature specifications can install `rule0` Level 1 (plus optional `spec/architecture/system_graph.json` and `rule0 ledger`) underneath those workflows as the deterministic CI/AST enforcement layer without replacing their existing spec format.
+`rule0` is packaged first and foremost as **standalone, harness-agnostic mechanical guardrails** (Level 1 AST/diff/test/hook enforcement) with opt-in Level 2–3 SDID and experiment-ledger tooling via companion [`rwalsh849/rule0-sdid`](https://github.com/rwalsh849/rule0-sdid). Teams already using **OpenSpec**, **GitHub Spec Kit**, or **BMAD** for pre-code feature specifications can install `rule0` Level 1 (plus optional `spec/architecture/system_graph.json` and `sdid ledger`) underneath those workflows as the deterministic CI/AST enforcement layer without replacing their existing spec format.
 
 ### D. Docker / GHCR Container Image — Explicit Non-Goal
 Publishing a `ghcr.io/rwalsh849/rule0` Docker image is **intentionally deferred as a non-goal**:

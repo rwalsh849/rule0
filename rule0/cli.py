@@ -83,10 +83,12 @@ LEVEL_ASSETS: Dict[int, Dict[str, Tuple[str, ...]]] = {
             "RULE0.md",
             "LOOKING_FOR_TROUBLE.md",
             "GITHUB_WORKFLOW.md",
+            "RELEASE_AND_DEPLOY.md",
         ),
         "skills": (
             "rule0-diff-audit",
             "looking-for-trouble",
+            "process-drift-audit",
             "session-shutdown-check",
         ),
     },

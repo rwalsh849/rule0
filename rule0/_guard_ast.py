@@ -14,6 +14,16 @@ from typing import Any, Dict, Iterator, List, Optional, Sequence, Set
 from rule0.config import ProjectConfig
 
 RULE0_OK_RE = re.compile(r"#\s*rule0-ok\s*:\s*\S+", re.IGNORECASE)
+DIRECTIVE_RULE0_OK_RE = re.compile(r"^#\s*rule0-ok\s*:\s*(\S.*)$", re.IGNORECASE)
+COMBINED_LINTER_RULE0_OK_RE = re.compile(
+    r"^#\s*(?:noqa|type\s*:|pragma\s*:|pylint\s*:|pyright\s*:|fmt\s*:).*?#\s*rule0-ok\s*:\s*(\S.*)$",
+    re.IGNORECASE,
+)
+BARE_RULE0_OK_RE = re.compile(r"^#\s*rule0-ok(?:\s*:?\s*)$", re.IGNORECASE)
+COMBINED_BARE_RULE0_OK_RE = re.compile(
+    r"^#\s*(?:noqa|type\s*:|pragma\s*:|pylint\s*:|pyright\s*:|fmt\s*:).*?#\s*rule0-ok(?:\s*:?\s*)$",
+    re.IGNORECASE,
+)
 ABS_PATH_RE = re.compile(r"(?i)(?:(?<![A-Za-z0-9_])[A-Z]:\\|/Users/|/home/)")  # rule0-ok: rule0 absolute-path detector regex
 VOCAB_WORD_RE = re.compile(r"^[A-Za-z][A-Za-z0-9 '&-]{1,40}$")
 

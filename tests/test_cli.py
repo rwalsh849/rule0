@@ -169,8 +169,14 @@ class TestInitSyncAndAssetMaterialization(unittest.TestCase):
             "RULE0.md",
             "LOOKING_FOR_TROUBLE.md",
             "GITHUB_WORKFLOW.md",
+            "RELEASE_AND_DEPLOY.md",
         }
-        expected_l2_skills = {"rule0-diff-audit", "looking-for-trouble", "session-shutdown-check"}
+        expected_l2_skills = {
+            "rule0-diff-audit",
+            "looking-for-trouble",
+            "process-drift-audit",
+            "session-shutdown-check",
+        }
         all_standards = {p.name for p in (REPO_ROOT / "standards").glob("*.md") if p.is_file()}
         all_skills = {p.name for p in (REPO_ROOT / "skills").iterdir() if p.is_dir() and not p.name.startswith(".")}
 

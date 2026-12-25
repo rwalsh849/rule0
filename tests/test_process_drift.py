@@ -20,8 +20,10 @@ if str(REPO_ROOT) not in sys.path:
 
 from rule0 import cli, guard
 from rule0._guard_advise import build_adoption_advice, build_process_drift_inventory
-from rule0._guard_friction import build_friction_report, format_friction_report_text
+from rule0._guard_friction import build_friction_report, format_friction_report_text, load_friction_events
+from rule0._review_render import _matches_json_type
 from rule0.config import ConfigError, load_config, record_friction_event, resolve_friction_log_path
+from rule0.test_audit import _numeric_literal_value, load_timing_baseline
 
 
 def _git(repo: Path, *args: str) -> None:
@@ -64,6 +66,7 @@ class TestProcessDriftAndExemptionHarvest(unittest.TestCase):
                     )
                     fp.write_text(
                         f"LITERAL_ONLY = '# rule0-ok: should never count in strings'\n"
+                        f"# Record `# rule0-ok: <reason>` prose comments must not count either\n"
                         f"def fn_{idx}():\n"
                         f"    try:\n"
                         f"        return {idx}\n"
@@ -72,19 +75,20 @@ class TestProcessDriftAndExemptionHarvest(unittest.TestCase):
                         encoding="utf-8",
                     )
 
-                # Create a test file with a path-scrubbed exemption and a single-file bare marker
+                # Create a test file with path/credential-scrubbed directive and combined noqa directive
                 tdir = repo / "tests"
                 tdir.mkdir(parents=True, exist_ok=True)
                 (tdir / "test_sample.py").write_text(
                     "import unittest\n"
                     "class T(unittest.TestCase):\n"
                     "    def test_ok(self):\n"
-                    "        x = 1  # rule0-ok: external fixture /Users/alice/secret/path.json\n"
-                    "        self.assertEqual(x, 1)\n",
+                    "        x = 1  # rule0-ok: external /Volumes/secret/a.json C:/tmp/b.txt https://u:p@host.internal/x\n"
+                    "        y = 2  # noqa: E501  # rule0-ok: combined linter exemption\n"
+                    "        self.assertEqual(x + y, 3)\n",
                     encoding="utf-8",
                 )
 
-                # Write config with disabled default-on guard + stagnant zero ratchet cap + telemetry
+                # Write config with disabled default-on guard + stagnant zero + tightenable ratchet cap + telemetry
                 (repo / ".agents").mkdir(parents=True, exist_ok=True)
                 (repo / ".agents" / "rule0.json").write_text(
                     json.dumps(
@@ -95,7 +99,7 @@ class TestProcessDriftAndExemptionHarvest(unittest.TestCase):
                                 "scan_dirs": scan_dirs,
                                 "strict_src_dirs": strict_dirs,
                                 "check_broad_except": False,
-                                "ratchet_caps": {"auto_default": 0},
+                                "ratchet_caps": {"auto_default": 0, "private_import": 3},
                                 "friction_telemetry": True,
                             },
                             "test_audit": {"test_dirs": ["tests"]},
@@ -124,7 +128,7 @@ class TestProcessDriftAndExemptionHarvest(unittest.TestCase):
                 inv = build_process_drift_inventory(repo, config=cfg)
                 self.assertTrue(inv["metadata_only"])
                 self.assertTrue(inv["ok"])
-                self.assertEqual(inv["total_rule0_ok_count"], 4)
+                self.assertEqual(inv["total_rule0_ok_count"], 5)
                 self.assertEqual(inv["bare_rule0_ok_count"], 0)
                 self.assertEqual(len(inv["clustered_exemptions"]), 1)
                 top_cluster = inv["clustered_exemptions"][0]
@@ -136,9 +140,12 @@ class TestProcessDriftAndExemptionHarvest(unittest.TestCase):
                 self.assertTrue(inv["config_present"])
                 self.assertFalse(inv["config_wiring_missing"])
 
-                # Metadata-only privacy invariant: zero file paths, raw code, or repo names inside process_drift
+                # Metadata-only privacy invariant: zero paths, credentials, prose comments, raw code, or repo names
                 inv_json = json.dumps(inv)
-                self.assertNotIn("/Users/alice", inv_json)
+                self.assertNotIn("/Volumes/secret", inv_json)
+                self.assertNotIn("C:/tmp", inv_json)
+                self.assertNotIn("u:p@host", inv_json)
+                self.assertNotIn("prose comments", inv_json)
                 self.assertNotIn("LITERAL_ONLY", inv_json)
                 self.assertNotIn("private-secret-consumer-repo", inv_json)
                 self.assertNotIn(files[0], inv_json)
@@ -154,21 +161,24 @@ class TestProcessDriftAndExemptionHarvest(unittest.TestCase):
                 self.assertIn("clustered_exemption_harvest", rec_ids)
                 self.assertIn("disabled_core_guard", rec_ids)
                 self.assertIn("stagnant_ratchet_cap", rec_ids)
+                self.assertIn("ratchet_tighten", rec_ids)
                 self.assertEqual(adv_payload["process_drift"]["clustered_exemptions"][0]["file_count"], 3)
 
-                # 3. `rule0 stats --json` & text output surface high_frequency_rules + process_drift
+                # 3. `rule0 stats --json` & text output surface high_frequency_rules, process_drift & tighten_ratchet_caps
                 stats_buf = io.StringIO()
                 with redirect_stdout(stats_buf):
                     rc_stats = cli.main(["stats", "--repo-root", str(repo), "--json"])
                 self.assertEqual(rc_stats, 0)
                 stats_payload = json.loads(stats_buf.getvalue())
                 self.assertEqual(stats_payload["high_frequency_rules"], [{"code": "BroadExcept", "count": 3}])
-                self.assertEqual(stats_payload["process_drift"]["total_rule0_ok_count"], 4)
+                self.assertEqual(stats_payload["process_drift"]["total_rule0_ok_count"], 5)
+                self.assertIn("private_import", stats_payload["process_drift"]["tighten_ratchet_caps"])
                 stats_txt = format_friction_report_text(stats_payload)
                 self.assertIn("High-frequency rules (>= 3 hits; refinement candidates):", stats_txt)
                 self.assertIn("Clustered # rule0-ok: reasons (>= 3 files):", stats_txt)
                 self.assertIn("Disabled core guards: check_broad_except", stats_txt)
                 self.assertIn("Stagnant zero ratchet_caps: auto_default", stats_txt)
+                self.assertIn("Tightenable ratchet_caps: private_import (3 -> 0)", stats_txt)
 
     def test_missing_config_wiring_and_negative_fail_closed_and_hot_path_silence(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -200,8 +210,8 @@ class TestProcessDriftAndExemptionHarvest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 build_process_drift_inventory(repo, cluster_min_files=0)
 
-            # Fail-closed negative test 2: SyntaxError in scanned Python file fails closed on --advise and stats
-            (repo / "src" / "broken.py").write_text("def broken(:\n    pass\n", encoding="utf-8")
+            # Fail-closed negative test 2: lexically valid SyntaxError (`x = 1 2`) fails closed on --advise and stats
+            (repo / "src" / "broken.py").write_text("x = 1 2\n", encoding="utf-8")
             adv_err = io.StringIO()
             adv_out = io.StringIO()
             with redirect_stdout(adv_out), redirect_stderr(adv_err):
@@ -218,13 +228,32 @@ class TestProcessDriftAndExemptionHarvest(unittest.TestCase):
             self.assertIn("Exemption inventory parse errors: 1", stats_out.getvalue())
             self.assertIn("unparseable Python file", stats_err.getvalue())
 
-            # Fail-closed negative test 3: corrupt .agents/rule0.json raises ConfigError
-            (repo / ".agents").mkdir()
+            # Fail-closed negative test 3: symlinked scan_dirs escaping repo_root are ignored
+            (repo / "src" / "broken.py").unlink()
+            outside = Path(td) / "outside_escape"
+            outside.mkdir()
+            (outside / "leak.py").write_text("x = 1  # rule0-ok: escaped symlink reason\n", encoding="utf-8")
+            try:
+                (repo / "escaped_dir").symlink_to(outside, target_is_directory=True)
+            except (OSError, NotImplementedError):
+                pass
+            else:
+                (repo / ".agents").mkdir(exist_ok=True)
+                (repo / ".agents" / "rule0.json").write_text(
+                    json.dumps({"schema_version": "1.0", "rule0": {"scan_dirs": ["src", "escaped_dir"], "strict_src_dirs": ["src"]}}),
+                    encoding="utf-8",
+                )
+                esc_inv = build_process_drift_inventory(repo)
+                self.assertEqual(esc_inv["total_rule0_ok_count"], 0)
+                (repo / "escaped_dir").unlink()
+
+            # Fail-closed negative test 4: corrupt .agents/rule0.json raises ConfigError
+            (repo / ".agents").mkdir(exist_ok=True)
             (repo / ".agents" / "rule0.json").write_text("{corrupt json", encoding="utf-8")
             with self.assertRaises(ConfigError):
                 build_process_drift_inventory(repo)
 
-            # Fail-closed negative test 4: corrupt friction JSONL records skipped_corrupt_lines explicitly
+            # Fail-closed negative test 5: corrupt friction JSONL records skipped_corrupt_lines explicitly
             (repo / ".agents" / "rule0.json").write_text(
                 json.dumps({"schema_version": "1.0", "rule0": {"scan_dirs": ["src"], "strict_src_dirs": ["src"], "friction_telemetry": True}}),
                 encoding="utf-8",
@@ -234,6 +263,43 @@ class TestProcessDriftAndExemptionHarvest(unittest.TestCase):
             log_path.write_text("{bad jsonl line\n", encoding="utf-8")
             rep = build_friction_report(repo)
             self.assertEqual(rep["skipped_corrupt_lines"], 1)
+
+            # Fail-closed negative test 6 (Probe 9): >308-digit integers fail closed cleanly instead of OverflowError
+            huge_int = 10**400
+            for bad_cfg in (
+                {"schema_version": "1.0", "ledger": {"jump_warning_pp": huge_int}},
+                {"schema_version": "1.0", "test_audit": {"max_total_seconds": huge_int}},
+                {"schema_version": "1.0", "test_audit": {"max_sleep_seconds": huge_int}},
+            ):
+                (repo / ".agents" / "rule0.json").write_text(json.dumps(bad_cfg), encoding="utf-8")
+                with self.assertRaises(ConfigError):
+                    load_config(repo)
+
+            bp = repo / "baseline.json"
+            bp.write_text(json.dumps({"suite_elapsed_seconds": huge_int, "tests": {}}), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_timing_baseline(bp)
+
+            import ast as _ast
+
+            self.assertIsNone(_numeric_literal_value(_ast.Constant(value=huge_int)))
+            self.assertFalse(_matches_json_type(huge_int, "number"))
+            with self.assertRaises(ValueError):
+                load_friction_events(repo, since_days=huge_int)
+            with self.assertRaises(ValueError):
+                load_friction_events(repo, since_days=10**10)
+
+            # Starter `rule0 init` config produces 0 disabled_core_guard recommendations
+            init_repo = Path(td) / "fresh_init"
+            init_repo.mkdir()
+            (init_repo / "src").mkdir()
+            (init_repo / "src" / "app.py").write_text("X = 1\n", encoding="utf-8")
+            _init_git_repo(init_repo)
+            out_i = io.StringIO()
+            with redirect_stdout(out_i):
+                self.assertEqual(cli.main(["init", "--repo-root", str(init_repo), "--level", "1", "--json"]), 0)
+            init_advice = build_adoption_advice(init_repo)
+            self.assertEqual(init_advice["recommendations"], [])
 
 
 if __name__ == "__main__":

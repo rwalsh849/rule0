@@ -53,7 +53,7 @@ from rule0._guard_test_selection import (
     discover_source_roots_for_imports,
     select_affected_test_files,
 )
-from rule0.config import DEFAULT_SKIP_DIRS, ProjectConfig, infer_friction_source, load_config, record_friction_event
+from rule0.config import DEFAULT_SKIP_DIRS, ProjectConfig, infer_friction_source, load_config, record_friction_event, safe_finite_float
 
 _RULE0_OK_RE = re.compile(r"#\s*rule0-ok\s*:\s*\S+", re.IGNORECASE)
 _SUBPROCESS_FUNCS = frozenset({"run", "Popen", "check_call", "check_output", "call"})
@@ -68,6 +68,9 @@ class TestTiming:
     duration_seconds: float
     status: str = "passed"
     source: str = "unittest"
+
+
+TestTiming.__test__ = False
 
 
 class _TimedTestResult(unittest.TestResult):
@@ -370,17 +373,19 @@ def load_timing_baseline(path: Path) -> Dict[str, Any]:
     if not isinstance(doc, dict):
         raise ValueError(f"Timing baseline {bp} must be a JSON object")
     raw_total = doc.get("suite_elapsed_seconds")
-    if isinstance(raw_total, bool) or not isinstance(raw_total, (int, float)) or not math.isfinite(float(raw_total)) or float(raw_total) < 0.0:
+    total_val = safe_finite_float(raw_total)
+    if total_val is None or total_val < 0.0:
         raise ValueError(f"Timing baseline {bp} has invalid 'suite_elapsed_seconds': {raw_total!r}")
     raw_tests = doc.get("tests")
     if not isinstance(raw_tests, dict):
         raise ValueError(f"Timing baseline {bp} must contain a 'tests' object")
     tests_clean: Dict[str, float] = {}
     for tid, val in raw_tests.items():
-        if not isinstance(tid, str) or isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)) or float(val) < 0.0:
+        parsed_val = safe_finite_float(val)
+        if not isinstance(tid, str) or parsed_val is None or parsed_val < 0.0:
             raise ValueError(f"Timing baseline {bp} has invalid entry {tid!r}: {val!r}")
-        tests_clean[tid] = float(val)
-    return {"suite_elapsed_seconds": float(raw_total), "tests": tests_clean}
+        tests_clean[tid] = parsed_val
+    return {"suite_elapsed_seconds": total_val, "tests": tests_clean}
 
 
 def write_timing_baseline(
@@ -520,9 +525,8 @@ def _is_sys_executable_arg(call: ast.Call) -> bool:
 
 
 def _numeric_literal_value(node: ast.AST) -> Optional[float]:
-    if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
-        val = float(node.value)
-        return val if math.isfinite(val) else None
+    if isinstance(node, ast.Constant):
+        return safe_finite_float(node.value)
     return None
 
 

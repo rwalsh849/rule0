@@ -23,13 +23,14 @@ if __package__ in (None, ""):
     if _THIS_ROOT not in sys.path:
         sys.path.insert(0, _THIS_ROOT)
 
-from rule0._guard_advise import build_process_drift_inventory
+from rule0._guard_advise import build_brownfield_baseline_report, build_process_drift_inventory
 from rule0.config import (
     ProjectConfig,
     load_config,
     record_friction_event,
     resolve_friction_branch,
     resolve_friction_log_path,
+    safe_finite_float,
 )
 
 HUMAN_DIAGNOSTIC_NOTE = (
@@ -89,10 +90,13 @@ def load_friction_events(
     cutoff: Optional[datetime] = None
     ref_now = now.astimezone(timezone.utc) if now is not None else datetime.now(timezone.utc)
     if since_days is not None:
-        val = float(since_days)
-        if not math.isfinite(val) or val < 0:
+        val = safe_finite_float(since_days)
+        if val is None or val < 0:
             raise ValueError(f"since_days must be a finite number >= 0, got {since_days!r}")
-        cutoff = ref_now - timedelta(days=val)
+        try:
+            cutoff = ref_now - timedelta(days=val)
+        except OverflowError as exc:
+            raise ValueError(f"since_days out of datetime range: {since_days!r}") from exc
 
     log_path = resolve_friction_log_path(repo_root)
     if log_path is None or not log_path.is_file():
@@ -413,7 +417,9 @@ def build_friction_report(
         "note": HUMAN_DIAGNOSTIC_NOTE,
     }
     if include_process_drift:
-        report["process_drift"] = build_process_drift_inventory(repo_root, config=config)
+        cfg = config if config is not None else load_config(repo_root)
+        baseline = build_brownfield_baseline_report(repo_root, config=cfg)
+        report["process_drift"] = build_process_drift_inventory(repo_root, config=cfg, baseline=baseline)
     return report
 
 
@@ -487,6 +493,15 @@ def format_friction_report_text(report: Mapping[str, Any]) -> str:
         zero_caps = drift.get("zero_ratchet_caps") or []
         if zero_caps:
             lines.append(f"Stagnant zero ratchet_caps: {', '.join(zero_caps)}")
+        tighten_caps = drift.get("tighten_ratchet_caps") or {}
+        if isinstance(tighten_caps, Mapping) and tighten_caps:
+            tighten_parts = [
+                f"{cat} ({info['configured_cap']} -> {info['actual_count']})"
+                for cat, info in sorted(tighten_caps.items())
+                if isinstance(info, Mapping)
+            ]
+            if tighten_parts:
+                lines.append(f"Tightenable ratchet_caps: {', '.join(tighten_parts)}")
         if drift.get("config_wiring_missing"):
             lines.append("Config wiring drift: missing .agents/rule0.json manifest")
         parse_errs = int(drift.get("parse_error_count") or 0)

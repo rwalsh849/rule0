@@ -2,6 +2,21 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
+## 1.3.0 (2026-12-24)
+
+- **Read-Only Process Drift & Exemption/Friction Harvest Audit (`DEC-023`, `CAP-002`, `rule0/_guard_advise.py`, `rule0/_guard_friction.py`, `rule0/guard.py`, `skills/process-drift-audit/SKILL.md`, `standards/RELEASE_AND_DEPLOY.md` §8, `tests/test_process_drift.py` — PR #249, PR #251, closes #244):**
+  - Added pure-stdlib, strictly metadata-only `build_process_drift_inventory()` using `ast.parse` + `tokenize.generate_tokens` to extract `# rule0-ok: <reason>` directive comments (ignoring strings and prose comments), normalize and group clustered reasons (`>= 3` files), scrub embedded paths/credentials (`<path>`), surface disabled default-on core guards, zeroed/tightenable `ratchet_caps`, and missing `.agents/rule0.json` wiring, and fail closed on syntax/read errors or escaping symlinks.
+  - Extended `rule0 guard --advise` and `rule0 stats` / `rule0 guard --friction-report` with `process_drift` and `high_frequency_rules` reporting while preserving zero hot-path output on `--check` / `--check-diff` / Git hooks (`DEC-003`).
+  - Added the cadence-triggered `skills/process-drift-audit/SKILL.md` retro skill and `standards/RELEASE_AND_DEPLOY.md` §8 checklist gate (including `process-drift-audit` and `RELEASE_AND_DEPLOY.md` in `rule0 init --level 2`).
+- **Pre-Release Zero-Context Cold-Audit Hardening (`rule0/config.py`, `rule0/_guard_ast.py`, `rule0/_guard_advise.py`, `rule0/_guard_friction.py`, `rule0/_review_render.py`, `rule0/test_audit.py`, `skills/rule0-diff-audit/SKILL.md`, `scripts/rule0_self_checks.py`):**
+  - Eliminated unhandled `OverflowError` on `>308`-digit integers across config parsing, test-audit baselines, AST numeric literals, `rule0 stats --since`, and receipt schema validation (`safe_finite_float`).
+  - Shared canonical `# rule0-ok:` directive regexes in `rule0/_guard_ast.py`, aligned `_CORE_DEFAULT_ON_GUARDS` with `rule0 init` / starter examples, suppressed `TestTiming` pytest collection warning, updated stale `rule0 spec`/`rule0 ledger` skill/doc pointers to `sdid`, and promoted 4 parity checks into `scripts/rule0_self_checks.py`.
+
+### Upgrade Notes
+- **100% backwards-compatible minor release (`1.2.1` → `1.3.0`):** Zero breaking config or CLI changes for existing Level-1/2/3 repositories (`rule0 init --level 2` / `rule0 sync` now also materializes `skills/process-drift-audit/` and `standards/RELEASE_AND_DEPLOY.md`).
+- **Level-1 consumers:** Upgrade via `pip install -U "rule0==1.3.0" && rule0 sync --repo-root . --show-upgrade-notes` (or `git -C .rule0 checkout v1.3.0`).
+- **Level-2/3 consumers pairing with `rule0-sdid`:** Upgrade via `pip install -U "rule0[sdid]==1.3.0" "rule0-sdid>=0.5.1"`.
+
 ## 1.2.1 (2026-12-24)
 
 - **CI `review-pack` Companion Receipt Parity (`.github/workflows/ci.yml` — PR #247, closes #245):** Installed companion `"rule0-sdid>=0.1.1"` (`--no-deps`) in the `review-pack` job so CI `--verify-receipt` matches local `rule0-sdid`-enriched `pillar_design` payloads.
