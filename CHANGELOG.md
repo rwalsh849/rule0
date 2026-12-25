@@ -2,6 +2,15 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
+## 1.5.1 (2026-12-25)
+
+- **Node 24-Native GitHub Actions Workflows & Reusable Templates (`.github/workflows/{ci,release,rule0-ci}.yml`, `action.yml`, `enforcement/github-actions/{rule0-ci,rule0-issue-lifecycle,rule0-resolve-main,rule0-review-pack}.yml`, `docs/DISTRIBUTION.md`, `tests/test_packaging.py` — PR #263):**
+  - Upgraded all bundled, reusable, and hosted GitHub Actions workflows and `action.yml` from deprecated Node.js 20 action majors to Node 24-native major releases (`actions/checkout@v7`, `actions/setup-python@v7`, `actions/upload-artifact@v7`, `actions/download-artifact@v8`, `actions/attest-build-provenance@v4`, `softprops/action-gh-release@v3`) so consumer repositories running `rule0 init` / `rule0 sync` or invoking `workflow_call` templates emit zero Node.js 20 deprecation warnings.
+
+### Upgrade Notes
+- **Drop-in patch release (`1.5.0` → `1.5.1`):** Zero breaking config, CLI, or workflow-input changes.
+- Upgrade via `pip install -U "rule0==1.5.1" && rule0 sync --repo-root . --show-upgrade-notes` (or `pip install -U "rule0[sdid]==1.5.1" "rule0-sdid>=0.7.1"`, or `git -C .rule0 checkout v1.5.1`). Repositories referencing reusable workflows via `uses: rwalsh849/rule0/.github/workflows/rule0-ci.yml@v1.5.1` or copying `enforcement/github-actions/*.yml` immediately inherit Node 24-native actions.
+
 ## 1.5.0 (2026-12-25)
 
 - **Declarative Multi-Stack Cascading Layer Gravity Enforcement (`rule0/config.py`, `rule0/_guard_layer_gravity.py`, `rule0/guard.py`, `spec/schemas/rule0_config.schema.json`, `spec/capabilities/CAP-001.md`, `spec/capabilities/CAP-002.md`, `standards/RULE0.md`, `skills/rule0-diff-audit/SKILL.md`, `tests/test_layer_gravity.py` — PR #261, closes #260):**
