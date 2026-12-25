@@ -1164,6 +1164,146 @@ def _check_spec_graph_schemas(root: Path, violations: List[str]) -> None:
             _validate_against_schema(instance, schema, "$", instance_rel, violations)
 
 
+def _extract_ast_constant_mapping(py_path: Path, var_name: str) -> Any:
+    """Safely extract a module-level literal assignment (`ast.literal_eval`) without importing."""
+    tree = ast.parse(py_path.read_text(encoding="utf-8"), filename=str(py_path))
+    for node in tree.body:
+        target_names: List[str] = []
+        val_node: Optional[ast.AST] = None
+        if isinstance(node, ast.Assign):
+            target_names = [t.id for t in node.targets if isinstance(t, ast.Name)]
+            val_node = node.value
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            target_names = [node.target.id]
+            val_node = node.value
+        if var_name in target_names and val_node is not None:
+            return ast.literal_eval(val_node)
+    return None
+
+
+def _check_starter_core_guards_parity(root: Path, violations: List[str]) -> None:
+    """Ensure `_CORE_DEFAULT_ON_GUARDS` are never disabled by `rule0 init` or `examples/*/rule0.json`."""
+    adv_path = root / "rule0" / "_guard_advise.py"
+    cli_path = root / "rule0" / "cli.py"
+    if not adv_path.is_file() or not cli_path.is_file():
+        return
+    core_guards_val = _extract_ast_constant_mapping(adv_path, "_CORE_DEFAULT_ON_GUARDS")
+    core_guards = set(core_guards_val or ())
+    if not core_guards:
+        violations.append("[SelfCheckStarterGuardParity] Could not extract `_CORE_DEFAULT_ON_GUARDS` from rule0/_guard_advise.py")
+        return
+
+    cli_tree = ast.parse(cli_path.read_text(encoding="utf-8"), filename="rule0/cli.py")
+    for fn in cli_tree.body:
+        if isinstance(fn, ast.FunctionDef) and fn.name == "_build_starter_config_dict":
+            for node in ast.walk(fn):
+                if isinstance(node, ast.Dict):
+                    for k, v in zip(node.keys, node.values, strict=True):
+                        if (
+                            isinstance(k, ast.Constant)
+                            and k.value in core_guards
+                            and isinstance(v, ast.Constant)
+                            and v.value is False
+                        ):
+                            violations.append(
+                                f"[SelfCheckStarterGuardParity] `rule0/cli.py:_build_starter_config_dict` disables core guard `{k.value}`"
+                            )
+
+    for ex_cfg in sorted((root / "examples").glob("*/rule0.json")):
+        try:
+            doc = json.loads(ex_cfg.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            violations.append(f"[SelfCheckStarterGuardParity] Failed parsing {ex_cfg.relative_to(root).as_posix()}: {exc}")
+            continue
+        r0_sec = doc.get("rule0") or {}
+        if isinstance(r0_sec, dict):
+            for guard_key in sorted(core_guards):
+                if r0_sec.get(guard_key) is False:
+                    violations.append(
+                        f"[SelfCheckStarterGuardParity] {ex_cfg.relative_to(root).as_posix()} disables core guard `{guard_key}`"
+                    )
+
+
+def _check_advise_level_assets_parity(root: Path, violations: List[str]) -> None:
+    """Ensure any skill/standard referenced at Level <= L in `_guard_advise.py` exists in `LEVEL_ASSETS[L]`."""
+    cli_path = root / "rule0" / "cli.py"
+    adv_path = root / "rule0" / "_guard_advise.py"
+    if not cli_path.is_file() or not adv_path.is_file():
+        return
+    level_assets = _extract_ast_constant_mapping(cli_path, "LEVEL_ASSETS")
+    if not isinstance(level_assets, dict):
+        violations.append("[SelfCheckLevelAssets] Could not extract `LEVEL_ASSETS` from rule0/cli.py")
+        return
+    try:
+        tree = ast.parse(adv_path.read_text(encoding="utf-8"), filename=str(adv_path))
+    except (OSError, UnicodeDecodeError, SyntaxError):
+        return
+    skill_ref_re = re.compile(r"skills/([a-z0-9-]+)/SKILL\.md")
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Dict):
+            continue
+        kv: Dict[str, Any] = {}
+        for k, v in zip(node.keys, node.values, strict=True):
+            if isinstance(k, ast.Constant) and isinstance(k.value, str) and isinstance(v, ast.Constant):
+                kv[k.value] = v.value
+        lvl = kv.get("level")
+        if isinstance(lvl, int) and lvl in level_assets:
+            allowed_skills = set((level_assets[lvl] or {}).get("skills", ()))
+            for field_name in ("reason", "suggestion"):
+                txt = kv.get(field_name)
+                if isinstance(txt, str):
+                    for m in skill_ref_re.finditer(txt):
+                        sk = m.group(1)
+                        if sk not in allowed_skills:
+                            violations.append(
+                                f"[SelfCheckLevelAssets] `_guard_advise.py` references `skills/{sk}/SKILL.md` "
+                                f"at level {lvl}, but `LEVEL_ASSETS[{lvl}]['skills']` omits {sk!r}"
+                            )
+
+
+def _check_no_stale_extracted_cli_refs(root: Path, violations: List[str]) -> None:
+    """Catch stale ``rule0 spec|ledger|split-audit`` CLI invocations inside shipped skills and standards."""
+    stale_re = re.compile(r"`rule0\s+(spec|ledger|split-audit)\b[^`]*`")
+    for subdir in ("skills", "standards"):
+        base = root / subdir
+        if not base.is_dir():
+            continue
+        for md in sorted(base.rglob("*.md")):
+            try:
+                lines = md.read_text(encoding="utf-8").splitlines()
+            except (OSError, UnicodeDecodeError):
+                continue
+            rel = md.relative_to(root).as_posix()
+            for lineno, line in enumerate(lines, start=1):
+                if "sdid" in line.lower() or "moved" in line.lower() or "replaced" in line.lower():
+                    continue
+                m = stale_re.search(line)
+                if m:
+                    violations.append(
+                        f"[SelfCheckStaleCli] {rel}:L{lineno} references removed `{m.group(0)}` (use `sdid {m.group(1)}`)"
+                    )
+
+
+def _check_readme_upgrade_anchor(root: Path, version_str: str, violations: List[str]) -> None:
+    """Verify README.md's dotless `#upgrading-to-vXYZ` anchor matches the canonical version."""
+    readme_path = root / "README.md"
+    if not readme_path.is_file():
+        return
+    try:
+        text = readme_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return
+    if "## Upgrading to" not in text and "#upgrading-to-v" not in text:
+        return
+    digits = version_str.replace(".", "")
+    expected_anchor = f"#upgrading-to-v{digits}"
+    expected_heading = f"## Upgrading to `v{version_str}`"
+    if expected_anchor not in text:
+        violations.append(f"[SelfCheckReadmeAnchor] README.md is missing upgrade anchor `{expected_anchor}`")
+    if expected_heading not in text:
+        violations.append(f"[SelfCheckReadmeAnchor] README.md is missing heading `{expected_heading}`")
+
+
 def audit_repo(repo_root: Path, config: Any) -> List[str]:
     """Run all `rule0` self-enforcement invariants."""
     _ = config
@@ -1180,6 +1320,7 @@ def audit_repo(repo_root: Path, config: Any) -> List[str]:
         _check_changelog_upgrade_notes(root, version_str, violations)
         _check_doc_version_pins(root, expected_tag, violations)
         _check_readme_pypi_links(root, expected_tag, violations)
+        _check_readme_upgrade_anchor(root, version_str, violations)
         _check_repo_wide_version_pins(root, expected_tag, violations)
         _check_git_release_tags(root, expected_tag, ver_tuple, violations)
 
@@ -1196,4 +1337,7 @@ def audit_repo(repo_root: Path, config: Any) -> List[str]:
     _check_config_fields_consumed(root, violations, parsed_mods)
     _check_no_hardcoded_origin_main(root, violations, parsed_mods)
     _check_no_unannotated_git_dir(root, violations, parsed_mods)
+    _check_starter_core_guards_parity(root, violations)
+    _check_advise_level_assets_parity(root, violations)
+    _check_no_stale_extracted_cli_refs(root, violations)
     return violations

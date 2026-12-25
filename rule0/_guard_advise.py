@@ -5,6 +5,7 @@ Pure Python standard library; depends only on `rule0.config`, `rule0.plugins`, a
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import io
 import json
@@ -15,7 +16,14 @@ import sys
 import tokenize
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
-from rule0._guard_ast import ABS_PATH_RE, scan_python_file
+from rule0._guard_ast import (
+    ABS_PATH_RE,
+    BARE_RULE0_OK_RE,
+    COMBINED_BARE_RULE0_OK_RE,
+    COMBINED_LINTER_RULE0_OK_RE,
+    DIRECTIVE_RULE0_OK_RE,
+    scan_python_file,
+)
 from rule0.config import DEFAULT_SKIP_DIRS, ProjectConfig, load_config
 from rule0.plugins import PluginLoadError, run_plugin_advise
 
@@ -28,9 +36,14 @@ _NOQA_RE = re.compile(r"#\s*noqa\s*:", re.IGNORECASE)
 _POLYGLOT_SOURCE_EXTS: Tuple[str, ...] = (".ts", ".tsx", ".go", ".rs", ".java", ".kt")
 _AGENTS_MD_ADVISE_BYTES = 8000
 _AGENTS_MD_ADVISE_FENCES = 3
-_RULE0_OK_COMMENT_RE = re.compile(r"#\s*rule0-ok\s*:\s*(\S.*)$", re.IGNORECASE)
-_BARE_RULE0_OK_COMMENT_RE = re.compile(r"#\s*rule0-ok(?:\s*:?\s*)$", re.IGNORECASE)
-_ABS_PATH_SCRUB_RE = re.compile(rf"{ABS_PATH_RE.pattern}[^\s'\"]*")
+_ABS_PATH_SCRUB_RE = re.compile(
+    rf"{ABS_PATH_RE.pattern}[^\s'\"]*|"
+    r"https?://[^:@/\s]+:[^@/\s]+@[^\s'\"]*|"
+    r"(?<![A-Za-z0-9_])[A-Za-z]:/[^\s'\"]*|"
+    r"\\\\[^\s'\"]+\\[^\s'\"]*|"
+    r"(?:/opt/|/var/|/srv/|/etc/|/Volumes/|/mnt/|/root/)[^\s'\"]*",
+    re.IGNORECASE,
+)
 _CORE_DEFAULT_ON_GUARDS: Tuple[str, ...] = (
     "check_broad_except",
     "check_data_swallowers",
@@ -39,7 +52,6 @@ _CORE_DEFAULT_ON_GUARDS: Tuple[str, ...] = (
     "check_hardcoded_paths_in_src",
     "check_runtime_airgap",
     "enforce_pr_integration_guard",
-    "enforce_dependabot_gate",
     "enforce_cross_repo_leak_guard",
 )
 
@@ -96,7 +108,9 @@ def iter_agents_md_files(repo_root: Path, skip_dirs: Set[str]) -> List[Path]:
         dirs[:] = sorted(d for d in dirs if d not in skip_dirs and not is_link_or_junction(cur_dir / d))
         for fname in sorted(files):
             if fname == "AGENTS.md":
-                out.append(cur_dir / fname)
+                fp = cur_dir / fname
+                if not is_link_or_junction(fp):
+                    out.append(fp)
     return sorted(out)
 
 
@@ -104,12 +118,14 @@ def find_dockerfiles(root: Path, skip_dirs: Optional[Set[str]] = None) -> List[s
     """Return sorted repo-relative paths of all `Dockerfile` / `Dockerfile.*` files (pruning `skip_dirs`)."""
     eff_skip = set(DEFAULT_SKIP_DIRS) if skip_dirs is None else set(skip_dirs)
     dockerfiles: List[str] = []
-    for cur_root, dirs, files in os.walk(root):
+    for cur_root, dirs, files in os.walk(root, followlinks=False):
         cur_dir = Path(cur_root)
         dirs[:] = sorted(d for d in dirs if d not in eff_skip and not is_link_or_junction(cur_dir / d))
         for fname in sorted(files):
             if (fname == "Dockerfile" or fname.startswith("Dockerfile.")) and not fname.endswith(".dockerignore"):
-                dockerfiles.append((cur_dir / fname).relative_to(root).as_posix())
+                fp = cur_dir / fname
+                if not is_link_or_junction(fp):
+                    dockerfiles.append(fp.relative_to(root).as_posix())
     return dockerfiles
 
 
@@ -359,11 +375,12 @@ def _collect_skipped_python_dirs(root: Path, scan_dirs: Sequence[str], skip_dirs
 
 def _dir_contains_python_file(base_dir: Path, skip_dirs: Set[str]) -> bool:
     for dirpath, dirnames, filenames in os.walk(base_dir, followlinks=False):
+        cur_dir = Path(dirpath)
         dirnames[:] = sorted(
-            d for d in dirnames if d not in skip_dirs and not (Path(dirpath) / d).is_symlink()
+            d for d in dirnames if d not in skip_dirs and not is_link_or_junction(cur_dir / d)
         )
         for fn in filenames:
-            if fn.endswith(".py") and not (Path(dirpath) / fn).is_symlink():
+            if fn.endswith(".py") and not is_link_or_junction(cur_dir / fn):
                 return True
     return False
 
@@ -375,7 +392,7 @@ def _discover_unscanned_python_dirs(root: Path, skip_dirs: Set[str]) -> List[str
     has_root_py = False
     for entry in sorted(root.iterdir(), key=lambda p: p.name):
         name = entry.name
-        if name.startswith(".") or name in eff_skip or entry.is_symlink():
+        if name.startswith(".") or name in eff_skip or is_link_or_junction(entry):
             continue
         if entry.is_file() and name.endswith(".py"):
             has_root_py = True
@@ -538,7 +555,8 @@ def _normalize_exemption_reason(raw_reason: str) -> str:
 
 
 def _extract_file_rule0_ok_reasons(source: str) -> Tuple[List[str], int]:
-    """Extract normalized `# rule0-ok: <reason>` comments and bare `# rule0-ok` count via tokenize."""
+    """Extract normalized `# rule0-ok: <reason>` directive comments and bare count, validating syntax."""
+    ast.parse(source)
     reasons: List[str] = []
     bare_count = 0
     try:
@@ -546,13 +564,14 @@ def _extract_file_rule0_ok_reasons(source: str) -> Tuple[List[str], int]:
         for tok_type, tok_str, _, _, _ in tokens:
             if tok_type != tokenize.COMMENT:
                 continue
-            m = _RULE0_OK_COMMENT_RE.search(tok_str)
+            raw = tok_str.strip()
+            m = DIRECTIVE_RULE0_OK_RE.match(raw) or COMBINED_LINTER_RULE0_OK_RE.match(raw)
             if m:
                 norm = _normalize_exemption_reason(m.group(1))
                 if norm:
                     reasons.append(norm)
                 continue
-            if _BARE_RULE0_OK_COMMENT_RE.search(tok_str):
+            if BARE_RULE0_OK_RE.match(raw) or COMBINED_BARE_RULE0_OK_RE.match(raw):
                 bare_count += 1
     except (tokenize.TokenError, IndentationError) as exc:
         raise SyntaxError(str(exc)) from exc
@@ -586,12 +605,19 @@ def build_process_drift_inventory(
 
     candidate_files: Dict[Path, Path] = {}
     for rel_dir in (*r0.scan_dirs, *r0.strict_src_dirs, *cfg.test_audit.test_dirs):
-        target = (root / rel_dir).resolve()
-        if target.is_file() and target.suffix == ".py" and not is_link_or_junction(target):
+        raw_target = root / rel_dir
+        if is_link_or_junction(raw_target):
+            continue
+        target = raw_target.resolve()
+        if not target.is_relative_to(root):
+            continue
+        if target.is_file() and target.suffix == ".py":
             candidate_files[target] = target
         elif target.is_dir():
             for fp in walk_py_files(target, skip_dirs):
-                candidate_files[fp.resolve()] = fp
+                resolved_fp = fp.resolve()
+                if resolved_fp.is_relative_to(root):
+                    candidate_files[resolved_fp] = fp
 
     reason_occurrences: Dict[str, int] = {}
     reason_files: Dict[str, Set[Path]] = {}
@@ -851,7 +877,7 @@ def build_adoption_advice(
         recommendations.append(
             {
                 "id": "clustered_exemption_harvest",
-                "level": 1,
+                "level": 2,
                 "reason": (
                     f"{len(clusters)} `# rule0-ok:` reason cluster(s) span >= {drift['cluster_min_files']} files "
                     f"(top: {clusters[0]['reason']!r} across {clusters[0]['file_count']} files)."

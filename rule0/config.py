@@ -121,6 +121,17 @@ class ConfigError(ValueError):
     """Raised fail-closed when a repository's Rule 0 configuration is invalid or unreadable."""
 
 
+def safe_finite_float(val: Any) -> Optional[float]:
+    """Convert non-bool int/float to finite float, returning None on non-finite or OverflowError."""
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return None
+    try:
+        num = float(val)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return num if math.isfinite(num) else None
+
+
 def _require_str(raw: Any, field_name: str, *, allow_empty: bool = False) -> str:
     if not isinstance(raw, str):
         raise ConfigError(f"Config field {field_name!r} must be a string, got {type(raw).__name__}")
@@ -1114,16 +1125,12 @@ def _parse_ledger_section(raw: Mapping[str, Any]) -> LedgerConfig:
     jump_pp = defaults.jump_warning_pp
     if "jump_warning_pp" in raw:
         raw_jump = raw["jump_warning_pp"]
-        if (
-            isinstance(raw_jump, bool)
-            or not isinstance(raw_jump, (int, float))
-            or not math.isfinite(float(raw_jump))
-            or float(raw_jump) < 1.0
-        ):
+        parsed_jump = safe_finite_float(raw_jump)
+        if parsed_jump is None or parsed_jump < 1.0:
             raise ConfigError(
                 f"Config field 'ledger.jump_warning_pp' must be a finite number >= 1, got {raw_jump!r}"
             )
-        jump_pp = float(raw_jump)
+        jump_pp = parsed_jump
     req_phases = (
         _require_str_tuple(raw["split_audit_required_phases"], "ledger.split_audit_required_phases")
         if "split_audit_required_phases" in raw
@@ -1312,31 +1319,23 @@ def _parse_test_audit_section(raw: Mapping[str, Any]) -> TestAuditConfig:
         if key not in raw or raw[key] is None:
             return None
         val = raw[key]
-        if (
-            isinstance(val, bool)
-            or not isinstance(val, (int, float))
-            or not math.isfinite(float(val))
-            or float(val) <= 0.0
-        ):
+        parsed = safe_finite_float(val)
+        if parsed is None or parsed <= 0.0:
             raise ConfigError(
                 f"Config field 'test_audit.{key}' must be a finite number > 0 (or null), got {val!r}"
             )
-        return float(val)
+        return parsed
 
     def _non_neg_float(key: str, default: float) -> float:
         if key not in raw:
             return default
         val = raw[key]
-        if (
-            isinstance(val, bool)
-            or not isinstance(val, (int, float))
-            or not math.isfinite(float(val))
-            or float(val) < 0.0
-        ):
+        parsed = safe_finite_float(val)
+        if parsed is None or parsed < 0.0:
             raise ConfigError(
                 f"Config field 'test_audit.{key}' must be a finite number >= 0, got {val!r}"
             )
-        return float(val)
+        return parsed
 
     def _pos_int(key: str, default: int) -> int:
         if key not in raw:

@@ -7,7 +7,7 @@ Synthesizes mechanical evidence across `<merge_base_sha>..<git_head_sha>` from:
   - Pillar 2 — Proof of Testing: AST-verified positive and negative test nodes (`DEC-009`),
     diff-wide `# rule0-ok:` exemptions, deleted/skipped/weakened tests (`DEC-013`), mock targets,
     and optional diff conditional-guard micro-mutation (`DEC-014`).
-  - Pillar 3 — Proof of Evaluation: `rule0 ledger --compare --strict-env-match` 4-layer
+  - Pillar 3 — Proof of Evaluation: `sdid ledger --compare --strict-env-match` 4-layer
     provenance parity (`DEC-011`), `split_audit` cleanliness, and dirty-tree rejection.
 
 Deterministically classifies diffs into Tier 0 (Fast-Track / Internal), Tier 1 (Contract / Spec Delta),
