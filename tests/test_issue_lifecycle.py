@@ -24,6 +24,8 @@ from unittest.mock import patch
 
 from rule0 import cli, guard, queue
 from rule0._guard_issue_claim import (
+    ZERO_SHA,
+    audit_pre_push_stdin,
     audit_push_issue_claims,
     check_issue_claim_command_guard,
     extract_branch_issue_numbers,
@@ -431,18 +433,24 @@ class TestPrePushAndPreToolUseIssueClaimGate(unittest.TestCase):
             "release/v1.3.0",
             "fix/v0-21-0-cold-audit",
             "chore/snapshot-2026-12-25",
+            "feat/2026-12-25-snapshot",
+            "chore/2026-q4-cleanup",
+            "chore/v1-4",
             "dependabot/pip/pytest-9",
         ):
             self.assertEqual(extract_branch_issue_numbers(non_match), [], non_match)
 
         msg = (
-            "feat: wire gate\n\n"
-            "Refs #10\n"
-            "Closes #11, Fixes: #12, Resolves acme/demo#13\n"
-            "Part of https://github.com/acme/demo/issues/14\n"
-            "Refs other/repo#99\n"
-            "```text\nCloses #777\n```\n"
-            "Inline `Fixes #888` ignored.\n"
+            "feat: wire gate\r\n\r\n"
+            "Refs #10\r\n"
+            "Closes #11, Fixes: #12, Resolves acme/demo#13\r\n"
+            "Part of https://github.com/acme/demo/issues/14\r\n"
+            "Refs other/repo#99\r\n"
+            "See [#88](https://github.com/other/repo/pull/88)\r\n"
+            "<!-- Closes #666 -->\r\n"
+            "```text\r\nCloses #777\r\n```\r\n"
+            "````md\r\n```py\r\nFixes #778\r\n```\r\n````\r\n"
+            "Inline `Fixes #888` ignored.\r\n"
         )
         self.assertEqual(extract_commit_issue_numbers(msg, github_repo="acme/demo"), [10, 11, 12, 13, 14])
 
@@ -483,7 +491,7 @@ class TestPrePushAndPreToolUseIssueClaimGate(unittest.TestCase):
             self.assertEqual(w_ok, [])
 
             # 2. Unclaimed open issue + blocked issue + needs-decision issue -> FAIL CLOSED
-            def fetcher_bad(num: int, _slug: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+            def fetcher_bad(num: int, _slug: str, **_kw: Any) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
                 db = {
                     42: {"state": "OPEN", "labels": [{"name": "greenlit:local"}]},
                     43: {"state": "OPEN", "labels": [{"name": "in-progress:local"}, {"name": "blocked"}]},
@@ -611,9 +619,102 @@ class TestPrePushAndPreToolUseIssueClaimGate(unittest.TestCase):
     def test_managed_and_portable_pre_push_hooks_include_issue_claim_flag(self) -> None:
         rendered = cli._render_managed_hook("pre-push")
         self.assertIn(f"{cli.MANAGED_HOOK_MARKER} v4", rendered)
-        self.assertIn("--check-issue-claim", rendered)
+        self.assertIn("--check-issue-claim --pre-push-stdin", rendered)
         portable = PRE_PUSH_HOOK_PATH.read_text(encoding="utf-8")
-        self.assertIn("--check-issue-claim", portable)
+        self.assertIn("--check-issue-claim --pre-push-stdin", portable)
+
+    def test_cold_audit_pre_push_stdin_refspecs_and_pretooluse_edge_cases(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            main_sha = _init_git_repo(root)
+            (root / ".agents").mkdir()
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps({"github_repo": "acme/demo", "queue": {"enforce_issue_claim_on_push": True}}),
+                encoding="utf-8",
+            )
+            cfg = load_config(root)
+            _git(root, "checkout", "-b", "feat/issue-42-work")
+            (root / "f.txt").write_text("x\n", encoding="utf-8")
+            _git(root, "add", "f.txt")
+            _git(root, "commit", "-m", "feat: work on #42")
+            feat_sha = _git(root, "rev-parse", "HEAD").stdout.strip()
+
+            def fetcher_unclaimed(num: int, _slug: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+                return {"state": "OPEN", "labels": [{"name": "greenlit:local"}]}, None
+
+            # 1. Tag push and branch delete via pre-push stdin DO NOT false-positive while on feat/issue-42-work
+            v_tag, _ = audit_pre_push_stdin(
+                root,
+                f"refs/tags/v1.4.0 {feat_sha} refs/tags/v1.4.0 {ZERO_SHA}\n",
+                config=cfg,
+                issue_fetcher=fetcher_unclaimed,
+            )
+            self.assertEqual(v_tag, [])
+            v_del, _ = audit_pre_push_stdin(
+                root,
+                f"(delete) {ZERO_SHA} refs/heads/old-branch {main_sha}\n",
+                config=cfg,
+                issue_fetcher=fetcher_unclaimed,
+            )
+            self.assertEqual(v_del, [])
+
+            # 2. PreToolUse catches `@`, `HEAD:feat/renamed`, `feat/work:feat/issue-42`, `HEAD:main`
+            for push_cmd in (
+                "git push origin @",
+                "git push origin HEAD:feat/renamed",
+                "git push origin HEAD:main",
+                "git push origin --all",
+            ):
+                reason, _ = check_issue_claim_command_guard(
+                    push_cmd,
+                    root,
+                    config=cfg,
+                    issue_fetcher=fetcher_unclaimed,
+                )
+                self.assertIsNotNone(reason, push_cmd)
+                self.assertIn("42", reason or "")
+
+            # 3. Switching back to main: pushing feat/issue-42-work via pre-push stdin or --all STILL blocks!
+            _git(root, "checkout", "main")
+            v_from_main, _ = audit_pre_push_stdin(
+                root,
+                f"refs/heads/feat/issue-42-work {feat_sha} refs/heads/feat/issue-42-work {ZERO_SHA}\n",
+                config=cfg,
+                issue_fetcher=fetcher_unclaimed,
+            )
+            self.assertEqual(len(v_from_main), 1)
+            self.assertIn("42", v_from_main[0])
+
+            reason_all, _ = check_issue_claim_command_guard(
+                "git push origin --all",
+                root,
+                config=cfg,
+                issue_fetcher=fetcher_unclaimed,
+            )
+            self.assertIsNotNone(reason_all)
+            self.assertIn("42", reason_all or "")
+
+            # 4. Repo-not-found gh error fails closed instead of silently skipping
+            repo_err_proc = subprocess.CompletedProcess(
+                args=["gh"],
+                returncode=1,
+                stdout="",
+                stderr="GraphQL: Could not resolve to a Repository with the name 'acme/missing'.",
+            )
+            with (
+                patch("rule0._guard_issue_claim.shutil.which", return_value="/usr/bin/gh"),
+                patch("rule0._guard_issue_claim.subprocess.run", return_value=repo_err_proc),
+            ):
+                with self.assertRaises(RuntimeError) as cm_repo:
+                    fetch_github_issue_via_gh(42, "acme/missing")
+                self.assertIn("repository", str(cm_repo.exception).lower())
+
+            # 5. Non-github tracker skips gh cleanly with explicit warning
+            cfg_local = ProjectConfig(queue=QueueConfig(tracker_backend="local", enforce_issue_claim_on_push=True))
+            v_loc, w_loc = audit_push_issue_claims(root, config=cfg_local, branch_override="feat/issue-42-work")
+            self.assertEqual(v_loc, [])
+            self.assertEqual(len(w_loc), 1)
+            self.assertIn("tracker_backend='local'", w_loc[0])
 
 
 class TestServerSideIssueLifecycle(unittest.TestCase):
@@ -621,7 +722,13 @@ class TestServerSideIssueLifecycle(unittest.TestCase):
         self.assertEqual(
             extract_pr_referenced_issues(
                 "feat: guard (#10)",
-                "Closes #11\nRefs https://github.com/acme/demo/issues/12\n`#999`\n```\n#888\n```\nother/repo#77",
+                "Closes #11\r\n"
+                "Refs https://github.com/acme/demo/issues/12\r\n"
+                "See [#88](https://github.com/other/repo/pull/88)\r\n"
+                "<!-- Closes #555 -->\r\n"
+                "`#999`\r\n"
+                "```text\r\n#888\r\n```\r\n"
+                "other/repo#77\r\n",
                 github_repo="acme/demo",
             ),
             [10, 11, 12],
@@ -658,7 +765,7 @@ class TestServerSideIssueLifecycle(unittest.TestCase):
         self.assertIn("needs-decision", str(cm_dec.exception))
         self.assertEqual(tracker_decision.updates, [])
 
-        # Positive + Idempotency + PR-number/closed/404 skipping + remote lane preservation
+        # Positive + Idempotency + PR-number/closed/404 skipping + remote/cloud lane preservation
         tracker_ok = _FakeTracker(
             {
                 "20": {
@@ -671,17 +778,23 @@ class TestServerSideIssueLifecycle(unittest.TestCase):
                     "state": "open",
                     "labels": [{"name": "in-progress:remote"}],
                 },
+                "24": {
+                    "number": 24,
+                    "state": "open",
+                    "labels": [{"name": "pr-open:cloud"}, {"name": "area:core"}],
+                },
                 "22": {"number": 22, "state": "closed", "labels": [{"name": "blocked"}]},
                 "23": {"number": 23, "state": "open", "pull_request": {"url": "..."}, "labels": []},
             }
         )
         res1 = sync_pr_issue_lifecycle(
             tracker_ok,
-            pr_title="feat: ship #20 and #21",
+            pr_title="feat: ship #20, #21, and #24",
             pr_body="Refs #22, PR #23, missing #999",
             github_repo="acme/demo",
         )
         self.assertEqual(len(res1["updated"]), 2)
+        self.assertEqual(res1["unchanged"], [24])
         self.assertEqual(res1["skipped_closed"], [22])
         self.assertEqual(res1["skipped_non_issue"], [23])
         self.assertEqual(res1["skipped_not_found"], [999])
@@ -689,17 +802,34 @@ class TestServerSideIssueLifecycle(unittest.TestCase):
         self.assertEqual(labels_20, {"pr-open:local", "area:core"})
         labels_21 = {x["name"] for x in tracker_ok.issues["21"]["labels"]}
         self.assertEqual(labels_21, {"pr-open:remote"})
+        # Cloud lane must stay solely pr-open:cloud (never duplicated with pr-open:local)
+        labels_24 = {x["name"] for x in tracker_ok.issues["24"]["labels"]}
+        self.assertEqual(labels_24, {"pr-open:cloud", "area:core"})
+
+        # Missing token on GitHubTrackerBackend fails closed instead of swallowing 404s
+        no_tok_backend = queue.GitHubTrackerBackend("acme/private", "", requester=lambda *_a: {})
+        with self.assertRaises(WorkQueueError):
+            sync_pr_issue_lifecycle(no_tok_backend, pr_title="Closes #1", pr_body="", github_repo="acme/private")
+
+        # Canonical status labels include remote lane labels
+        self.assertIn("in-progress:remote", queue.QUEUE_STATUS_LABELS)
+        self.assertIn("pr-open:remote", queue.QUEUE_STATUS_LABELS)
+
+        # Claiming a PR number fails closed
+        with self.assertRaises(WorkQueueError) as cm_pr:
+            queue.claim_issue("acme/demo", ProjectConfig(), "", issue_number=23, branch="feat/x", tracker=tracker_ok)
+        self.assertIn("pull request", str(cm_pr.exception).lower())
 
         # Second run is 100% idempotent (0 additional writes)
         prev_writes = len(tracker_ok.updates)
         res2 = sync_pr_issue_lifecycle(
             tracker_ok,
-            pr_title="feat: ship #20 and #21",
+            pr_title="feat: ship #20, #21, and #24",
             pr_body="Refs #22, PR #23, missing #999",
             github_repo="acme/demo",
         )
         self.assertEqual(res2["updated"], [])
-        self.assertEqual(res2["unchanged"], [20, 21])
+        self.assertEqual(res2["unchanged"], [20, 21, 24])
         self.assertEqual(len(tracker_ok.updates), prev_writes)
 
     def test_push_cleanup_strips_stale_labels_strictly_for_closing_keywords_idempotently(self) -> None:
@@ -776,13 +906,24 @@ class TestServerSideIssueLifecycle(unittest.TestCase):
             self.assertEqual(res2["already_clean"], [30, 31])
             self.assertEqual(len(tracker.updates), writes_before)
 
+            # Leading '-' ref rejected fail-closed
+            with self.assertRaises(WorkQueueError):
+                cleanup_push_issue_labels(
+                    tracker,
+                    repo_dir=root,
+                    before_sha="--all",
+                    head_sha=head_sha,
+                    github_repo="acme/demo",
+                )
+
     def test_lifecycle_workflow_template_security_syntax_and_level3_materialization(self) -> None:
         self.assertTrue(LIFECYCLE_WORKFLOW_PATH.is_file())
         text = LIFECYCLE_WORKFLOW_PATH.read_text(encoding="utf-8")
 
-        # Required triggers, non-fork check, github.token, env passing
+        # Required triggers, non-fork check, github.token, env passing, standalone submodule auto-detection
         self.assertIn("types: [opened, reopened, edited, synchronize]", text)
         self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", text)
+        self.assertIn("RULE0_DIR_IS_SET: ${{ inputs.rule0_path != null }}", text)
         self.assertIn("PR_TITLE: ${{ github.event.pull_request.title }}", text)
         self.assertIn("PR_BODY: ${{ github.event.pull_request.body }}", text)
         self.assertIn("GITHUB_TOKEN: ${{ github.token }}", text)

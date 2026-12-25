@@ -29,8 +29,17 @@ NEEDS_DESIGN_APPROVAL_LABEL = "needs-design-and-approval"
 INTEGRATED_TRAIN_LABEL = "integrated:train"
 ZERO_SHA = "0" * 40
 
-_FENCED_CODE_BLOCK_RE = re.compile(r"(?ms)^[ \t]*(?:```|~~~).*?^[ \t]*(?:```|~~~)[ \t]*$")
+_FENCE_OPEN_RE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})")
+_HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 _INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
+_NON_ISSUE_GH_MD_LINK_RE = re.compile(
+    r"\[[^\]\r\n]*\]\(https?://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(?!issues/\d+\b)[^)\r\n]*\)",
+    re.IGNORECASE,
+)
+_FOREIGN_GH_ISSUE_MD_LINK_RE = re.compile(
+    r"\[[^\]\r\n]*\]\(https?://github\.com/(?P<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/\d+(?:[/?#][^)\r\n]*)?\)",
+    re.IGNORECASE,
+)
 _SLUG_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
 
 _CLOSING_KEYWORD_PREFIX = r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s*"
@@ -44,6 +53,16 @@ _ISSUE_TARGET_NUMERIC_PATTERN = (
 )
 _CLOSING_ISSUE_RE = re.compile(_CLOSING_KEYWORD_PREFIX + _ISSUE_TARGET_NUMERIC_PATTERN, re.IGNORECASE)
 _ANY_ISSUE_REF_RE = re.compile(_ISSUE_TARGET_NUMERIC_PATTERN, re.IGNORECASE)
+
+_NON_SKIPPABLE_404_MARKERS: Tuple[str, ...] = (
+    "without a token",
+    "authentication",
+    "credentials",
+    "could not resolve to a repository",
+    "repository not found",
+    "forbidden",
+    "bad credentials",
+)
 
 
 def is_active_claim_label(label: str) -> bool:
@@ -103,8 +122,15 @@ def _run_git(
         raise WorkQueueError(f"Git command failed ({' '.join(args)}): {exc}") from exc
 
 
+def _validate_git_ref_token(raw: str, *, label: str) -> str:
+    clean = str(raw or "").strip()
+    if not clean or clean.startswith("-") or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in clean):
+        raise WorkQueueError(f"Invalid {label}: {raw!r}")
+    return clean
+
+
 def resolve_primary_git_root(repo_dir: Path) -> Path:
-    """Resolve the primary Git checkout root (even when invoked inside a linked worktree)."""
+    """Resolve the primary Git checkout root (handling linked worktrees and submodules)."""
     probe = Path(repo_dir).resolve()
     proc = _run_git(probe, ["rev-parse", "--git-common-dir"], timeout=10.0)
     if proc.returncode != 0 or not proc.stdout.strip():
@@ -113,14 +139,17 @@ def resolve_primary_git_root(repo_dir: Path) -> Path:
     common = Path(proc.stdout.strip())
     if not common.is_absolute():
         common = (probe / common).resolve()
-    return common.parent
+    if common.name == ".git":
+        return common.parent
+    top = _run_git(probe, ["rev-parse", "--show-toplevel"], timeout=10.0)
+    if top.returncode == 0 and top.stdout.strip():
+        return Path(top.stdout.strip()).resolve()
+    return probe
 
 
 def validate_new_branch_name(primary_repo: Path, branch: str) -> str:
     """Validate branch ref syntax and fail closed if the local branch already exists."""
-    clean = str(branch or "").strip()
-    if not clean or clean.startswith("-") or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in clean):
-        raise WorkQueueError(f"Invalid Git branch name: {branch!r}")
+    clean = _validate_git_ref_token(branch, label="Git branch name")
     chk = _run_git(primary_repo, ["check-ref-format", "--branch", clean], timeout=10.0)
     if chk.returncode != 0:
         detail = (chk.stderr or chk.stdout or "").strip()
@@ -138,9 +167,7 @@ def resolve_worktree_base_ref(
 ) -> str:
     """Resolve and verify the base commit ref for `--create-worktree`."""
     if base is not None:
-        clean = str(base).strip()
-        if not clean or clean.startswith("-") or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in clean):
-            raise WorkQueueError(f"Invalid --base ref: {base!r}")
+        clean = _validate_git_ref_token(base, label="--base ref")
         chk = _run_git(primary_repo, ["rev-parse", "--verify", f"{clean}^{{commit}}"], timeout=10.0)
         if chk.returncode != 0:
             detail = (chk.stderr or chk.stdout or "").strip()
@@ -226,7 +253,7 @@ def create_git_worktree(plan: Mapping[str, Any]) -> None:
 
 
 def rollback_git_worktree(plan: Mapping[str, Any]) -> None:
-    """Best-effort rollback of a freshly created worktree/branch when tracker claim fails."""
+    """Best-effort rollback of a freshly created worktree/branch when claim fails."""
     primary_repo = Path(plan["primary_repo"])
     wt_path = Path(plan["worktree_path"])
     branch = str(plan["branch"])
@@ -238,9 +265,47 @@ def rollback_git_worktree(plan: Mapping[str, Any]) -> None:
         _run_git(primary_repo, ["branch", "-D", branch], timeout=15.0)
 
 
-def _strip_code_markup(text: str) -> str:
-    without_fences = _FENCED_CODE_BLOCK_RE.sub("", str(text or ""))
-    return _INLINE_CODE_RE.sub("", without_fences)
+def _strip_fenced_blocks_linewise(text: str) -> str:
+    """Strip CommonMark fenced code blocks (``` or ~~~) safely across LF and CRLF inputs."""
+    norm = str(text or "").replace("\r\n", "\n").replace("\r", "\n")
+    out_lines: List[str] = []
+    fence_char: Optional[str] = None
+    fence_len = 0
+    for line in norm.splitlines():
+        if fence_char is None:
+            m_open = _FENCE_OPEN_RE.match(line)
+            if m_open:
+                tok = m_open.group(1)
+                fence_char = tok[0]
+                fence_len = len(tok)
+                continue
+            out_lines.append(line)
+        else:
+            stripped = line.lstrip(" \t")
+            if (
+                stripped
+                and stripped[0] == fence_char
+                and len(stripped) - len(stripped.lstrip(fence_char)) >= fence_len
+                and not stripped.lstrip(fence_char).strip()
+            ):
+                fence_char = None
+                fence_len = 0
+    return "\n".join(out_lines)
+
+
+def _strip_code_and_noise_markup(text: str, *, github_repo: str = "") -> str:
+    without_fences = _strip_fenced_blocks_linewise(text)
+    without_comments = _HTML_COMMENT_RE.sub("", without_fences)
+    without_inline = _INLINE_CODE_RE.sub("", without_comments)
+    without_non_issue_links = _NON_ISSUE_GH_MD_LINK_RE.sub("", without_inline)
+    clean_repo = str(github_repo or "").strip().lower()
+    if clean_repo:
+        def _drop_foreign_issue_link(match: re.Match[str]) -> str:
+            ref_repo = (match.group("repo") or "").strip().lower()
+            return "" if ref_repo != clean_repo else match.group(0)
+
+        return _FOREIGN_GH_ISSUE_MD_LINK_RE.sub(_drop_foreign_issue_link, without_non_issue_links)
+    return without_non_issue_links
 
 
 def _extract_numeric_matches(
@@ -284,9 +349,10 @@ def extract_pr_referenced_issues(
     *,
     github_repo: str = "",
 ) -> List[int]:
-    """Parse referenced `#<N>` issue numbers from PR title and body (ignoring code blocks/foreign repos)."""
+    """Parse referenced `#<N>` issue numbers from PR title and body (ignoring code blocks/comments/foreign links)."""
     combined = f"{str(pr_title or '')}\n{str(pr_body or '')}"
-    return _extract_numeric_matches(_strip_code_markup(combined), _ANY_ISSUE_REF_RE, github_repo=github_repo)
+    cleaned = _strip_code_and_noise_markup(combined, github_repo=github_repo)
+    return _extract_numeric_matches(cleaned, _ANY_ISSUE_REF_RE, github_repo=github_repo)
 
 
 def extract_closing_issue_numbers(
@@ -295,15 +361,27 @@ def extract_closing_issue_numbers(
     github_repo: str = "",
 ) -> List[int]:
     """Parse strictly closing-keyword issue references (`Closes|Fixes|Resolves #<N>`), ignoring `Refs`/`Part of`."""
-    return _extract_numeric_matches(_strip_code_markup(text), _CLOSING_ISSUE_RE, github_repo=github_repo)
+    cleaned = _strip_code_and_noise_markup(text, github_repo=github_repo)
+    return _extract_numeric_matches(cleaned, _CLOSING_ISSUE_RE, github_repo=github_repo)
 
 
-def _is_not_found_error(exc: WorkQueueError) -> bool:
+def _require_github_token_if_backend(tracker: IssueTrackerBackend) -> None:
+    if tracker.backend_name == "github":
+        token_val = getattr(tracker, "token", None)
+        if token_val is not None and not str(token_val).strip():
+            raise WorkQueueError(
+                "Fail-closed: GitHub lifecycle sync requires a non-empty GITHUB_TOKEN / GH_TOKEN."
+            )
+
+
+def _is_skippable_issue_not_found(exc: WorkQueueError) -> bool:
+    msg = str(exc).lower()
+    if any(marker in msg for marker in _NON_SKIPPABLE_404_MARKERS):
+        return False
     status = getattr(exc, "status", None)
     if status == 404:
         return True
-    msg = str(exc).lower()
-    return "not found" in msg or "http 404" in msg
+    return "http 404" in msg or ("issue #" in msg and "not found" in msg)
 
 
 def sync_pr_issue_lifecycle(
@@ -320,10 +398,11 @@ def sync_pr_issue_lifecycle(
     1. Parses `#<N>` issue references from ``pr_title`` and ``pr_body``.
     2. Fails closed BEFORE mutating any issue if any referenced open issue carries
        ``blocked`` or ``needs-decision``.
-    3. Idempotently applies ``pr_open_label`` (or ``remote_pr_open_label`` when the issue
-       carried ``in-progress:remote`` / ``in-progress:cloud`` / ``pr-open:remote``) and
-       strips ``in-progress:*`` and ``needs-design-and-approval``.
+    3. Idempotently applies ``pr_open_label`` (preserving ``pr-open:cloud`` or applying
+       ``remote_pr_open_label`` on remote lanes, never leaving duplicate ``pr-open:*`` labels)
+       and strips ``in-progress:*`` and ``needs-design-and-approval``.
     """
+    _require_github_token_if_backend(tracker)
     clean_pr_label = str(pr_open_label or "").strip()
     clean_remote_label = str(remote_pr_open_label or "").strip()
     if not clean_pr_label.startswith("pr-open:") or len(clean_pr_label) <= len("pr-open:"):
@@ -352,7 +431,7 @@ def sync_pr_issue_lifecycle(
         try:
             issue = tracker.get_issue(str(num))
         except WorkQueueError as exc:
-            if _is_not_found_error(exc):
+            if _is_skippable_issue_not_found(exc):
                 skipped_not_found.append(num)
                 continue
             raise
@@ -380,9 +459,16 @@ def sync_pr_issue_lifecycle(
     updated: List[Dict[str, Any]] = []
     unchanged: List[int] = []
     for num, labels in open_targets:
-        is_remote_lane = bool(labels & {"in-progress:remote", "in-progress:cloud", clean_remote_label})
-        target_label = clean_remote_label if is_remote_lane else clean_pr_label
-        strip_labels = {lbl for lbl in labels if lbl.startswith("in-progress:")} | {NEEDS_DESIGN_APPROVAL_LABEL}
+        if "pr-open:cloud" in labels:
+            target_label = "pr-open:cloud"
+        elif labels & {"in-progress:remote", "in-progress:cloud", clean_remote_label}:
+            target_label = clean_remote_label
+        else:
+            target_label = clean_pr_label
+        strip_labels = (
+            {lbl for lbl in labels if lbl.startswith("in-progress:") or (lbl.startswith("pr-open:") and lbl != target_label)}
+            | {NEEDS_DESIGN_APPROVAL_LABEL}
+        )
         desired = sorted((labels - strip_labels) | {target_label})
         if set(desired) == labels:
             unchanged.append(num)
@@ -416,6 +502,7 @@ def cleanup_push_issue_labels(
     github_repo: str = "",
 ) -> Dict[str, Any]:
     """Idempotently strip stale queue labels from strictly closing-keyword issues landed in `before..head`."""
+    _require_github_token_if_backend(tracker)
     clean_before = str(before_sha or "").strip()
     clean_head = str(head_sha or "").strip()
     if not clean_before or clean_before == ZERO_SHA or not clean_head or clean_before == clean_head:
@@ -428,6 +515,9 @@ def cleanup_push_issue_labels(
             "skipped_non_issue": [],
             "skipped_not_found": [],
         }
+
+    clean_before = _validate_git_ref_token(clean_before, label="before_sha")
+    clean_head = _validate_git_ref_token(clean_head, label="head_sha")
 
     root = Path(repo_dir).resolve()
     chk_before = _run_git(root, ["rev-parse", "--verify", f"{clean_before}^{{commit}}"], timeout=10.0)
@@ -460,7 +550,7 @@ def cleanup_push_issue_labels(
         try:
             issue = tracker.get_issue(str(num))
         except WorkQueueError as exc:
-            if _is_not_found_error(exc):
+            if _is_skippable_issue_not_found(exc):
                 skipped_not_found.append(num)
                 continue
             raise

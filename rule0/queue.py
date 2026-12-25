@@ -79,9 +79,11 @@ QUEUE_STATUS_LABELS: Dict[str, Dict[str, str]] = {
     "greenlit:local": {"color": "1d76db", "description": "Vetted spec requiring local datasets, hardware, GPU, or simulator"},
     "in-progress:cloud": {"color": "5319e7", "description": "Actively claimed by a remote sandbox worker"},
     "in-progress:local": {"color": "0052cc", "description": "Actively claimed by a local workstation worker"},
+    "in-progress:remote": {"color": "5319e7", "description": "Actively claimed by a remote worker"},
     "in-progress:spec": {"color": "6f42c1", "description": "Stage-1 provisional SDID spec authoring in progress"},
     "pr-open:cloud": {"color": "bfdadc", "description": "Remote worker PR open and awaiting integration"},
     "pr-open:local": {"color": "c2e0c6", "description": "Local worker PR open and awaiting integration"},
+    "pr-open:remote": {"color": "bfdadc", "description": "Remote worker PR open and awaiting integration"},
     "integrated:train": {"color": "006b75", "description": "Merged onto rolling integrate/train; stays open until main"},
     "needs-local-context": {"color": "d93f0b", "description": "Paused by remote worker pending local data/hardware/decision"},
     "needs-decision": {"color": "fbca04", "description": "Concrete A/B trade-off waiting on a human decision"},
@@ -892,7 +894,9 @@ def list_queue(
 
     for issue in issues:
         labels = set(_extract_label_names(issue))
-        if labels & ACTIVE_AREA_LOCK_LABELS:
+        if (labels & ACTIVE_AREA_LOCK_LABELS) or any(
+            is_active_claim_label(lbl) and lbl != IN_PROGRESS_SPEC_LABEL for lbl in labels
+        ):
             active_areas.update(labels & known_areas)
 
     for issue in issues:
@@ -901,7 +905,9 @@ def list_queue(
             continue
         issue_key = _issue_id_value(issue)
         is_ready = bool(labels & (CLOUD_CLAIMABLE_LABELS | {"greenlit:local"}))
-        if labels & (BLOCKING_QUEUE_LABELS | ACTIVE_AREA_LOCK_LABELS):
+        if (labels & (BLOCKING_QUEUE_LABELS | ACTIVE_AREA_LOCK_LABELS)) or any(
+            is_active_claim_label(lbl) and lbl != IN_PROGRESS_SPEC_LABEL for lbl in labels
+        ):
             continue
         evaluate_for_spec_intake = (
             eff_wf_mode == "spec_first"
@@ -1119,6 +1125,8 @@ def claim_issue(
     eff_tracker = _resolve_effective_tracker(repo, token, requester, tracker)
     issue_key = _normalize_id_arg(issue_number)
     issue = eff_tracker.get_issue(str(issue_key))
+    if isinstance(issue, Mapping) and "pull_request" in issue:
+        raise WorkQueueError(f"#{issue_key} is a pull request, not an issue, and cannot be claimed.")
     issue_state = str(issue.get("state") or "open").strip().lower()
     if issue_state != "open":
         raise WorkQueueError(f"Issue #{issue_key} is {issue_state!r} and cannot be claimed.")
@@ -1191,8 +1199,8 @@ def claim_issue(
             comment_msg += f" (`Spec-Ref: {', '.join(stamped_refs)}`)"
         comment_msg += "."
         if wt_plan is not None:
-            create_git_worktree(wt_plan)
             try:
+                create_git_worktree(wt_plan)
                 eff_tracker.update_issue(str(issue_key), labels=new_labels, body=updated_body)
             except BaseException:
                 rollback_git_worktree(wt_plan)
@@ -1271,8 +1279,8 @@ def claim_issue(
     )
     new_labels = sorted((labels - strip_labels) | {lock_label})
     if wt_plan is not None:
-        create_git_worktree(wt_plan)
         try:
+            create_git_worktree(wt_plan)
             eff_tracker.update_issue(str(issue_key), labels=new_labels)
         except BaseException:
             rollback_git_worktree(wt_plan)

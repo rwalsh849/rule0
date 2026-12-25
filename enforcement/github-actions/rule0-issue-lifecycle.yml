@@ -33,7 +33,7 @@
 #       uses: ./.github/workflows/rule0-issue-lifecycle.yml
 #       with:
 #         rule0_path: ".rule0" # or "" to install via pip from rule0_ref
-#         rule0_ref: "v1.3.0"
+#         rule0_ref: "v1.4.0"
 name: Rule 0 Issue Lifecycle Guard
 
 on:
@@ -51,7 +51,7 @@ on:
       rule0_ref:
         description: "Pinned rule0 git tag or commit SHA to install via pip when no submodule is present"
         required: false
-        default: "v1.3.0"
+        default: "v1.4.0"
         type: string
       python_version:
         description: "Python version (>= 3.12)"
@@ -104,6 +104,7 @@ jobs:
         shell: bash
         env:
           RULE0_DIR: ${{ inputs.rule0_path }}
+          RULE0_DIR_IS_SET: ${{ inputs.rule0_path != null }}
           RULE0_REF: ${{ inputs.rule0_ref }}
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_BODY: ${{ github.event.pull_request.body }}
@@ -114,10 +115,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          RULE0_DIR="${RULE0_DIR-.rule0}"
-          RULE0_REF="${RULE0_REF:-v1.3.0}"
+          RULE0_REF="${RULE0_REF:-v1.4.0}"
           PR_OPEN_LABEL="${PR_OPEN_LABEL:-pr-open:local}"
           REMOTE_PR_OPEN_LABEL="${REMOTE_PR_OPEN_LABEL:-pr-open:remote}"
+          if [ "${RULE0_DIR_IS_SET:-false}" != "true" ] && [ -z "${RULE0_DIR:-}" ]; then
+            if [ -e ".rule0" ] || { [ -f .gitmodules ] && git config -f .gitmodules --get-regexp '^submodule\..*\.path$' 2>/dev/null | awk '{print $2}' | grep -Fxq -- ".rule0"; }; then
+              RULE0_DIR=".rule0"
+            fi
+          fi
 
           if [ -n "$RULE0_DIR" ] && [ -f "$RULE0_DIR/rule0/queue.py" ]; then
             QUEUE_CMD=(python3 "$RULE0_DIR/rule0/queue.py")
@@ -162,6 +167,7 @@ jobs:
         shell: bash
         env:
           RULE0_DIR: ${{ inputs.rule0_path }}
+          RULE0_DIR_IS_SET: ${{ inputs.rule0_path != null }}
           RULE0_REF: ${{ inputs.rule0_ref }}
           BEFORE_SHA: ${{ inputs.before_sha || github.event.before }}
           HEAD_SHA: ${{ inputs.head_sha || github.sha }}
@@ -170,8 +176,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          RULE0_DIR="${RULE0_DIR-.rule0}"
-          RULE0_REF="${RULE0_REF:-v1.3.0}"
+          RULE0_REF="${RULE0_REF:-v1.4.0}"
+          if [ "${RULE0_DIR_IS_SET:-false}" != "true" ] && [ -z "${RULE0_DIR:-}" ]; then
+            if [ -e ".rule0" ] || { [ -f .gitmodules ] && git config -f .gitmodules --get-regexp '^submodule\..*\.path$' 2>/dev/null | awk '{print $2}' | grep -Fxq -- ".rule0"; }; then
+              RULE0_DIR=".rule0"
+            fi
+          fi
 
           ZERO_SHA="0000000000000000000000000000000000000000"
           if [ -z "${BEFORE_SHA:-}" ] || [ "$BEFORE_SHA" = "$ZERO_SHA" ]; then
@@ -181,6 +191,10 @@ jobs:
           if [ -z "${HEAD_SHA:-}" ] || [ "$BEFORE_SHA" = "$HEAD_SHA" ]; then
             echo "Skipping label cleanup: BEFORE_SHA equals HEAD_SHA ($HEAD_SHA)."
             exit 0
+          fi
+          if [[ "$BEFORE_SHA" == -* ]] || [[ "$HEAD_SHA" == -* ]]; then
+            echo "ERROR: Invalid commit SHA ref." >&2
+            exit 1
           fi
           if ! git rev-parse --verify "${BEFORE_SHA}^{commit}" >/dev/null 2>&1; then
             echo "Skipping label cleanup: BEFORE_SHA ($BEFORE_SHA) is not present in repository history."

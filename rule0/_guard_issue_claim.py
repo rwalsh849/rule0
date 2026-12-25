@@ -34,16 +34,28 @@ from rule0.config import ProjectConfig, find_config_path, load_config
 
 IssueFetcher = Callable[[int, str], Tuple[Optional[Dict[str, Any]], Optional[str]]]
 
+ZERO_SHA = "0" * 40
 _BLOCKING_CLAIM_LABELS = frozenset({"blocked", "needs-decision"})
 _NON_FEATURE_BRANCH_PREFIXES: Tuple[str, ...] = ("integrate/", "batch/", "release/", "dependabot/")
-_FENCED_CODE_BLOCK_RE = re.compile(r"(?ms)^[ \t]*(?:```|~~~).*?^[ \t]*(?:```|~~~)[ \t]*$")
+
+_FENCE_OPEN_RE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})")
+_HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 _INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
+_NON_ISSUE_GH_MD_LINK_RE = re.compile(
+    r"\[[^\]\r\n]*\]\(https?://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(?!issues/\d+\b)[^)\r\n]*\)",
+    re.IGNORECASE,
+)
+_FOREIGN_GH_ISSUE_MD_LINK_RE = re.compile(
+    r"\[[^\]\r\n]*\]\(https?://github\.com/(?P<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/\d+(?:[/?#][^)\r\n]*)?\)",
+    re.IGNORECASE,
+)
 
 _BRANCH_EXPLICIT_ISSUE_RE = re.compile(r"(?:^|[/\-_])issue[-_/]?(\d+)(?=$|[/\-_])", re.IGNORECASE)
 _BRANCH_HASH_ISSUE_RE = re.compile(r"#(\d+)\b")
 _BRANCH_LEADING_NUM_RE = re.compile(r"/(\d+)(?:[-_]|$)")
+_BRANCH_LEADING_DATE_OR_YEAR_RE = re.compile(r"/20\d{2}(?:[-_](?:\d{2}|q[1-4])(?:[-_]|$))", re.IGNORECASE)
 _BRANCH_TRAILING_NUM_RE = re.compile(r"[-_](\d+)$")
-_BRANCH_SEMVER_TAIL_RE = re.compile(r"(?:^|[/\-_])v?\d+[-_.]\d+[-_.]\d+$", re.IGNORECASE)
+_BRANCH_SEMVER_TAIL_RE = re.compile(r"(?:^|[/\-_])v\d+(?:[-_.]\d+){1,2}$|(?:^|[/\-_])\d+[-_.]\d+[-_.]\d+$", re.IGNORECASE)
 _BRANCH_DATE_TAIL_RE = re.compile(r"(?:^|[/\-_])20\d{2}[-_]\d{2}[-_]\d{2}$")
 
 _COMMIT_ISSUE_KEYWORD_PREFIX = r"\b(?:refs?|part\s+of|close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s*"
@@ -75,10 +87,13 @@ _GH_OFFLINE_PATTERNS: Tuple[str, ...] = (
     "authentication failed",
     "no token",
 )
-_GH_NOT_FOUND_PATTERNS: Tuple[str, ...] = (
+_GH_REPO_NOT_FOUND_PATTERNS: Tuple[str, ...] = (
+    "could not resolve to a repository",
+    "repository not found",
+)
+_GH_ISSUE_NOT_FOUND_PATTERNS: Tuple[str, ...] = (
     "could not resolve to an issue",
-    "http 404",
-    "not found",
+    "issue not found",
 )
 
 DEFAULT_GH_QUERY_TIMEOUT_S = 8.0
@@ -98,7 +113,7 @@ def _is_non_feature_branch(
     integration_branch: Optional[str] = None,
 ) -> bool:
     clean = str(branch or "").strip().removeprefix("refs/heads/").strip()
-    if not clean or clean in ("HEAD", "(detached)", "main", "master"):
+    if not clean or clean in ("HEAD", "@", "(detached)", "main", "master"):
         return True
     if default_branch:
         def_clean = default_branch.strip().removeprefix("origin/").removeprefix("refs/heads/").strip()
@@ -130,8 +145,9 @@ def extract_branch_issue_numbers(branch: str) -> List[int]:
         _add(m.group(1))
     for m in _BRANCH_HASH_ISSUE_RE.finditer(clean):
         _add(m.group(1))
-    for m in _BRANCH_LEADING_NUM_RE.finditer(clean):
-        _add(m.group(1))
+    if not _BRANCH_LEADING_DATE_OR_YEAR_RE.search(clean):
+        for m in _BRANCH_LEADING_NUM_RE.finditer(clean):
+            _add(m.group(1))
 
     if not _BRANCH_SEMVER_TAIL_RE.search(clean) and not _BRANCH_DATE_TAIL_RE.search(clean):
         tail_m = _BRANCH_TRAILING_NUM_RE.search(clean)
@@ -141,9 +157,51 @@ def extract_branch_issue_numbers(branch: str) -> List[int]:
     return ordered
 
 
+def _strip_fenced_blocks_linewise(text: str) -> str:
+    norm = str(text or "").replace("\r\n", "\n").replace("\r", "\n")
+    out_lines: List[str] = []
+    fence_char: Optional[str] = None
+    fence_len = 0
+    for line in norm.splitlines():
+        if fence_char is None:
+            m_open = _FENCE_OPEN_RE.match(line)
+            if m_open:
+                tok = m_open.group(1)
+                fence_char = tok[0]
+                fence_len = len(tok)
+                continue
+            out_lines.append(line)
+        else:
+            stripped = line.lstrip(" \t")
+            if (
+                stripped
+                and stripped[0] == fence_char
+                and len(stripped) - len(stripped.lstrip(fence_char)) >= fence_len
+                and not stripped.lstrip(fence_char).strip()
+            ):
+                fence_char = None
+                fence_len = 0
+    return "\n".join(out_lines)
+
+
+def _strip_commit_noise(text: str, *, github_repo: str = "") -> str:
+    without_fences = _strip_fenced_blocks_linewise(text)
+    without_comments = _HTML_COMMENT_RE.sub("", without_fences)
+    without_inline = _INLINE_CODE_RE.sub("", without_comments)
+    without_non_issue_links = _NON_ISSUE_GH_MD_LINK_RE.sub("", without_inline)
+    clean_repo = str(github_repo or "").strip().lower()
+    if clean_repo:
+        def _drop_foreign_issue_link(match: re.Match[str]) -> str:
+            ref_repo = (match.group("repo") or "").strip().lower()
+            return "" if ref_repo != clean_repo else match.group(0)
+
+        return _FOREIGN_GH_ISSUE_MD_LINK_RE.sub(_drop_foreign_issue_link, without_non_issue_links)
+    return without_non_issue_links
+
+
 def extract_commit_issue_numbers(text: str, *, github_repo: str = "") -> List[int]:
     """Extract issue numbers from `Refs|Part of|Closes|Fixes|Resolves #<N>` commit text."""
-    stripped = _INLINE_CODE_RE.sub("", _FENCED_CODE_BLOCK_RE.sub("", str(text or "")))
+    stripped = _strip_commit_noise(text, github_repo=github_repo)
     clean_repo = str(github_repo or "").strip().lower()
     ordered: List[int] = []
     seen: Set[int] = set()
@@ -195,14 +253,23 @@ def collect_unpushed_commit_messages(
     repo_root: Path,
     *,
     ref: str = "HEAD",
+    remote_sha: Optional[str] = None,
     default_branch: Optional[str] = None,
     integration_branch: Optional[str] = None,
 ) -> List[str]:
     """Return unpushed commit messages reachable from ``ref``."""
     clean_ref = str(ref or "HEAD").strip() or "HEAD"
+    if clean_ref == "@":
+        clean_ref = "HEAD"
     log_args: Optional[List[str]] = None
 
-    if clean_ref == "HEAD":
+    clean_remote = str(remote_sha or "").strip()
+    if clean_remote and clean_remote != ZERO_SHA:
+        chk_rem = _run_git_ro(repo_root, ["rev-parse", "--verify", f"{clean_remote}^{{commit}}"], timeout=5.0)
+        if chk_rem is not None and chk_rem.returncode == 0:
+            log_args = ["log", "--format=%B%x1e", f"{clean_remote}..{clean_ref}"]
+
+    if log_args is None and clean_ref == "HEAD":
         up = _run_git_ro(repo_root, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], timeout=5.0)
         if up is not None and up.returncode == 0 and up.stdout.strip():
             log_args = ["log", "--format=%B%x1e", f"{up.stdout.strip()}..HEAD"]
@@ -245,6 +312,7 @@ def fetch_github_issue_via_gh(
     repo_slug: str = "",
     *,
     timeout_s: float = DEFAULT_GH_QUERY_TIMEOUT_S,
+    cwd: Optional[Path] = None,
 ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
     """Query issue state and labels via `gh issue view`, degrading to an explicit warning offline."""
     if shutil.which("gh") is None:
@@ -257,9 +325,11 @@ def fetch_github_issue_via_gh(
     clean_slug = str(repo_slug or "").strip()
     if clean_slug:
         cmd.extend(["-R", clean_slug])
+    run_cwd = str(cwd) if (cwd is not None and Path(cwd).is_dir()) else None
     try:
         proc = subprocess.run(
             cmd,
+            cwd=run_cwd,
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -291,7 +361,11 @@ def fetch_github_issue_via_gh(
                 f"[IssueClaimGate] GitHub unreachable or `gh` unauthenticated while checking "
                 f"#{issue_number} ({detail or 'offline'}); skipping online claim verification.",
             )
-        if any(pat in lower for pat in _GH_NOT_FOUND_PATTERNS):
+        if any(pat in lower for pat in _GH_REPO_NOT_FOUND_PATTERNS):
+            raise RuntimeError(
+                f"[IssueClaimGate] `gh issue view {issue_number}` failed (repository inaccessible/not found): {detail}"
+            )
+        if any(pat in lower for pat in _GH_ISSUE_NOT_FOUND_PATTERNS):
             return None, None
         raise RuntimeError(f"[IssueClaimGate] `gh issue view {issue_number}` failed: {detail or proc.returncode}")
 
@@ -323,7 +397,9 @@ def audit_push_issue_claims(
     *,
     config: Optional[ProjectConfig] = None,
     branch_override: Optional[str] = None,
+    extra_branches: Sequence[str] = (),
     ref_override: Optional[str] = None,
+    remote_sha: Optional[str] = None,
     issue_fetcher: Optional[IssueFetcher] = None,
 ) -> Tuple[List[str], List[str]]:
     """Verify referenced open issues on the feature branch / unpushed commits are claimed.
@@ -341,26 +417,48 @@ def audit_push_issue_claims(
         if branch_override is not None and str(branch_override).strip()
         else resolve_git_branch(root)
     )
-    if _is_non_feature_branch(
-        eff_branch,
-        default_branch=cfg.worktree.default_branch,
-        integration_branch=cfg.queue.integration_branch,
-    ):
+    candidate_branches: List[str] = []
+    for raw_br in (eff_branch, *extra_branches):
+        clean_br = str(raw_br or "").strip().removeprefix("refs/heads/").strip()
+        if clean_br and clean_br not in candidate_branches:
+            candidate_branches.append(clean_br)
+
+    feature_branches = [
+        br
+        for br in candidate_branches
+        if not _is_non_feature_branch(
+            br,
+            default_branch=cfg.worktree.default_branch,
+            integration_branch=cfg.queue.integration_branch,
+        )
+    ]
+    if not feature_branches:
         return [], []
+
+    if cfg.queue.tracker_backend != "github":
+        return (
+            [],
+            [
+                f"[IssueClaimGate] queue.enforce_issue_claim_on_push uses `gh` for GitHub Issues; "
+                f"skipping online check for tracker_backend={cfg.queue.tracker_backend!r}."
+            ],
+        )
 
     configured_slug = normalize_github_repo_slug(cfg.github_repo) if cfg.github_repo else None
     repo_slug = configured_slug or resolve_origin_github_repo(root) or ""
 
     referenced: List[int] = []
     seen: Set[int] = set()
-    for num in extract_branch_issue_numbers(eff_branch):
-        if num not in seen:
-            seen.add(num)
-            referenced.append(num)
+    for br in feature_branches:
+        for num in extract_branch_issue_numbers(br):
+            if num not in seen:
+                seen.add(num)
+                referenced.append(num)
 
     messages = collect_unpushed_commit_messages(
         root,
         ref=ref_override or "HEAD",
+        remote_sha=remote_sha,
         default_branch=cfg.worktree.default_branch,
         integration_branch=cfg.queue.integration_branch,
     )
@@ -373,13 +471,16 @@ def audit_push_issue_claims(
     if not referenced:
         return [], []
 
-    fetcher = issue_fetcher if issue_fetcher is not None else fetch_github_issue_via_gh
+    display_branch = feature_branches[0]
     violations: List[str] = []
     warnings: List[str] = []
 
     for num in referenced:
         try:
-            issue_data, offline_warn = fetcher(num, repo_slug)
+            if issue_fetcher is not None:
+                issue_data, offline_warn = issue_fetcher(num, repo_slug)
+            else:
+                issue_data, offline_warn = fetch_github_issue_via_gh(num, repo_slug, cwd=root)
         except RuntimeError as exc:
             violations.append(str(exc))
             continue
@@ -403,27 +504,104 @@ def audit_push_issue_claims(
         if not has_active_claim:
             violations.append(
                 f"[IssueClaimGate] Referenced open issue #{num} is missing an active claim label "
-                f"(`in-progress:*` or `pr-open:*`). Run `rule0 queue claim {num} --branch {eff_branch} --env local` "
+                f"(`in-progress:*` or `pr-open:*`). Run `rule0 queue claim {num} --branch {display_branch} --env local` "
                 f"(or `rule0 queue claim {num} --create-worktree`) before pushing."
             )
 
     return violations, warnings
 
 
+def parse_pre_push_stdin(raw_stdin: str) -> List[Tuple[str, str, str, str]]:
+    """Parse Git `pre-push` hook stdin lines: `<local_ref> <local_sha> <remote_ref> <remote_sha>`."""
+    entries: List[Tuple[str, str, str, str]] = []
+    for raw_line in str(raw_stdin or "").splitlines():
+        parts = raw_line.strip().split()
+        if len(parts) >= 4:
+            entries.append((parts[0], parts[1], parts[2], parts[3]))
+    return entries
+
+
+def audit_pre_push_stdin(
+    repo_root: Path,
+    raw_stdin: str,
+    *,
+    config: Optional[ProjectConfig] = None,
+    issue_fetcher: Optional[IssueFetcher] = None,
+) -> Tuple[List[str], List[str]]:
+    """Audit pushed refs piped by Git's `pre-push` hook on `stdin`."""
+    root = Path(repo_root).resolve()
+    cfg = config if config is not None else load_config(root)
+    if not cfg.queue.enforce_issue_claim_on_push:
+        return [], []
+
+    entries = parse_pre_push_stdin(raw_stdin)
+    if not entries:
+        if str(raw_stdin or "").strip():
+            return [], []
+        return audit_push_issue_claims(root, config=cfg, issue_fetcher=issue_fetcher)
+
+    all_violations: List[str] = []
+    all_warnings: List[str] = []
+    seen_violations: Set[str] = set()
+    seen_warnings: Set[str] = set()
+
+    for local_ref, local_sha, remote_ref, remote_sha in entries:
+        # Skip branch deletions and tag pushes
+        if local_sha == ZERO_SHA or local_ref == "(delete)":
+            continue
+        if local_ref.startswith("refs/tags/") or remote_ref.startswith("refs/tags/"):
+            continue
+        local_br = local_ref.removeprefix("refs/heads/").strip()
+        remote_br = remote_ref.removeprefix("refs/heads/").strip()
+        extra = (remote_br,) if remote_br and remote_br != local_br else ()
+        violations, warns = audit_push_issue_claims(
+            root,
+            config=cfg,
+            branch_override=local_br,
+            extra_branches=extra,
+            ref_override=local_sha,
+            remote_sha=remote_sha,
+            issue_fetcher=issue_fetcher,
+        )
+        for v in violations:
+            if v not in seen_violations:
+                seen_violations.add(v)
+                all_violations.append(v)
+        for w in warns:
+            if w not in seen_warnings:
+                seen_warnings.add(w)
+                all_warnings.append(w)
+
+    return all_violations, all_warnings
+
+
+def _list_local_branches(repo_root: Path) -> List[str]:
+    proc = _run_git_ro(repo_root, ["for-each-ref", "--format=%(refname:short)", "refs/heads"], timeout=5.0)
+    if proc is None or proc.returncode != 0 or not proc.stdout:
+        return []
+    return [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+
+
 def _extract_pushed_branch_targets(
     sub_args: Sequence[str],
     eff_br: str,
-) -> List[Tuple[str, str]]:
-    """Return list of `(branch_name, git_ref)` pairs being pushed, skipping tags and deletes."""
+    repo_root: Path,
+) -> List[Tuple[str, Tuple[str, ...], str]]:
+    """Return `(primary_branch, extra_branches, git_ref)` tuples being pushed, skipping tags/deletes."""
     refspecs, flags = parse_git_push_args(sub_args)
     if flags.get("delete"):
         return []
+    if flags.get("all") or flags.get("branches") or flags.get("mirror"):
+        branches = _list_local_branches(repo_root)
+        if branches:
+            return [(br, (), br) for br in branches]
+        return [(eff_br, (), "HEAD")] if eff_br else []
     if not refspecs:
         if flags.get("tags"):
             return []
-        return [(eff_br, "HEAD")] if eff_br else []
+        return [(eff_br, (), "HEAD")] if eff_br else []
 
-    targets: List[Tuple[str, str]] = []
+    targets: List[Tuple[str, Tuple[str, ...], str]] = []
     for raw_spec in refspecs:
         spec = raw_spec.lstrip("+").strip()
         if not spec:
@@ -434,21 +612,25 @@ def _extract_pushed_branch_targets(
             dst_clean = dst_ref.strip()
             if not src_clean or dst_clean.startswith("refs/tags/") or src_clean.startswith("refs/tags/"):
                 continue
-            if src_clean == "HEAD":
-                br_name = dst_clean.removeprefix("refs/heads/").strip() or eff_br
-                targets.append((br_name, "HEAD"))
+            dst_br = dst_clean.removeprefix("refs/heads/").strip()
+            if src_clean in ("HEAD", "@"):
+                primary_br = eff_br or dst_br
+                extra = (dst_br,) if dst_br and dst_br != primary_br else ()
+                if primary_br:
+                    targets.append((primary_br, extra, "HEAD"))
             else:
-                br_name = src_clean.removeprefix("refs/heads/").strip()
-                targets.append((br_name, src_clean))
+                src_br = src_clean.removeprefix("refs/heads/").strip()
+                extra = (dst_br,) if dst_br and dst_br != src_br else ()
+                targets.append((src_br, extra, src_clean))
         else:
             if spec.startswith("refs/tags/"):
                 continue
             ref_clean = spec.removeprefix("refs/heads/").strip()
-            if ref_clean == "HEAD":
+            if ref_clean in ("HEAD", "@"):
                 if eff_br:
-                    targets.append((eff_br, "HEAD"))
+                    targets.append((eff_br, (), "HEAD"))
             else:
-                targets.append((ref_clean, spec))
+                targets.append((ref_clean, (), spec))
     return targets
 
 
@@ -518,12 +700,13 @@ def check_issue_claim_command_guard(
             continue
 
         eff_br = inline_branches.get(seg_dir) or resolve_git_branch(seg_dir)
-        targets = _extract_pushed_branch_targets(sub_args, eff_br)
-        for br_name, git_ref in targets:
+        targets = _extract_pushed_branch_targets(sub_args, eff_br, seg_dir)
+        for br_name, extra_brs, git_ref in targets:
             violations, warns = audit_push_issue_claims(
                 seg_dir,
                 config=seg_cfg,
                 branch_override=br_name,
+                extra_branches=extra_brs,
                 ref_override=git_ref,
                 issue_fetcher=issue_fetcher,
             )
