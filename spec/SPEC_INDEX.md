@@ -209,6 +209,7 @@
 | `issue` | `231` | CAP-001 | DEC-022 |
 | `issue` | `239` | CAP-001 | - |
 | `issue` | `244` | CAP-002 | DEC-023 |
+| `issue` | `260` | CAP-001, CAP-002 | - |
 | `issue` | `35` | CAP-002 | - |
 | `issue` | `37` | CAP-006 | - |
 | `issue` | `38` | CAP-002 | - |

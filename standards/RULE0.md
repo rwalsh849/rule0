@@ -59,3 +59,22 @@ When attaching `rule0` to an existing codebase that already contains legacy Rule
 2. **Block 100% of New Debt on Day 1:** Enforce `rule0/guard.py --check-diff` on every commit and PR from Day 1.
 3. **Lock Clean Modules Permanently:** Add clean paths (`suggested_locked_clean_paths`) to `rule0.locked_clean_paths` in `.agents/rule0.json` — violations inside locked paths always fail immediately regardless of global caps.
 4. **Apply Decreasing-Only `ratchet_caps`:** Set `rule0.ratchet_caps` (`broad_except`, `silent_swallower`, `auto_default`, `private_import`, `hardcoded_path`, `runtime_airgap`, `subprocess_timeout`) only for categories with legacy debt. Caps may only move **down** as burn-down PRs (`P0` → `P2`) land; delete each key once it reaches `0`.
+
+---
+
+## 6. Cascading Push-Down Logic Gravity (Lowest Authoritative Layer)
+
+> **Minimal logic in any layer that should exist on a lower layer — with 100% repo-defined domain stacks.**
+
+Push every invariant, normalization, authorization/tenant check, persistence constraint, and safety exclusion down to the lowest authoritative layer in its stack rather than duplicating or enforcing it ad-hoc in upper API or presentation layers:
+
+- **Robotics / Embedded Stack:** `hardware_protocol` → `safety_kernel` → `mission_runtime` → `pod_api` → `gcs_projection` (keep raw protocol parsing and hard exclusions in `hardware_protocol`/`safety_kernel`; never couple flight safety kernels to UI or cloud DB stacks).
+- **Read-Only Serving Web Stack:** `offline_build` → `parse_normalizer` → `domain_service` → `serving_api` → `frontend_ui` (keep markup/feed cleanup in `parse_normalizer` and embedded DB drivers in `offline_build`, never in `serving_api` or `frontend_ui`).
+- **Multi-Tenant CRUD Web Stack:** `persistence_db` → `tenant_domain_service` → `api_routes` → `web_ui` (keep tenant isolation/RLS, RBAC checks, multi-table transactions, idempotency, and uniqueness/FK constraints in `tenant_domain_service` and `persistence_db` — never ad-hoc in `api_routes` or `web_ui`).
+
+Enforce mechanically without bespoke repo scripts via opt-in `rule0.layer_gravity` in `.agents/rule0.json` (checked by `rule0 guard --check` and `--check-diff` across Python, JS/TS, and Rust; inline `# rule0-ok: <reason>` / `// rule0-ok: <reason>` exemptions supported):
+1. **`stacks`:** Named, repo-defined layer lists ordered lowest (most authoritative) → highest (most presentational).
+2. **`forbidden_imports_above_layer`:** Modules/packages restricted to `<stack>.<layer>` or lower automatically fail closed across every layer strictly above it (`[LayerGravityImport]`).
+3. **`forbidden_patterns_above_layer`:** Comment- and docstring-aware regexes (`code_and_strings`, `code_only`, or `strings_only`) restricted to `<stack>.<layer>` or lower automatically cascade upward (`[LayerGravityPattern]`).
+4. **`cross_stack_rules`:** Explicit forbidden import edges across distinct stacks (`[LayerGravityCrossStack]`).
+5. **`layer_complexity_ratchet`:** One-way caps (`max_mutable_globals`, `max_handler_lines`, `max_handler_branches`, `max_file_lines`) keeping upper layers thin (`[LayerGravityComplexity]`).
