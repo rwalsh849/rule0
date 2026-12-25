@@ -63,8 +63,10 @@ jobs:
     with:
       rule0_path: .rule0 # or "" to install rule0 via pip from rule0_ref
       rule0_ref: v1.4.0
+      # Optional for private repos using self-hosted runners (defaults to '"ubuntu-latest"'):
+      # runs_on_json: '["self-hosted", "linux", "ARM64"]'
 ```
-or copy `.rule0/enforcement/github-actions/rule0-ci.yml` into your own `.github/workflows/` (GitHub Actions only allows `workflow_call` targets directly inside `.github/workflows/`).
+or copy `.rule0/enforcement/github-actions/rule0-ci.yml` into your own `.github/workflows/` (GitHub Actions only allows `workflow_call` targets directly inside `.github/workflows/`). All four reusable templates (`rule0-ci.yml`, `rule0-issue-lifecycle.yml`, `rule0-review-pack.yml`, and `rule0-resolve-main.yml`) accept `runs_on_json` so private repos can route jobs to self-hosted runners without hand-patching template YAML.
 
 ### Dev-Governance Air-Gap Checklist (Production Builds & Bundles)
 `.rule0/`, `.agents/`, and `docs/agents/` are strictly **dev/CI-time** governance files:
