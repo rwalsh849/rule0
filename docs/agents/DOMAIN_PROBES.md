@@ -67,3 +67,9 @@
 - **Origin:** Pre-release zero-context cold audit for `v1.4.0` <!-- rule0-version-exempt -->.
 - **Read-only check & sibling surfaces:** Inspect `rule0/_queue_lifecycle.py`, `rule0/_guard_issue_claim.py`, `rule0/guard.py`, `rule0/cli.py`, `enforcement/git-hooks/pre-push`, and `enforcement/github-actions/*.yml`.
 - **Fail criterion:** CRLF fenced blocks or HTML comments leak `#<N>` issue references, `pre-push` skips pushed feature branches when `HEAD` is on `main` or blocks tag/delete pushes, or standalone workflow runs silently bypass `.rule0/` submodules.
+
+## Probe 12 — Polyglot Comment/String/Import Lexers, Diff Rename/Prefix Flags & Dot-Directory Path Normalization
+- **Failure class:** Polyglot static-analysis lexers misparsing Rust lifetimes (`'static`, `'a`) or raw strings (`r#"..."#`), JS/TS regex literals (`/'/`) or multiline imports/handlers, Python 3.12+ PEP 701 f-strings (`FSTRING_*`), or string-embedded `# rule0-ok:` exemptions; diff guards silently bypassing `git mv` renames or `diff.noprefix=true`; or `.lstrip("./")` corrupting dot-directories (`.internal/`, `.github/`).
+- **Origin:** Pre-release zero-context cold audit for `v1.5.0` <!-- rule0-version-exempt -->.
+- **Read-only check & sibling surfaces:** Inspect `rule0/_guard_layer_gravity.py`, `rule0/config.py`, `rule0/_guard_ast.py`, and `rule0/guard.py` for C-style lexer edge cases, multiline import/handler scanning, comment-token-only exemption matching, `git -c diff.noprefix=false diff --no-renames`, `is_link_or_junction` confinement, and dot-preserving `./` prefix stripping.
+- **Fail criterion:** Any Rust lifetime/raw string or JS regex literal desyncs lexing, any multiline import/use or `git mv` silently bypasses diff checks, any string literal spoofs `rule0-ok:`, or `.lstrip("./")` strips leading dots from hidden directories.

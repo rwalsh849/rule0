@@ -2,6 +2,26 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
+## 1.5.0 (2026-12-25)
+
+- **Declarative Multi-Stack Cascading Layer Gravity Enforcement (`rule0/config.py`, `rule0/_guard_layer_gravity.py`, `rule0/guard.py`, `spec/schemas/rule0_config.schema.json`, `spec/capabilities/CAP-001.md`, `spec/capabilities/CAP-002.md`, `standards/RULE0.md`, `skills/rule0-diff-audit/SKILL.md`, `tests/test_layer_gravity.py` — PR #261, closes #260):**
+  - Added opt-in `rule0.layer_gravity` configuration in `.agents/rule0.json` supporting 100% repo-defined named `stacks` (ordered lowest/authoritative → highest/presentational) with strict fail-closed validation and zero breaking change when omitted.
+  - Added pure-stdlib multi-language guard engine (`rule0/_guard_layer_gravity.py`) wired into both `rule0 guard --check` and `rule0 guard --check-diff [--staged]` across Python (AST/tokenize), JavaScript/TypeScript, and Rust (comment-stripped lexing):
+    - `forbidden_imports_above_layer` (`[LayerGravityImport]`): cascading per-stack import restrictions.
+    - `forbidden_patterns_above_layer` (`[LayerGravityPattern]`): comment- and docstring-aware cascading regex restrictions (`code_and_strings`, `code_only`, `strings_only`).
+    - `cross_stack_rules` (`[LayerGravityCrossStack]`): explicit forbidden import isolation edges across distinct stacks.
+    - `layer_complexity_ratchet` (`[LayerGravityComplexity]`): one-way caps on `max_mutable_globals`, `max_handler_lines`, `max_handler_branches`, and `max_file_lines`.
+  - Documented the Cascading Push-Down Logic Gravity principle in `standards/RULE0.md` §6 and added the layer `L` vs `L-1` checklist item to `skills/rule0-diff-audit/SKILL.md`.
+- **Pre-Release Zero-Context Cold-Audit Hardening (`rule0/_guard_layer_gravity.py`, `rule0/config.py`, `spec/schemas/rule0_config.schema.json`, `docs/agents/DOMAIN_PROBES.md`, `tests/test_layer_gravity.py`):**
+  - Hardened Rust lexing for lifetimes (`'a`, `'static`), raw strings (`r#"..."#`, `r"C:\"`), nested block comments, multiline/grouped `use crate::{...}`, `self::`/`super::`, and workspace cross-crate imports (`<crate>/src/...`).
+  - Hardened JS/TS lexing for regex literals (`/'/`), multiline imports, dotted module filenames (`.mjs`/`.cjs`), string-literal non-false-positives, destructured/multiline handler headers, and typed TS arrow functions.
+  - Hardened Python lexing for PEP 701 f-strings (`FSTRING_*`), concatenated docstrings, multiline `from ... import (...)` per-alias line numbers, tuple-unpacking globals, and comment-token-only `# rule0-ok: <reason>` exemption matching (rejecting string-embedded spoofs and reasonless `/* rule0-ok: */`).
+  - Hardened diff checks with `-c diff.noprefix=false`, `--no-renames` (catching `git mv` across layers), fail-closed staged `git show` errors, `is_link_or_junction` + repo-root confinement, dot-directory-preserving `./` prefix stripping, Next.js `[id]` / `[...]` glob matching, friction telemetry rule-code length (`_SAFE_RULE_CODE_RE`), strict config/schema parity, and added Probe 12 to `docs/agents/DOMAIN_PROBES.md`.
+
+### Upgrade Notes
+- **100% backwards-compatible minor release (`1.4.1` → `1.5.0`):** `rule0.layer_gravity` defaults to `null` (disabled) when omitted, so existing repositories experience zero behavior changes until explicitly opted in via `"rule0": {"layer_gravity": {"stacks": ...}}` in `.agents/rule0.json`.
+- **Level-1/2/3 consumers:** Upgrade via `pip install -U "rule0==1.5.0" && rule0 sync --repo-root . --show-upgrade-notes` (or `pip install -U "rule0[sdid]==1.5.0" "rule0-sdid>=0.7.0"`, or `git -C .rule0 checkout v1.5.0`).
+
 ## 1.4.1 (2026-12-25)
 
 - **Configurable Self-Hosted Runner Routing (`runs_on_json`) Across Reusable GitHub Actions Templates (`.github/workflows/rule0-ci.yml`, `enforcement/github-actions/rule0-ci.yml`, `enforcement/github-actions/rule0-issue-lifecycle.yml`, `enforcement/github-actions/rule0-review-pack.yml`, `enforcement/github-actions/rule0-resolve-main.yml`, `HARNESS_INTEGRATION.md`, `tests/test_packaging.py` — PR #255):**

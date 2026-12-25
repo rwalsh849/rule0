@@ -104,7 +104,7 @@ FRICTION_LOG_FILENAME = "rule0_friction.jsonl"
 VALID_FRICTION_SOURCES: Tuple[str, ...] = ("pre_tool_use", "stop", "pre_commit", "ci", "manual")
 VALID_FRICTION_TOOLS: Tuple[str, ...] = ("guard", "spec", "test_audit", "review_pack")
 VALID_FRICTION_OUTCOMES: Tuple[str, ...] = ("pass", "block", "fail")
-_SAFE_RULE_CODE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,30}(?: [A-Za-z][A-Za-z0-9_-]{0,20}){0,3}$")
+_SAFE_RULE_CODE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,30}(?: [A-Za-z][A-Za-z0-9_-]{0,32}){0,3}$")
 PLUGIN_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,48}$")
 _LEADING_CODE_TAG_RE = re.compile(r"^\[([A-Za-z][A-Za-z0-9_ -]{1,40})\]")
 _FIXED_VIOLATION_PREFIXES: Tuple[str, ...] = (
@@ -817,6 +817,8 @@ def _parse_layer_gravity(raw: Any) -> LayerGravityConfig:
             raise ConfigError(
                 f"Config field 'rule0.layer_gravity.stacks' key {st_name!r} must match {_LAYER_NAME_RE.pattern}"
             )
+        if st_name in stacks:
+            raise ConfigError(f"Duplicate stack name {st_name!r} in 'rule0.layer_gravity.stacks'")
         if not isinstance(raw_layers, list) or not raw_layers:
             raise ConfigError(
                 f"Config field 'rule0.layer_gravity.stacks.{st_name}' must be a non-empty list of layer definitions"
@@ -837,7 +839,13 @@ def _parse_layer_gravity(raw: Any) -> LayerGravityConfig:
             if not paths:
                 raise ConfigError(f"{lctx}.paths must be a non-empty list of repo-relative paths/globs")
             for p_item in paths:
-                if Path(p_item).is_absolute() or ".." in Path(p_item.replace("\\", "/")).parts:
+                norm_p = p_item.replace("\\", "/")
+                if (
+                    Path(p_item).is_absolute()
+                    or norm_p.startswith("/")
+                    or re.match(r"^[A-Za-z]:", norm_p)
+                    or ".." in Path(norm_p).parts
+                ):
                     raise ConfigError(f"{lctx}.paths must contain repo-relative paths without '..', got {p_item!r}")
             parsed_layers.append(LayerDef(name=lname, paths=paths))
         stacks[st_name] = tuple(parsed_layers)
@@ -893,16 +901,17 @@ def _parse_layer_gravity(raw: Any) -> LayerGravityConfig:
             pats = _require_str_tuple(pmap.get("patterns"), f"{pctx}.patterns")
             if not pats:
                 raise ConfigError(f"{pctx}.patterns must be a non-empty list")
-            for pi, pat_str in enumerate(pats):
-                try:
-                    re.compile(pat_str)
-                except re.error as exc:
-                    raise ConfigError(f"{pctx}.patterns[{pi}] invalid regex {pat_str!r}: {exc}") from exc
             rat = _require_str(pmap["rationale"], f"{pctx}.rationale", allow_empty=True) if "rationale" in pmap else ""
             ci = _require_bool(pmap["case_insensitive"], f"{pctx}.case_insensitive") if "case_insensitive" in pmap else False
             tgt = _require_str(pmap["target"], f"{pctx}.target") if "target" in pmap else "code_and_strings"
             if tgt not in VALID_LAYER_PATTERN_TARGETS:
                 raise ConfigError(f"{pctx}.target must be one of {VALID_LAYER_PATTERN_TARGETS}, got {tgt!r}")
+            pat_flags = re.IGNORECASE if ci else 0
+            for pi, pat_str in enumerate(pats):
+                try:
+                    re.compile(pat_str, pat_flags)
+                except (re.error, ValueError) as exc:
+                    raise ConfigError(f"{pctx}.patterns[{pi}] invalid regex {pat_str!r}: {exc}") from exc
             pat_rules.append(
                 ForbiddenPatternsAboveLayerRule(
                     stack=st_name,
