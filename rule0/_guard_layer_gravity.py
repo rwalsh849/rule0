@@ -17,7 +17,7 @@ from pathlib import Path
 import re
 import subprocess
 import tokenize
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from rule0.config import (
     LayerDef,
