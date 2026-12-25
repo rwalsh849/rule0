@@ -997,6 +997,93 @@ class TestServerSideIssueLifecycle(unittest.TestCase):
             cli.materialize_assets(root, level=1, assets_root=REPO_ROOT)
             self.assertFalse(synced_wf.exists())
 
+    def test_sync_pr_issue_lifecycle_ignores_embedded_pr_review_receipt_issue_refs(self) -> None:
+        # Full embedded PR Review Receipt with Pillar 1 historical source_issues (#11 blocked, #12 open)
+        # AND canonical begin/end markers, plus author text both before and after the receipt.
+        pr_body = (
+            "## Summary\n"
+            "Fixes #42 cleanly.\n\n"
+            "# PR Review Receipt — Tier 1 (Targeted Review)\n\n"
+            "### Pillar 1 — Proof of Design (SDID)\n\n"
+            "| Node | Source Issues | Status |\n"
+            "| :--- | :--- | :--- |\n"
+            "| `core_engine` | #11, #12, #5 | PASS |\n\n"
+            "<details>\n"
+            "<summary>Commit-Bound Canonical Receipt JSON</summary>\n\n"
+            "<!-- rule0-review-receipt:begin -->\n"
+            "```json\n"
+            '{"pillar_design": {"lineage": [{"source_issues": [11, 12, 5]}]}}\n'
+            "```\n"
+            "<!-- rule0-review-receipt:end -->\n\n"
+            "</details>\n\n"
+            "## Follow-Up\n"
+            "Also refs #43.\n"
+        )
+        self.assertEqual(
+            extract_pr_referenced_issues("fix: handle edge case", pr_body, github_repo="acme/demo"),
+            [42, 43],
+        )
+
+        # Receipt pasted without end marker (to EOF) and wrapped inside outer <details>
+        body_no_end_marker = (
+            "Closes #50.\n\n"
+            "<details>\n"
+            "<summary>Review Receipt</summary>\n\n"
+            "# PR Review Receipt — Tier 0\n"
+            "| `node_a` | #99, #100 | PASS |\n"
+            "</details>\n\n"
+            "Also refs #51.\n"
+        )
+        self.assertEqual(
+            extract_pr_referenced_issues("feat: item", body_no_end_marker, github_repo="acme/demo"),
+            [50, 51],
+        )
+
+        # Bare begin/end marker block without heading (even without json fence)
+        body_bare_marker = (
+            "Closes #60.\n"
+            "<!-- rule0-review-receipt:begin -->\n"
+            "Historical refs #77 and #78\n"
+            "<!-- rule0-review-receipt:end -->\n"
+            "Refs #61.\n"
+        )
+        self.assertEqual(
+            extract_pr_referenced_issues("fix: marker", body_bare_marker, github_repo="acme/demo"),
+            [60, 61],
+        )
+
+        # End-to-end sync_pr_issue_lifecycle: blocked historical #11 and unrelated open #12 inside receipt
+        # MUST NOT block the PR or receive pr-open:* labels; only #42 and #43 are synced.
+        tracker = _FakeTracker(
+            {
+                "11": {"number": 11, "state": "open", "labels": [{"name": "blocked"}]},
+                "12": {"number": 12, "state": "open", "labels": [{"name": "in-progress:local"}]},
+                "42": {"number": 42, "state": "open", "labels": [{"name": "in-progress:local"}]},
+                "43": {"number": 43, "state": "open", "labels": [{"name": "needs-design-and-approval"}]},
+            }
+        )
+        res = sync_pr_issue_lifecycle(
+            tracker,
+            pr_title="fix: handle edge case",
+            pr_body=pr_body,
+            github_repo="acme/demo",
+        )
+        self.assertEqual(res["checked"], [42, 43])
+        self.assertEqual([u["issue"] for u in res["updated"]], [42, 43])
+        self.assertEqual({x["name"] for x in tracker.issues["11"]["labels"]}, {"blocked"})
+        self.assertEqual({x["name"] for x in tracker.issues["12"]["labels"]}, {"in-progress:local"})
+        self.assertEqual({x["name"] for x in tracker.issues["42"]["labels"]}, {"pr-open:local"})
+        self.assertEqual({x["name"] for x in tracker.issues["43"]["labels"]}, {"pr-open:local"})
+
+        # Negative check: an author-written ref to blocked #11 outside the receipt STILL fails closed!
+        with self.assertRaises(WorkQueueError):
+            sync_pr_issue_lifecycle(
+                tracker,
+                pr_title="fix: touches #11",
+                pr_body=pr_body,
+                github_repo="acme/demo",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
