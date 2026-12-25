@@ -639,7 +639,7 @@ def _render_managed_hook(hook_name: str) -> str:
     if hook_name == "pre-commit":
         guard_args = '--repo-root "$REPO_ROOT" --check --check-diff --staged'
     elif hook_name == "pre-push":
-        guard_args = '--repo-root "$REPO_ROOT" --check --no-cache --check-diff --check-issue-claim'
+        guard_args = '--repo-root "$REPO_ROOT" --check --no-cache --check-diff --check-issue-claim --pre-push-stdin'
     else:
         raise ValueError(f"Unsupported managed hook name: {hook_name}")
     return (

@@ -72,6 +72,7 @@ from rule0._guard_hooks import (
     extract_issue_create_targets,
 )
 from rule0._guard_issue_claim import (
+    audit_pre_push_stdin,
     audit_push_issue_claims,
     check_issue_claim_command_guard,
 )
@@ -1032,6 +1033,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Enforce opt-in queue.enforce_issue_claim_on_push gate on referenced feature-branch/commit issues",
     )
     parser.add_argument(
+        "--pre-push-stdin",
+        action="store_true",
+        help="Read Git pre-push hook `<local_ref> <local_sha> <remote_ref> <remote_sha>` lines from stdin for --check-issue-claim",
+    )
+    parser.add_argument(
         "--staged",
         action="store_true",
         help="Diff staged index changes (`git diff --cached`) instead of working tree for --check-diff",
@@ -1147,7 +1153,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(f"OK: 0 Rule 0 diff violations in {root}")
 
     if args.check_issue_claim:
-        claim_violations, claim_warnings = audit_push_issue_claims(root, config=cfg)
+        if args.pre_push_stdin and not sys.stdin.isatty():
+            claim_violations, claim_warnings = audit_pre_push_stdin(root, sys.stdin.read(), config=cfg)
+        else:
+            claim_violations, claim_warnings = audit_push_issue_claims(root, config=cfg)
         for claim_warn in claim_warnings:
             print(f"WARNING: {claim_warn}", file=sys.stderr)
         if cfg.queue.enforce_issue_claim_on_push:

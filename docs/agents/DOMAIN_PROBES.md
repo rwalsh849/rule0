@@ -61,3 +61,9 @@
 - **Origin:** Pre-release zero-context cold audits across `rule0` and `rule0-sdid` (`issue:240`, `rule0-sdid#11`).
 - **Read-only check & sibling surfaces:** Grep every `parse_yaml_subset_frontmatter(` call site across validators, diff audits, exporters, and plugin bridges, and verify every document family (`DEC-*.md`, `CAP-*.md`, `CONTRACT-*.md`, `EVAL-*.md`) passes identical parser options everywhere it is parsed.
 - **Fail criterion:** Any secondary reader, diff audit, or exporter omits a document-family frontmatter option supported by the primary validator and fails on valid frontmatter.
+
+## Probe 11 — CRLF PR/Commit Parsing, Git `pre-push` `stdin` Refspecs & Standalone/Reusable Workflow Submodule Resolution
+- **Failure class:** Markdown/issue parsers failing to strip CRLF (`\r\n`) fenced code blocks, HTML comments, or foreign PR links; Git `pre-push` hooks inspecting only `HEAD` instead of `stdin` refspecs (`<local_ref> <local_sha> <remote_ref> <remote_sha>`); or dual-trigger (`pull_request`/`push` + `workflow_call`) workflows expanding `${{ inputs.rule0_path }}` to `""` on standalone runs and bypassing `.rule0/` submodules.
+- **Origin:** Pre-release zero-context cold audit for `v1.4.0`.
+- **Read-only check & sibling surfaces:** Inspect `rule0/_queue_lifecycle.py`, `rule0/_guard_issue_claim.py`, `rule0/guard.py`, `rule0/cli.py`, `enforcement/git-hooks/pre-push`, and `enforcement/github-actions/*.yml`.
+- **Fail criterion:** CRLF fenced blocks or HTML comments leak `#<N>` issue references, `pre-push` skips pushed feature branches when `HEAD` is on `main` or blocks tag/delete pushes, or standalone workflow runs silently bypass `.rule0/` submodules.
