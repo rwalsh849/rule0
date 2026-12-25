@@ -30,6 +30,12 @@ INTEGRATED_TRAIN_LABEL = "integrated:train"
 ZERO_SHA = "0" * 40
 
 _FENCE_OPEN_RE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})")
+_REVIEW_RECEIPT_HEADING_RE = re.compile(r"^[ \t]{0,3}#{1,3}[ \t]+PR Review Receipt\b", re.IGNORECASE)
+_TOP_LEVEL_H1_RE = re.compile(r"^[ \t]{0,3}#[ \t]+\S")
+_DETAILS_OPEN_RE = re.compile(r"<details\b", re.IGNORECASE)
+_DETAILS_CLOSE_RE = re.compile(r"</details\s*>", re.IGNORECASE)
+_RECEIPT_BEGIN_MARKER = "<!-- rule0-review-receipt:begin -->"
+_RECEIPT_END_MARKER = "<!-- rule0-review-receipt:end -->"
 _HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 _INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
 _NON_ISSUE_GH_MD_LINK_RE = re.compile(
@@ -293,8 +299,129 @@ def _strip_fenced_blocks_linewise(text: str) -> str:
     return "\n".join(out_lines)
 
 
+def _strip_review_receipt_sections(text: str) -> str:
+    """Strip embedded `rule0 review-pack` receipt sections so historical Pillar 1 `#<N>` refs are ignored."""
+    norm = str(text or "").replace("\r\n", "\n").replace("\r", "\n")
+    out_lines: List[str] = []
+    outer_fence_char: Optional[str] = None
+    outer_fence_len = 0
+    inner_fence_char: Optional[str] = None
+    inner_fence_len = 0
+    details_depth = 0
+    in_receipt: Optional[str] = None  # None | "heading" | "marker"
+    receipt_outer_details = 0
+
+    def _is_fence_close(line: str, f_char: str, f_len: int) -> bool:
+        stripped = line.lstrip(" \t")
+        return bool(
+            stripped
+            and stripped[0] == f_char
+            and len(stripped) - len(stripped.lstrip(f_char)) >= f_len
+            and not stripped.lstrip(f_char).strip()
+        )
+
+    for line in norm.splitlines():
+        if in_receipt is None:
+            if outer_fence_char is not None:
+                out_lines.append(line)
+                if _is_fence_close(line, outer_fence_char, outer_fence_len):
+                    outer_fence_char = None
+                    outer_fence_len = 0
+                continue
+
+            m_open = _FENCE_OPEN_RE.match(line)
+            if m_open:
+                tok = m_open.group(1)
+                outer_fence_char = tok[0]
+                outer_fence_len = len(tok)
+                out_lines.append(line)
+                continue
+
+            if _REVIEW_RECEIPT_HEADING_RE.match(line):
+                in_receipt = "heading"
+                receipt_outer_details = details_depth
+                inner_fence_char = None
+                inner_fence_len = 0
+                continue
+
+            begin_idx = line.find(_RECEIPT_BEGIN_MARKER)
+            if begin_idx != -1:
+                prefix = line[:begin_idx]
+                after_begin = line[begin_idx + len(_RECEIPT_BEGIN_MARKER) :]
+                end_idx = after_begin.find(_RECEIPT_END_MARKER)
+                if end_idx != -1:
+                    suffix = after_begin[end_idx + len(_RECEIPT_END_MARKER) :]
+                    combined = prefix + suffix
+                    if combined:
+                        out_lines.append(combined)
+                else:
+                    if prefix:
+                        out_lines.append(prefix)
+                    in_receipt = "marker"
+                continue
+
+            details_depth = max(
+                0,
+                details_depth + len(_DETAILS_OPEN_RE.findall(line)) - len(_DETAILS_CLOSE_RE.findall(line)),
+            )
+            out_lines.append(line)
+            continue
+
+        # Inside an embedded receipt block
+        end_idx = line.find(_RECEIPT_END_MARKER)
+        if end_idx != -1:
+            suffix = line[end_idx + len(_RECEIPT_END_MARKER) :]
+            in_receipt = None
+            inner_fence_char = None
+            inner_fence_len = 0
+            if suffix.strip():
+                details_depth = max(
+                    0,
+                    details_depth + len(_DETAILS_OPEN_RE.findall(suffix)) - len(_DETAILS_CLOSE_RE.findall(suffix)),
+                )
+                out_lines.append(suffix)
+            continue
+
+        if in_receipt == "marker":
+            continue
+
+        # in_receipt == "heading": track inner code fences and enclosing <details> / H1 boundary
+        if inner_fence_char is not None:
+            if _is_fence_close(line, inner_fence_char, inner_fence_len):
+                inner_fence_char = None
+                inner_fence_len = 0
+            continue
+
+        m_inner = _FENCE_OPEN_RE.match(line)
+        if m_inner:
+            tok = m_inner.group(1)
+            inner_fence_char = tok[0]
+            inner_fence_len = len(tok)
+            continue
+
+        if _TOP_LEVEL_H1_RE.match(line) and not _REVIEW_RECEIPT_HEADING_RE.match(line):
+            in_receipt = None
+            details_depth = max(
+                0,
+                details_depth + len(_DETAILS_OPEN_RE.findall(line)) - len(_DETAILS_CLOSE_RE.findall(line)),
+            )
+            out_lines.append(line)
+            continue
+
+        details_depth = max(
+            0,
+            details_depth + len(_DETAILS_OPEN_RE.findall(line)) - len(_DETAILS_CLOSE_RE.findall(line)),
+        )
+        if receipt_outer_details > 0 and details_depth < receipt_outer_details:
+            in_receipt = None
+            continue
+
+    return "\n".join(out_lines)
+
+
 def _strip_code_and_noise_markup(text: str, *, github_repo: str = "") -> str:
-    without_fences = _strip_fenced_blocks_linewise(text)
+    without_receipts = _strip_review_receipt_sections(text)
+    without_fences = _strip_fenced_blocks_linewise(without_receipts)
     without_comments = _HTML_COMMENT_RE.sub("", without_fences)
     without_inline = _INLINE_CODE_RE.sub("", without_comments)
     without_non_issue_links = _NON_ISSUE_GH_MD_LINK_RE.sub("", without_inline)
