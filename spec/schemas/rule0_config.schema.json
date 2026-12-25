@@ -130,7 +130,12 @@
           "default": {}
         },
         "integration_branch": { "type": "string", "default": "integrate/train" },
-        "drift_cap_prs": { "type": "integer", "minimum": 1, "default": 15 }
+        "drift_cap_prs": { "type": "integer", "minimum": 1, "default": 15 },
+        "enforce_issue_claim_on_push": {
+          "type": "boolean",
+          "default": false,
+          "description": "Opt-in fail-closed pre-push and PreToolUse gate requiring referenced open issues to carry in-progress:* or pr-open:* without blocked or needs-decision."
+        }
       }
     },
     "train": {

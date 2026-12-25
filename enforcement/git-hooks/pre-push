@@ -19,4 +19,4 @@ if ! command -v "$PY_BIN" >/dev/null 2>&1; then
   PY_BIN="python"
 fi
 
-"$PY_BIN" "$RULE0_DIR/rule0/guard.py" --repo-root "$REPO_ROOT" --check --no-cache --check-diff
+"$PY_BIN" "$RULE0_DIR/rule0/guard.py" --repo-root "$REPO_ROOT" --check --no-cache --check-diff --check-issue-claim

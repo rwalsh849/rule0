@@ -3,5 +3,6 @@ include adapters/antigravity/quota_audit.py
 recursive-include standards *
 recursive-include skills *
 recursive-include enforcement/git-hooks *
+recursive-include enforcement/github-actions *
 recursive-include examples *
 global-exclude __pycache__ *.py[cod] .DS_Store

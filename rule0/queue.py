@@ -35,6 +35,16 @@ if __package__ in (None, ""):
         sys.path.insert(0, _THIS_ROOT)
 
 from rule0 import __version__
+from rule0._queue_lifecycle import (
+    NEEDS_DESIGN_APPROVAL_LABEL,
+    WORKTREE_HARD_BLOCKING_LABELS,
+    cleanup_push_issue_labels,
+    create_git_worktree,
+    is_active_claim_label,
+    prepare_worktree_plan,
+    rollback_git_worktree,
+    sync_pr_issue_lifecycle,
+)
 from rule0._queue_spec_first import (
     extract_issue_label_names as _extract_label_names,
     extract_issue_target_files,
@@ -92,15 +102,17 @@ MODE_TO_LABEL: Dict[str, str] = {
 }
 
 IN_PROGRESS_SPEC_LABEL = "in-progress:spec"
-PR_OPEN_LOCK_LABELS = frozenset({"pr-open:cloud", "pr-open:local"})
-IN_PROGRESS_LOCK_LABELS = frozenset({"in-progress:cloud", "in-progress:local"})
+PR_OPEN_LOCK_LABELS = frozenset({"pr-open:cloud", "pr-open:local", "pr-open:remote"})
+IN_PROGRESS_LOCK_LABELS = frozenset({"in-progress:cloud", "in-progress:local", "in-progress:remote"})
 ACTIVE_AREA_LOCK_LABELS = IN_PROGRESS_LOCK_LABELS | PR_OPEN_LOCK_LABELS
 TRANSIENT_LOCK_LABELS = (
     "in-progress:cloud",
     "in-progress:local",
+    "in-progress:remote",
     IN_PROGRESS_SPEC_LABEL,
     "pr-open:cloud",
     "pr-open:local",
+    "pr-open:remote",
     "needs-local-context",
 )
 CLOUD_CLAIMABLE_LABELS = frozenset({"greenlit:cloud", "greenlit:cloud-draft"})
@@ -582,7 +594,7 @@ class GitHubTrackerBackend:
     def get_issue(self, issue_id: str) -> Dict[str, Any]:
         num = _parse_github_issue_id(issue_id)
         issue = self.requester("GET", f"{GITHUB_API_BASE}/repos/{self.repo}/issues/{num}", None, self.token)
-        if self.hydrate_blocked_by and isinstance(issue, dict):
+        if self.hydrate_blocked_by and isinstance(issue, dict) and "pull_request" not in issue:
             return {**issue, "blocked_by": self.get_blocked_by(str(num), open_only=True)}
         return issue
 
@@ -803,7 +815,9 @@ def detect_active_conflicts(
         if str(other_val) == cand_id:
             continue
         olabels = set(_extract_label_names(other))
-        if not (olabels & ACTIVE_AREA_LOCK_LABELS):
+        if not (olabels & ACTIVE_AREA_LOCK_LABELS) and not any(
+            is_active_claim_label(lbl) and lbl != IN_PROGRESS_SPEC_LABEL for lbl in olabels
+        ):
             continue
         other_targets = [p for p in extract_issue_target_files(str(other.get("body") or "")) if _is_lockable_target(p, cfg)]
         if cand_targets and other_targets:
@@ -1071,10 +1085,13 @@ def claim_issue(
     token: str,
     *,
     issue_number: int | str,
-    branch: str,
-    env: str = "cloud",
+    branch: Optional[str] = None,
+    env: Optional[str] = None,
     stage: str = "impl",
     spec_ref: Optional[str] = None,
+    create_worktree: bool = False,
+    base: Optional[str] = None,
+    worktree_dir: Optional[Path] = None,
     force: bool = False,
     repo_dir: Optional[Path] = None,
     default_branch: Optional[str] = None,
@@ -1085,6 +1102,13 @@ def claim_issue(
 ) -> Dict[str, Any]:
     if stage not in ("impl", "spec"):
         raise WorkQueueError(f"Invalid --stage {stage!r}; expected 'impl' or 'spec'.")
+    eff_env = env if env is not None else ("local" if create_worktree else "cloud")
+    if eff_env not in ("cloud", "local"):
+        raise WorkQueueError(f"Invalid --env {eff_env!r}; expected 'cloud' or 'local'.")
+    if not create_worktree and (base is not None or worktree_dir is not None):
+        raise WorkQueueError("Fail-closed: --base and --worktree-dir require --create-worktree.")
+    if stage == "impl" and not create_worktree and not str(branch or "").strip():
+        raise WorkQueueError("Fail-closed: --branch is required unless --create-worktree is passed.")
     if stage == "impl" and spec_ref is not None and str(spec_ref).strip():
         raise WorkQueueError(
             "Fail-closed: --spec-ref is only valid with Stage-1 spec claiming ('claim --stage spec' or 'claim-spec')."
@@ -1095,14 +1119,22 @@ def claim_issue(
     eff_tracker = _resolve_effective_tracker(repo, token, requester, tracker)
     issue_key = _normalize_id_arg(issue_number)
     issue = eff_tracker.get_issue(str(issue_key))
+    issue_state = str(issue.get("state") or "open").strip().lower()
+    if issue_state != "open":
+        raise WorkQueueError(f"Issue #{issue_key} is {issue_state!r} and cannot be claimed.")
+
     labels = set(_extract_label_names(issue))
-    blocked_hits = sorted(labels & BLOCKING_QUEUE_LABELS)
+    blocking_set = WORKTREE_HARD_BLOCKING_LABELS if (create_worktree and stage == "impl") else BLOCKING_QUEUE_LABELS
+    blocked_hits = sorted(labels & blocking_set)
     if blocked_hits and not force:
         raise WorkQueueError(f"Issue #{issue_key} cannot be claimed; blocking labels: {blocked_hits}")
 
     eff_repo_root = _infer_repo_root(repo_dir, cfg)
     if stage == "spec":
-        active_locks = sorted(labels & (ACTIVE_AREA_LOCK_LABELS | {IN_PROGRESS_SPEC_LABEL, "needs-local-context"}))
+        active_locks = sorted(
+            (labels & (ACTIVE_AREA_LOCK_LABELS | {IN_PROGRESS_SPEC_LABEL, "needs-local-context"}))
+            | {lbl for lbl in labels if is_active_claim_label(lbl)}
+        )
         if active_locks and not force:
             raise WorkQueueError(
                 f"Issue #{issue_key} cannot be claimed for Stage-1 spec authoring; active labels: {active_locks}"
@@ -1134,15 +1166,39 @@ def claim_issue(
         if spec_ref is not None and str(spec_ref).strip():
             updated_body, stamped_refs = stamp_issue_spec_ref(str(issue.get("body") or ""), spec_ref)
 
+        wt_plan: Optional[Dict[str, Any]] = None
+        if create_worktree:
+            wt_plan = prepare_worktree_plan(
+                eff_repo_root,
+                issue_key=issue_key,
+                title=str(issue.get("title") or ""),
+                branch=branch,
+                base=base,
+                worktree_dir=worktree_dir,
+                stage="spec",
+                cfg=cfg,
+            )
+            eff_branch = str(wt_plan["branch"])
+        else:
+            eff_branch = str(branch or "").strip() or f"spec/issue-{issue_key}"
+
         ready_set = CLOUD_CLAIMABLE_LABELS | {"greenlit:local"}
-        ready_add = set() if (labels & ready_set) else ({"greenlit:cloud"} if env == "cloud" else {"greenlit:local"})
-        eff_branch = str(branch or "").strip() or f"spec/issue-{issue_key}"
-        new_labels = sorted((labels - set(TRANSIENT_LOCK_LABELS)) | {IN_PROGRESS_SPEC_LABEL} | ready_add)
-        eff_tracker.update_issue(str(issue_key), labels=new_labels, body=updated_body)
+        ready_add = set() if (labels & ready_set) else ({"greenlit:cloud"} if eff_env == "cloud" else {"greenlit:local"})
+        strip_transient = set(TRANSIENT_LOCK_LABELS) | {lbl for lbl in labels if is_active_claim_label(lbl)}
+        new_labels = sorted((labels - strip_transient) | {IN_PROGRESS_SPEC_LABEL} | ready_add)
         comment_msg = f"Claimed Stage-1 provisional spec authoring (`{IN_PROGRESS_SPEC_LABEL}`) on branch `{eff_branch}`"
         if stamped_refs:
             comment_msg += f" (`Spec-Ref: {', '.join(stamped_refs)}`)"
         comment_msg += "."
+        if wt_plan is not None:
+            create_git_worktree(wt_plan)
+            try:
+                eff_tracker.update_issue(str(issue_key), labels=new_labels, body=updated_body)
+            except BaseException:
+                rollback_git_worktree(wt_plan)
+                raise
+        else:
+            eff_tracker.update_issue(str(issue_key), labels=new_labels, body=updated_body)
         eff_tracker.add_comment(str(issue_key), comment_msg)
         return {
             "number": issue_key,
@@ -1150,6 +1206,11 @@ def claim_issue(
             "claimed_label": IN_PROGRESS_SPEC_LABEL,
             "branch": eff_branch,
             "labels": new_labels,
+            **(
+                {"worktree_path": str(wt_plan["worktree_path"]), "base_ref": str(wt_plan["base_ref"])}
+                if wt_plan is not None
+                else {}
+            ),
             **({"spec_ref": ", ".join(stamped_refs), "spec_refs": stamped_refs} if stamped_refs else {}),
             **(
                 {"bootstrap_commands": dict(cfg.queue.bootstrap_commands)}
@@ -1158,7 +1219,14 @@ def claim_issue(
             ),
         }
 
-    if env == "cloud" and not (labels & CLOUD_CLAIMABLE_LABELS) and not force:
+    already_claimed = sorted(
+        lbl for lbl in labels if is_active_claim_label(lbl) and lbl != IN_PROGRESS_SPEC_LABEL
+    )
+    if already_claimed and not force:
+        raise WorkQueueError(
+            f"Issue #{issue_key} is already claimed by another worker; active labels: {already_claimed}"
+        )
+    if eff_env == "cloud" and not (labels & CLOUD_CLAIMABLE_LABELS) and not force:
         raise WorkQueueError(f"Issue #{issue_key} is not labeled greenlit:cloud / greenlit:cloud-draft.")
     if not force:
         spec_err = validate_spec_first_issue_ref(
@@ -1178,16 +1246,51 @@ def claim_issue(
         conflicts = detect_active_conflicts(issue, open_issues, cfg)
         if conflicts:
             raise WorkQueueError(f"Issue #{issue_key} conflicts with active work: {conflicts}")
-    lock_label = "in-progress:cloud" if env == "cloud" else "in-progress:local"
-    new_labels = sorted((labels - set(TRANSIENT_LOCK_LABELS)) | {lock_label})
-    eff_tracker.update_issue(str(issue_key), labels=new_labels)
-    eff_tracker.add_comment(str(issue_key), f"Claimed (`{lock_label}`) on branch `{branch}`.")
+
+    wt_plan = None
+    if create_worktree:
+        wt_plan = prepare_worktree_plan(
+            eff_repo_root,
+            issue_key=issue_key,
+            title=str(issue.get("title") or ""),
+            branch=branch,
+            base=base,
+            worktree_dir=worktree_dir,
+            stage="impl",
+            cfg=cfg,
+        )
+        eff_branch = str(wt_plan["branch"])
+    else:
+        eff_branch = str(branch or "").strip()
+
+    lock_label = "in-progress:cloud" if eff_env == "cloud" else "in-progress:local"
+    strip_labels = (
+        set(TRANSIENT_LOCK_LABELS)
+        | {lbl for lbl in labels if is_active_claim_label(lbl)}
+        | {NEEDS_DESIGN_APPROVAL_LABEL}
+    )
+    new_labels = sorted((labels - strip_labels) | {lock_label})
+    if wt_plan is not None:
+        create_git_worktree(wt_plan)
+        try:
+            eff_tracker.update_issue(str(issue_key), labels=new_labels)
+        except BaseException:
+            rollback_git_worktree(wt_plan)
+            raise
+    else:
+        eff_tracker.update_issue(str(issue_key), labels=new_labels)
+    eff_tracker.add_comment(str(issue_key), f"Claimed (`{lock_label}`) on branch `{eff_branch}`.")
     return {
         "number": issue_key,
         "stage": "impl",
         "claimed_label": lock_label,
-        "branch": branch,
+        "branch": eff_branch,
         "labels": new_labels,
+        **(
+            {"worktree_path": str(wt_plan["worktree_path"]), "base_ref": str(wt_plan["base_ref"])}
+            if wt_plan is not None
+            else {}
+        ),
         **(
             {"bootstrap_commands": dict(cfg.queue.bootstrap_commands)}
             if cfg.queue.bootstrap_commands
@@ -1202,9 +1305,12 @@ def claim_spec_issue(
     token: str,
     *,
     issue_number: int | str,
-    branch: str = "",
-    env: str = "cloud",
+    branch: Optional[str] = None,
+    env: Optional[str] = None,
     spec_ref: Optional[str] = None,
+    create_worktree: bool = False,
+    base: Optional[str] = None,
+    worktree_dir: Optional[Path] = None,
     force: bool = False,
     repo_dir: Optional[Path] = None,
     default_branch: Optional[str] = None,
@@ -1214,7 +1320,9 @@ def claim_spec_issue(
     tracker: Optional[IssueTrackerBackend] = None,
 ) -> Dict[str, Any]:
     """Claim an unspec'd `needs_spec` issue for Stage-1 `status: provisional` `DEC-*` authoring (`DEC-015`)."""
-    eff_branch = str(branch or "").strip() or f"spec/issue-{_normalize_id_arg(issue_number)}"
+    eff_branch = str(branch or "").strip() if branch else None
+    if not create_worktree and not eff_branch:
+        eff_branch = f"spec/issue-{_normalize_id_arg(issue_number)}"
     return claim_issue(
         repo,
         cfg,
@@ -1224,6 +1332,9 @@ def claim_spec_issue(
         env=env,
         stage="spec",
         spec_ref=spec_ref,
+        create_worktree=create_worktree,
+        base=base,
+        worktree_dir=worktree_dir,
         force=force,
         repo_dir=repo_dir,
         default_branch=default_branch,
@@ -1658,17 +1769,23 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_claim = sub.add_parser("claim")
     p_claim.add_argument("issue", type=str)
-    p_claim.add_argument("--branch", required=True)
-    p_claim.add_argument("--env", choices=("cloud", "local"), default="cloud")
+    p_claim.add_argument("--branch", default=None)
+    p_claim.add_argument("--env", choices=("cloud", "local"), default=None)
     p_claim.add_argument("--stage", choices=("impl", "spec"), default="impl")
     p_claim.add_argument("--spec-ref", default=None)
+    p_claim.add_argument("--create-worktree", action="store_true")
+    p_claim.add_argument("--base", default=None)
+    p_claim.add_argument("--worktree-dir", default=None)
     p_claim.add_argument("--force", action="store_true")
 
     p_claim_spec = sub.add_parser("claim-spec")
     p_claim_spec.add_argument("issue", type=str)
     p_claim_spec.add_argument("--branch", default=None)
-    p_claim_spec.add_argument("--env", choices=("cloud", "local"), default="cloud")
+    p_claim_spec.add_argument("--env", choices=("cloud", "local"), default=None)
     p_claim_spec.add_argument("--spec-ref", default=None)
+    p_claim_spec.add_argument("--create-worktree", action="store_true")
+    p_claim_spec.add_argument("--base", default=None)
+    p_claim_spec.add_argument("--worktree-dir", default=None)
     p_claim_spec.add_argument("--force", action="store_true")
 
     p_flag = sub.add_parser("flag-context")
@@ -1717,6 +1834,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_dp = sub.add_parser("dispatch-plan")
     p_dp.add_argument("--with-host-resources", action="store_true")
+
+    p_sync_pr = sub.add_parser("sync-pr-issues")
+    p_sync_pr.add_argument("--pr-title", default=None, help="PR title (defaults to PR_TITLE env var)")
+    p_sync_pr.add_argument("--pr-body", default=None, help="PR body (defaults to PR_BODY env var)")
+    p_sync_pr.add_argument("--pr-open-label", default="pr-open:local")
+    p_sync_pr.add_argument("--remote-pr-open-label", default="pr-open:remote")
+
+    p_clean_push = sub.add_parser("cleanup-merged-issues")
+    p_clean_push.add_argument("--before-sha", default=None, help="Previous default-branch SHA (defaults to BEFORE_SHA env var)")
+    p_clean_push.add_argument("--head-sha", default=None, help="New default-branch SHA (defaults to HEAD_SHA env var)")
     return parser
 
 
@@ -1786,6 +1913,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 env=args.env,
                 stage=args.stage,
                 spec_ref=args.spec_ref,
+                create_worktree=args.create_worktree,
+                base=args.base,
+                worktree_dir=Path(args.worktree_dir) if args.worktree_dir else None,
                 force=args.force,
                 repo_dir=repo_dir,
                 tracker=tracker,
@@ -1796,9 +1926,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 cfg,
                 "",
                 issue_number=args.issue,
-                branch=args.branch or "",
+                branch=args.branch,
                 env=args.env,
                 spec_ref=args.spec_ref,
+                create_worktree=args.create_worktree,
+                base=args.base,
+                worktree_dir=Path(args.worktree_dir) if args.worktree_dir else None,
                 force=args.force,
                 repo_dir=repo_dir,
                 tracker=tracker,
@@ -1876,6 +2009,27 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 ),
                 **({"host_resources": probe_host_resources()} if args.with_host_resources else {}),
             }
+        elif args.command == "sync-pr-issues":
+            pr_title = args.pr_title if args.pr_title is not None else os.environ.get("PR_TITLE", "")
+            pr_body = args.pr_body if args.pr_body is not None else os.environ.get("PR_BODY", "")
+            out = sync_pr_issue_lifecycle(
+                tracker,
+                pr_title=pr_title,
+                pr_body=pr_body,
+                github_repo=target if "/" in target else cfg.github_repo,
+                pr_open_label=args.pr_open_label,
+                remote_pr_open_label=args.remote_pr_open_label,
+            )
+        elif args.command == "cleanup-merged-issues":
+            before_sha = args.before_sha if args.before_sha is not None else os.environ.get("BEFORE_SHA", "")
+            head_sha = args.head_sha if args.head_sha is not None else os.environ.get("HEAD_SHA", "")
+            out = cleanup_push_issue_labels(
+                tracker,
+                repo_dir=repo_dir,
+                before_sha=before_sha,
+                head_sha=head_sha,
+                github_repo=target if "/" in target else cfg.github_repo,
+            )
         else:
             raise WorkQueueError(f"Unknown command: {args.command}")
     except (WorkQueueError, ValueError) as exc:

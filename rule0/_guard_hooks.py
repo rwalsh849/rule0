@@ -52,7 +52,7 @@ _GIT_MERGE_VALUE_FLAGS: frozenset[str] = frozenset(
 _GIT_PUSH_VALUE_FLAGS: frozenset[str] = frozenset(
     {"--repo", "-o", "--push-option", "--receive-pack", "--exec"}
 )
-_CHECKOUT_PATHSPEC_FLAGS: frozenset[str] = frozenset({"-p", "--patch", "--ours", "--theirs", "-m", "--merge"})
+CHECKOUT_PATHSPEC_FLAGS: frozenset[str] = frozenset({"-p", "--patch", "--ours", "--theirs", "-m", "--merge"})
 
 
 
@@ -74,7 +74,7 @@ def _parse_gh_pr_subcmd(tokens: Sequence[str]) -> Optional[Tuple[str, List[str]]
 
 
 
-def _extract_first_positional(args_seq: Sequence[str], value_flags: frozenset[str]) -> Optional[str]:
+def extract_first_positional(args_seq: Sequence[str], value_flags: frozenset[str]) -> Optional[str]:
     i = 0
     while i < len(args_seq):
         tok = args_seq[i]
@@ -175,7 +175,7 @@ def branch_not_yet_landed_on_main(
     return bool(branch_name)
 
 
-def _parse_git_prefix(tokens: Sequence[str], base_dir: Path) -> Tuple[Path, Optional[str], Sequence[str]]:
+def parse_git_prefix(tokens: Sequence[str], base_dir: Path) -> Tuple[Path, Optional[str], Sequence[str]]:
     seg_dir = base_dir
     idx = 1
     while idx < len(tokens):
@@ -331,7 +331,7 @@ def _resolve_train_config_branches(
     return "", eff_default
 
 
-def _parse_git_push_args(sub_args: Sequence[str]) -> Tuple[List[str], Dict[str, bool]]:
+def parse_git_push_args(sub_args: Sequence[str]) -> Tuple[List[str], Dict[str, bool]]:
     """Parse ``git push`` refspecs and key flags (excluding the remote positional arg)."""
     flags: Dict[str, bool] = {"tags": False, "mirror": False, "all": False, "branches": False, "delete": False}
     has_repo_flag = False
@@ -401,7 +401,7 @@ def _check_raw_default_branch_push(
         train_mode_active and eff_br == configured_integration
     )
 
-    refspecs, flags = _parse_git_push_args(sub_args)
+    refspecs, flags = parse_git_push_args(sub_args)
     bulk_push_flag = (
         "--mirror"
         if flags["mirror"]
@@ -495,7 +495,7 @@ def check_pr_integration_command_guard(
             continue
         exe = exe_stem(tokens[0])
         if exe == "git":
-            seg_dir, subcmd, sub_args = _parse_git_prefix(tokens, cur_dir)
+            seg_dir, subcmd, sub_args = parse_git_prefix(tokens, cur_dir)
             if subcmd is None:
                 continue
             if subcmd == "worktree" and sub_args and sub_args[0] == "add":
@@ -505,7 +505,7 @@ def check_pr_integration_command_guard(
                     if arg in ("-b", "-B") and j + 1 < len(wt_args):
                         wt_branch = wt_args[j + 1]
                         break
-                wt_pos = _extract_first_positional(wt_args, frozenset({"-b", "-B"}))
+                wt_pos = extract_first_positional(wt_args, frozenset({"-b", "-B"}))
                 if wt_branch and wt_pos:
                     wt_dir = resolve_cmd_dir(seg_dir, wt_pos)
                     inline_branches[wt_dir] = wt_branch
@@ -520,9 +520,9 @@ def check_pr_integration_command_guard(
                         created_inline.add(seg_dir)
                         break
                 if target_br is None:
-                    if "--" in sub_args or any(a in _CHECKOUT_PATHSPEC_FLAGS for a in sub_args):
+                    if "--" in sub_args or any(a in CHECKOUT_PATHSPEC_FLAGS for a in sub_args):
                         continue
-                    target_br = _extract_first_positional(sub_args, frozenset())
+                    target_br = extract_first_positional(sub_args, frozenset())
                 if target_br:
                     inline_branches[seg_dir] = target_br
                 continue
@@ -576,7 +576,7 @@ def check_pr_integration_command_guard(
                         break
                     k += 1
                 if has_squash:
-                    pr_target = _extract_first_positional(pr_args, _GH_PR_MERGE_VALUE_FLAGS)
+                    pr_target = extract_first_positional(pr_args, _GH_PR_MERGE_VALUE_FLAGS)
                     targets_train = (
                         pr_target is not None and pr_target.startswith(("integrate/", "batch/"))
                     ) or (pr_target is None and eff_br.startswith(("integrate/", "batch/")))
@@ -588,7 +588,7 @@ def check_pr_integration_command_guard(
                         )
 
             elif enforce_dependabot_gate and pr_subcmd == "close":
-                close_target = _extract_first_positional(pr_args, _GH_PR_CLOSE_VALUE_FLAGS)
+                close_target = extract_first_positional(pr_args, _GH_PR_CLOSE_VALUE_FLAGS)
                 if _CONSOLIDATION_BRANCH_RE.search(eff_br) and close_target != eff_br:
                     if cur_dir in created_inline or branch_not_yet_landed_on_main(
                         cur_dir, eff_br, default_branch=default_branch
@@ -673,7 +673,7 @@ def classify_diff_guard_mode(cmd_line: str, cmd_worktree: Path) -> Optional[str]
             continue
         exe = exe_stem(tokens[0])
         if exe == "git":
-            _seg_dir, subcmd, sub_args = _parse_git_prefix(tokens, cur_dir)
+            _seg_dir, subcmd, sub_args = parse_git_prefix(tokens, cur_dir)
             if subcmd == "add":
                 saw_git_add = True
             elif subcmd == "commit":
@@ -732,7 +732,7 @@ def classify_release_cmd(
             continue
         exe = exe_stem(tokens[0])
         if exe == "git":
-            seg_dir, subcmd, sub_args = _parse_git_prefix(tokens, cur_dir)
+            seg_dir, subcmd, sub_args = parse_git_prefix(tokens, cur_dir)
             is_ff_merge = subcmd == "merge" and _is_ff_only_git_merge(sub_args)
             if _is_git_repo_root(seg_dir) and not is_ff_merge and not locked_root:
                 audit_root = seg_dir

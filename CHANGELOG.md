@@ -2,6 +2,18 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
+## Unreleased
+
+- **Mechanical GitHub Issue Lifecycle Enforcement (`rule0/config.py`, `rule0/_queue_lifecycle.py`, `rule0/queue.py`, `rule0/_guard_issue_claim.py`, `rule0/guard.py`, `rule0/cli.py`, `enforcement/git-hooks/pre-push`, `enforcement/github-actions/rule0-issue-lifecycle.yml`):**
+  - Added atomic `rule0 queue claim <N> --create-worktree [--branch <name>] [--base <ref>]` combining `area:*` / `## Target Files` lock checks, fail-closed rejection on closed, `blocked`, `needs-decision`, or already-claimed issues, `in-progress:local` label application (removing `needs-design-and-approval` if present), and isolated Git worktree/branch creation with automatic worktree rollback if tracker mutation fails.
+  - Added opt-in `queue.enforce_issue_claim_on_push` (default `false` in `.agents/rule0.json`) enforced in managed `.git/hooks/pre-push` (`# rule0-managed-hook: v4`, `rule0 guard --check-issue-claim`), portable `enforcement/git-hooks/pre-push`, and `PreToolUse` hooks: parses `#<N>` references from feature branch names and unpushed commit messages (`Refs|Part of|Closes|Fixes|Resolves #<N>`), fails closed online via `gh` when an open issue lacks `in-progress:*` / `pr-open:*` or carries `blocked` / `needs-decision`, and emits an explicit stderr warning without hanging on air-gapped/offline hosts.
+  - Added server-side GitHub Actions template `enforcement/github-actions/rule0-issue-lifecycle.yml` (backed by `rule0 queue sync-pr-issues` and `rule0 queue cleanup-merged-issues`, bundled in wheel assets and materialized on `rule0 init --level 3` / `rule0 sync`): passes PR/push metadata strictly via `env:` on non-fork `pull_request` (`opened`, `reopened`, `edited`, `synchronize`) to block `blocked`/`needs-decision` open issues and idempotently apply `pr-open:local`/`pr-open:remote` while removing `in-progress:*` and `needs-design-and-approval`, and strips stale queue labels (`pr-open:*`, `in-progress:*`, `integrated:train`) on default-branch `push` strictly for closing keywords (`Closes|Fixes|Resolves #<N>`).
+
+### Upgrade Notes
+- **100% backwards-compatible opt-in additions:** `queue.enforce_issue_claim_on_push` defaults to `false`, so existing repositories experience zero push or `PreToolUse` behavior changes until explicitly opted in via `"queue": {"enforce_issue_claim_on_push": true}` in `.agents/rule0.json`.
+- **Managed Git hook refresh (`v3` → `v4`):** Run `rule0 sync --repo-root . --show-upgrade-notes` to refresh managed `.git/hooks/pre-push` hooks to `v4` (`--check-issue-claim`) and materialize `enforcement/github-actions/rule0-issue-lifecycle.yml` for Level-3 repositories.
+- **Server-side GitHub Actions opt-in:** Copy `enforcement/github-actions/rule0-issue-lifecycle.yml` (or `.agents/rule0/enforcement/github-actions/rule0-issue-lifecycle.yml`) into `.github/workflows/` to enable server-side PR `pr-open:*` sync and default-branch stale-label cleanup.
+
 ## 1.3.0 (2026-12-24)
 
 - **Read-Only Process Drift & Exemption/Friction Harvest Audit (`DEC-023`, `CAP-002`, `rule0/_guard_advise.py`, `rule0/_guard_friction.py`, `rule0/guard.py`, `skills/process-drift-audit/SKILL.md`, `standards/RELEASE_AND_DEPLOY.md` §8, `tests/test_process_drift.py` — PR #249, PR #251, closes #244):**
