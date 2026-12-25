@@ -2,6 +2,14 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
+## Unreleased
+
+- **Configurable Self-Hosted Runner Routing (`runs_on_json`) Across Reusable GitHub Actions Templates (`.github/workflows/rule0-ci.yml`, `enforcement/github-actions/rule0-ci.yml`, `enforcement/github-actions/rule0-issue-lifecycle.yml`, `enforcement/github-actions/rule0-review-pack.yml`, `enforcement/github-actions/rule0-resolve-main.yml`, `HARNESS_INTEGRATION.md`, `tests/test_packaging.py`):**
+  - Added optional `runs_on_json` input (default `'"ubuntu-latest"'`, evaluated via `fromJSON(inputs.runs_on_json || '"ubuntu-latest"')`) across all four reusable/copy-paste GitHub Actions templates so private repositories using self-hosted runners (e.g. `'["self-hosted", "linux", "ARM64"]'`) can route jobs without hand-patching templates or burning GitHub-hosted Actions minutes.
+
+### Upgrade Notes
+- **100% backwards-compatible:** `runs_on_json` defaults to `'"ubuntu-latest"'` when omitted or when workflows run standalone on `pull_request`/`push`. Private repositories on self-hosted runners can pass `runs_on_json: '["self-hosted", "linux", "ARM64"]'` via `workflow_call`.
+
 ## 1.4.0 (2026-12-25)
 
 - **Mechanical GitHub Issue Lifecycle Enforcement (`rule0/config.py`, `rule0/_queue_lifecycle.py`, `rule0/queue.py`, `rule0/_guard_issue_claim.py`, `rule0/_guard_hooks.py`, `rule0/guard.py`, `rule0/cli.py`, `enforcement/git-hooks/pre-push`, `enforcement/github-actions/rule0-issue-lifecycle.yml` — PR #253):**

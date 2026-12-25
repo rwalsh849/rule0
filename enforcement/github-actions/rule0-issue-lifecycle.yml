@@ -78,6 +78,11 @@ on:
         required: false
         default: ""
         type: string
+      runs_on_json:
+        description: "JSON-encoded runs-on runner target (e.g. '\"ubuntu-latest\"' or '[\"self-hosted\", \"linux\", \"ARM64\"]')"
+        required: false
+        default: '"ubuntu-latest"'
+        type: string
 
 permissions:
   contents: read
@@ -87,7 +92,7 @@ permissions:
 jobs:
   pr-issue-lifecycle:
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(inputs.runs_on_json || '"ubuntu-latest"') }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -150,7 +155,7 @@ jobs:
 
   push-cleanup-stale-labels:
     if: github.event_name == 'push'
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(inputs.runs_on_json || '"ubuntu-latest"') }}
     steps:
       - name: Checkout repository with full history and submodules
         uses: actions/checkout@v4

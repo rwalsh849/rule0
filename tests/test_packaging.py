@@ -645,6 +645,27 @@ class PackagingDeliverablesTests(unittest.TestCase):
         )
         self.assertEqual(syntax_proc.returncode, 0, syntax_proc.stderr)
 
+    def test_reusable_workflow_templates_support_configurable_runs_on_json(self) -> None:
+        wf_paths = (
+            REPO_ROOT / ".github" / "workflows" / "rule0-ci.yml",
+            REPO_ROOT / "enforcement" / "github-actions" / "rule0-ci.yml",
+            REPO_ROOT / "enforcement" / "github-actions" / "rule0-issue-lifecycle.yml",
+            REPO_ROOT / "enforcement" / "github-actions" / "rule0-resolve-main.yml",
+            REPO_ROOT / "enforcement" / "github-actions" / "rule0-review-pack.yml",
+        )
+        for wf_path in wf_paths:
+            text = wf_path.read_text(encoding="utf-8")
+            self.assertIn("runs_on_json:", text, str(wf_path))
+            self.assertIn("default: '\"ubuntu-latest\"'", text, str(wf_path))
+            self.assertIn(
+                "runs-on: ${{ fromJSON(inputs.runs_on_json || '\"ubuntu-latest\"') }}",
+                text,
+                str(wf_path),
+            )
+            self.assertNotIn("runs-on: ubuntu-latest", text, str(wf_path))
+            self.assertEqual(_find_unsafe_run_interpolations(text), [], str(wf_path))
+            self.assertEqual(json.loads('"ubuntu-latest"'), "ubuntu-latest")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -23,13 +23,18 @@ on:
         required: false
         default: ""
         type: string
+      runs_on_json:
+        description: "JSON-encoded runs-on runner target (e.g. '\"ubuntu-latest\"' or '[\"self-hosted\", \"linux\", \"ARM64\"]')"
+        required: false
+        default: '"ubuntu-latest"'
+        type: string
 
 permissions:
   contents: read
 
 jobs:
   rule0-check:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(inputs.runs_on_json || '"ubuntu-latest"') }}
     steps:
       - name: Checkout repository with submodules
         uses: actions/checkout@v4
