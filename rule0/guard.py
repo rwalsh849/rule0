@@ -76,6 +76,10 @@ from rule0._guard_issue_claim import (
     audit_push_issue_claims,
     check_issue_claim_command_guard,
 )
+from rule0._guard_layer_gravity import (
+    audit_diff_layer_gravity,
+    audit_repo_layer_gravity,
+)
 from rule0.config import (
     ConfigError,
     DEFAULT_FORBIDDEN_RUNTIME_PREFIXES,
@@ -353,6 +357,9 @@ def audit_repo_rule0_invariants(
                 f"[RatchetCapExceeded] category '{cat}' has {len(ratcheted_items)} violations (ratchet cap={cap}; tighten debt, never increase)"
             )
             violations.extend(ratcheted_items)
+
+    if r0.layer_gravity is not None:
+        violations.extend(audit_repo_layer_gravity(root, cfg))
 
     try:
         violations.extend(run_plugin_checks(root, cfg, use_cache=use_cache))
@@ -704,6 +711,9 @@ def audit_diff_rule0_invariants(
                     violations.append(
                         f"[Diff SubprocessNoTimeout] {rel}:{item['line']} `{item.get('call', 'subprocess.run')}()` must specify an explicit finite `timeout=`"
                     )
+
+    if r0.layer_gravity is not None:
+        violations.extend(audit_diff_layer_gravity(root, cfg, resolved_base=eff_base, staged=staged))
 
     try:
         plugin_diff_viols = run_plugin_diff_checks(

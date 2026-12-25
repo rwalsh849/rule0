@@ -103,7 +103,95 @@
         "context_compact_hint_tokens": { "type": "integer", "minimum": 0, "default": 200000 },
         "context_cold_reload_hint_min_count": { "type": "integer", "minimum": 0, "default": 3 },
         "cold_audit_scope": { "type": "string", "enum": ["every_diff", "default_branch_and_train"], "default": "every_diff" },
-        "cold_audit_min_changed_lines": { "type": "integer", "minimum": 0, "default": 0 }
+        "cold_audit_min_changed_lines": { "type": "integer", "minimum": 0, "default": 0 },
+        "layer_gravity": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "default": null,
+          "description": "Opt-in declarative multi-stack Cascading Layer Gravity enforcement (stacks ordered lowest->highest, cross_stack_rules, forbidden_imports_above_layer, forbidden_patterns_above_layer, layer_complexity_ratchet).",
+          "properties": {
+            "stacks": {
+              "type": "object",
+              "minProperties": 1,
+              "additionalProperties": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["name", "paths"],
+                  "properties": {
+                    "name": { "type": "string", "minLength": 1 },
+                    "paths": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }
+                  }
+                }
+              }
+            },
+            "cross_stack_rules": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["from", "forbid"],
+                "properties": {
+                  "from": { "type": "string", "minLength": 1 },
+                  "forbid": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+                  "rationale": { "type": "string" }
+                }
+              },
+              "default": []
+            },
+            "forbidden_imports_above_layer": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["layer", "modules"],
+                "properties": {
+                  "stack": { "type": "string", "minLength": 1 },
+                  "layer": { "type": "string", "minLength": 1 },
+                  "modules": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+                  "rationale": { "type": "string" }
+                }
+              },
+              "default": []
+            },
+            "forbidden_patterns_above_layer": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["layer", "patterns"],
+                "properties": {
+                  "stack": { "type": "string", "minLength": 1 },
+                  "layer": { "type": "string", "minLength": 1 },
+                  "patterns": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+                  "rationale": { "type": "string" },
+                  "case_insensitive": { "type": "boolean", "default": false },
+                  "target": { "type": "string", "enum": ["code_and_strings", "code_only", "strings_only"], "default": "code_and_strings" }
+                }
+              },
+              "default": []
+            },
+            "layer_complexity_ratchet": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["layer"],
+                "properties": {
+                  "stack": { "type": "string", "minLength": 1 },
+                  "layer": { "type": "string", "minLength": 1 },
+                  "max_mutable_globals": { "type": ["integer", "null"], "minimum": 0 },
+                  "max_handler_lines": { "type": ["integer", "null"], "minimum": 1 },
+                  "max_handler_branches": { "type": ["integer", "null"], "minimum": 0 },
+                  "max_file_lines": { "type": ["integer", "null"], "minimum": 1 }
+                }
+              },
+              "default": []
+            }
+          }
+        }
       }
     },
     "queue": {

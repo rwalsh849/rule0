@@ -37,6 +37,7 @@ Audit specifically for:
 6. Repo-specific invariants declared in the project's `AGENTS.md` / `.agents/rule0.json`
 7. **Defect-to-Defense Escalation (Bug-Fix PRs):** If this diff fixes a `P0`/`P1` bug, production incident, or recurring defect class discovered outside `looking-for-trouble`, check whether the *class* of bug should also be promoted to a deterministic check (`scripts/rule0_repo_checks.py`) or a reusable probe in `docs/agents/DOMAIN_PROBES.md` (per `standards/LOOKING_FOR_TROUBLE.md` §5) rather than only patching one instance.
 8. **SDID Spec Drift Check (when `spec/` is configured):** Does this diff add a new `strict_src_dirs` module, safety invariant, or user-requested capability missing from `spec/`? Flag missing `system_graph.json` registration as `FIX_NOW` and missing `CAP-*`/`CONTRACT-*`/`DEC-*` distillation as `LOG_ISSUE` (or `FIX_NOW` for new modules).
+9. **Cascading Layer Gravity Check:** For every state mutation, validation, authorization/tenant check, normalization, or hard constraint added in layer `L`: should it live in layer `L-1`?
 
 Classify every finding and act immediately without asking `"should I fix or log this?"`:
 - **`FIX_NOW`:** Fix every diff-introduced violation/fallback/shim AND any unambiguous `XS` pre-existing fallback in touched files right now, update callers/tests, and re-run Step 1.
