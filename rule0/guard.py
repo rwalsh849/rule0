@@ -71,6 +71,10 @@ from rule0._guard_hooks import (
     classify_release_cmd,
     extract_issue_create_targets,
 )
+from rule0._guard_issue_claim import (
+    audit_push_issue_claims,
+    check_issue_claim_command_guard,
+)
 from rule0.config import (
     ConfigError,
     DEFAULT_FORBIDDEN_RUNTIME_PREFIXES,
@@ -894,6 +898,16 @@ def handle_hook_payload(
         if leak_violation:
             return {"decision": "deny", "reason": record_hook_block(hook_root, source="pre_tool_use", reason=leak_violation, config=hook_cfg)}
 
+        claim_violation, claim_warnings = check_issue_claim_command_guard(
+            cmd_line,
+            cmd_worktree,
+            config=hook_cfg,
+        )
+        for claim_warn in claim_warnings:
+            print(f"WARNING: {claim_warn}", file=sys.stderr)
+        if claim_violation:
+            return {"decision": "deny", "reason": record_hook_block(hook_root, source="pre_tool_use", reason=claim_violation, config=hook_cfg)}
+
         issue_targets = (
             extract_issue_create_targets(cmd_line, cmd_worktree, config=hook_cfg, source_root=hook_root)
             if cmd_line.strip()
@@ -1013,6 +1027,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--check", action="store_true", help="Run structural Rule 0 checks (non-zero on violations)")
     parser.add_argument("--check-diff", action="store_true", help="Run diff-level Rule 0 AST guard")
     parser.add_argument(
+        "--check-issue-claim",
+        action="store_true",
+        help="Enforce opt-in queue.enforce_issue_claim_on_push gate on referenced feature-branch/commit issues",
+    )
+    parser.add_argument(
         "--staged",
         action="store_true",
         help="Diff staged index changes (`git diff --cached`) instead of working tree for --check-diff",
@@ -1060,6 +1079,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         [
             args.check,
             args.check_diff,
+            args.check_issue_claim,
             args.stamp_diff,
             args.list_swallowers is not None,
             args.list_data_swallowers is not None,
@@ -1125,6 +1145,26 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             exit_code = 1
         else:
             print(f"OK: 0 Rule 0 diff violations in {root}")
+
+    if args.check_issue_claim:
+        claim_violations, claim_warnings = audit_push_issue_claims(root, config=cfg)
+        for claim_warn in claim_warnings:
+            print(f"WARNING: {claim_warn}", file=sys.stderr)
+        if cfg.queue.enforce_issue_claim_on_push:
+            record_friction_event(
+                root,
+                source=infer_friction_source(),
+                tool="guard",
+                outcome="fail" if claim_violations else "pass",
+                messages=claim_violations,
+                config=cfg,
+            )
+            if claim_violations:
+                for v in claim_violations:
+                    print(f"VIOLATION: {v}")
+                exit_code = 1
+            else:
+                print(f"OK: 0 Rule 0 issue-claim violations in {root}")
 
     if args.stamp_diff:
         sha = compute_code_diff_sha256(root, config=cfg)

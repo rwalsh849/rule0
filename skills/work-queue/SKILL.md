@@ -16,13 +16,13 @@ Harness-agnostic workflow for coordinating local workstations and stateless remo
    - **Effort:** T-shirt size (`XS`/`S`/`M`/`L`/`XL`).
    - **Scope:** Explicit `## Target Files` list + Rule 0 Pre-Edit Fail-Closed & Deletions Contract.
 
-## 2. Executing a Task in a Stateless Remote Sandbox
+## 2. Claiming & Executing a Task
 
-1. Verify the claimed issue carries `greenlit:cloud` or `greenlit:cloud-draft`, is not `blocked`, and has zero target-file overlap with active `in-progress:*` / `pr-open:*` issues.
-2. Run the minimal scoped bootstrap defined in `.agents/rule0.json` (`queue.bootstrap_commands`).
-3. Create an isolated feature branch off `origin/main` (or `origin/integrate/train` when a rolling train is active).
+1. **Local Atomic Claim + Worktree:** Run `rule0 queue claim <N> --create-worktree [--branch <name>] [--base <ref>]` to validate locks, fail closed on closed/`blocked`/`needs-decision`/already-claimed issues, apply `in-progress:local` (stripping `needs-design-and-approval` if present), and create the isolated worktree/branch atomically.
+2. **Remote Sandbox Execution:** Verify the claimed issue carries `greenlit:cloud` or `greenlit:cloud-draft`, is not `blocked`, and has zero target-file overlap with active `in-progress:*` / `pr-open:*` issues.
+3. Run the minimal scoped bootstrap defined in `.agents/rule0.json` (`queue.bootstrap_commands`).
 4. Implement cleanly following `standards/RULE0.md`, run unit tests + `rule0/guard.py --check --check-diff` + `rule0-diff-audit`.
-5. Push the branch and open an `area:*`-labeled PR (`Closes #<N>` + clickable URL) — stopping strictly before merging to `main` or deploying.
+5. Push the branch (with optional `"queue": {"enforce_issue_claim_on_push": true}` guarding `.git/hooks/pre-push` and `PreToolUse`) and open an `area:*`-labeled PR (`Closes #<N>` + clickable URL) — wire `enforcement/github-actions/rule0-issue-lifecycle.yml` for server-side `pr-open:*` sync and default-branch stale-label cleanup — stopping strictly before merging to `main` or deploying.
 
 ## 3. Mandatory Stop-and-Flag Handoff (Missing Local Context)
 

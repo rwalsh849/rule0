@@ -91,11 +91,15 @@ Defines the exact `stdin`/`stdout` JSON wire protocols for `PreInvocation`, `Pre
 Evaluated in strict sequence; first violation denies immediately:
 1. **PR Integration & Dependabot Consolidation Gate** (`enforce_pr_integration_guard`, `enforce_dependabot_gate`).
 2. **Cross-Repo GitHub Leak Guard** (`enforce_cross_repo_leak_guard`).
-3. **Pre-Edit & Pre-Issue-Create `--context-for` Gate** (`spec.enforce_pre_edit_context` when `true`, or `null` with `spec.workflow_mode == "spec_first"`, `DEC-020`):
+3. **Opt-In Push Issue Claim Gate** (`queue.enforce_issue_claim_on_push`, default `false`):
+   - Triggered on `git push` commands (skipping tag-only, delete, default-branch, and integration-train pushes).
+   - Parses referenced `#<N>` issue numbers from the feature branch name (e.g. `feat/*-<N>`, `feat/issue-<N>-*`) and unpushed commit messages (`Refs|Part of|Closes|Fixes|Resolves #<N>`).
+   - Queries issue state/labels via `gh` with a bounded timeout; fails closed (`[IssueClaimGate]`) when a referenced open issue is missing `in-progress:*` / `pr-open:*` or carries `blocked` / `needs-decision` (guiding the user to run `rule0 queue claim <N>`). On air-gapped/offline hosts (`gh` unavailable, unauthenticated, or timed out), emits an explicit warning on `stderr` without hanging or corrupting hook `stdout` JSON.
+4. **Pre-Edit & Pre-Issue-Create `--context-for` Gate** (`spec.enforce_pre_edit_context` when `true`, or `null` with `spec.workflow_mode == "spec_first"`, `DEC-020`):
    - Matches file-editing tools (`edit_file`, `write_file`, `write_to_file`, `replace_file_content`, `multi_replace_file_content`, `Edit`, `Write`, `MultiEdit`, `NotebookEdit`) targeting repo-confined files in `rule0.strict_src_dirs` or `system_graph.json` `module_globs` (excluding `skip_dirs`, `spec_dir`, `hazards_dir`, `pending_dir`, `test_audit.test_dirs`, `module_coverage_ignore_globs`, and pure `.md` docs outside `source_extensions`), plus `rule0 queue create` / local `gh issue create` commands declaring target files.
    - Checks session receipts (`<artifactDirectoryPath>/scratch/rule0_context_receipts.json` or `<common_gitdir>/rule0_context_receipts_<digest>.json`) and CLI pre-warmed receipts (`<common_gitdir>/rule0_context_receipts_cli.json`) invalidated by `spec/` tree fingerprint changes.
    - Unmapped in-scope targets (`0` nodes in `system_graph.json`) fail closed with `[SpecUnmappedTarget]` without recording a receipt; uncached mapped targets surface owning node(s), `forbidden_deps`, `CAP-*`/`DEC-*`/`CONTRACT-*`/`HAZ-*`, `anti_specs`, and `reopen_triggers` via `[SpecPreEditContext]` and record the session receipt so retry succeeds.
-4. **Mutating Release AST / Diff Gate** (when `classify_release_cmd()` marks the command mutating):
+5. **Mutating Release AST / Diff Gate** (when `classify_release_cmd()` marks the command mutating):
    - Runs structural `audit_repo_rule0_invariants()` (bypassing cache on `force_full_sweep`: `git push`, non-`--ff-only` `git merge`, `git rebase <default>`, `gh pr merge`, or configured `full_sweep_patterns`).
    - If structural checks pass and `classify_diff_guard_mode()` returns `"staged"` (standalone `git commit` without `-a` or preceding `git add`) or `"working_tree"` (`git commit -a`, `git add ... && git commit`, `git push`, non-`--ff-only` `git merge`, `gh pr create`/`merge`), runs diff-level Rule 0 checks.
    - Diff errors fail closed with `[Rule 0 Diff Fail-Closed]`.

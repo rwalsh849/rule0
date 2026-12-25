@@ -19,6 +19,7 @@ BUNDLED_ASSET_DIRS: Tuple[str, ...] = (
     "standards",
     "skills",
     "enforcement/git-hooks",
+    "enforcement/github-actions",
     "examples",
 )
 BUNDLED_ASSET_FILES: Tuple[str, ...] = (

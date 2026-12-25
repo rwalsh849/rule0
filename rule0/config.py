@@ -231,6 +231,7 @@ class QueueConfig:
     tracker_backend: str = "github"
     local_queue_relpath: str = ".agents/local_queue.jsonl"
     tracker_module: Optional[str] = None
+    enforce_issue_claim_on_push: bool = False
 
 
 @dataclass(frozen=True)
@@ -432,6 +433,7 @@ _KNOWN_QUEUE_KEYS = frozenset(
         "tracker_backend",
         "local_queue_relpath",
         "tracker_module",
+        "enforce_issue_claim_on_push",
     }
 )
 _KNOWN_TRAIN_KEYS = frozenset(
@@ -913,6 +915,11 @@ def _parse_queue_section(raw: Mapping[str, Any]) -> QueueConfig:
         tracker_backend=tracker_backend,
         local_queue_relpath=local_queue_relpath,
         tracker_module=tracker_module,
+        enforce_issue_claim_on_push=_require_bool(
+            raw["enforce_issue_claim_on_push"], "queue.enforce_issue_claim_on_push"
+        )
+        if "enforce_issue_claim_on_push" in raw
+        else defaults.enforce_issue_claim_on_push,
     )
 
 

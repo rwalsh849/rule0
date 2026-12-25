@@ -1,0 +1,210 @@
+# Server-side GitHub issue lifecycle enforcement template (`rule0`).
+#
+# Why this exists:
+#   Keeps issue queue labels (`in-progress:*`, `pr-open:*`, `blocked`, `needs-decision`,
+#   `needs-design-and-approval`, `integrated:train`) mechanically synchronized on GitHub
+#   even when a developer or agent opens a PR or merges from the Web UI or a hookless host:
+#   1. On non-fork `pull_request` (`opened`, `reopened`, `edited`, `synchronize`):
+#      - Parses referenced `#<N>` issues from PR title/body (passed strictly via `env:`).
+#      - Fails closed if any referenced open issue carries `blocked` or `needs-decision`.
+#      - Idempotently applies `pr-open:local` (or `pr-open:remote` when on a remote lane)
+#        and strips `in-progress:*` and `needs-design-and-approval`.
+#   2. On `push` to the default branch:
+#      - Parses strictly closing keywords (`Closes|Fixes|Resolves #<N>`, ignoring `Refs #N` / `Part of #N`)
+#        and idempotently strips stale queue labels (`pr-open:*`, `in-progress:*`, `integrated:train`).
+#
+# Copy-paste standalone setup:
+#   Copy this file to `.github/workflows/rule0-issue-lifecycle.yml` (adjust `branches: [main]`
+#   if your default branch is not `main`).
+#
+# Or invoke via `workflow_call` from `.github/workflows/issue-lifecycle.yml`:
+#   name: Issue Lifecycle Guard
+#   on:
+#     pull_request:
+#       types: [opened, reopened, edited, synchronize]
+#     push:
+#       branches: [main]
+#   permissions:
+#     contents: read
+#     issues: write
+#     pull-requests: read
+#   jobs:
+#     lifecycle:
+#       uses: ./.github/workflows/rule0-issue-lifecycle.yml
+#       with:
+#         rule0_path: ".rule0" # or "" to install via pip from rule0_ref
+#         rule0_ref: "v1.3.0"
+name: Rule 0 Issue Lifecycle Guard
+
+on:
+  pull_request:
+    types: [opened, reopened, edited, synchronize]
+  push:
+    branches: [main]
+  workflow_call:
+    inputs:
+      rule0_path:
+        description: "Relative path to the pinned rule0 submodule inside the consumer repository (set empty '' when using pip/no-submodule mode)"
+        required: false
+        default: ".rule0"
+        type: string
+      rule0_ref:
+        description: "Pinned rule0 git tag or commit SHA to install via pip when no submodule is present"
+        required: false
+        default: "v1.3.0"
+        type: string
+      python_version:
+        description: "Python version (>= 3.12)"
+        required: false
+        default: "3.12"
+        type: string
+      pr_open_label:
+        description: "Default label applied to open referenced issues on non-fork PRs (e.g. pr-open:local or pr-open:remote)"
+        required: false
+        default: "pr-open:local"
+        type: string
+      remote_pr_open_label:
+        description: "Label applied when a referenced open issue was claimed on a remote/cloud lane"
+        required: false
+        default: "pr-open:remote"
+        type: string
+      before_sha:
+        description: "Previous default-branch SHA before push (defaults to github.event.before)"
+        required: false
+        default: ""
+        type: string
+      head_sha:
+        description: "New default-branch HEAD SHA on push (defaults to github.sha)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: read
+
+jobs:
+  pr-issue-lifecycle:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          submodules: recursive
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ inputs.python_version || '3.12' }}
+
+      - name: Enforce blocked/needs-decision gate and sync pr-open labels (idempotent)
+        shell: bash
+        env:
+          RULE0_DIR: ${{ inputs.rule0_path }}
+          RULE0_REF: ${{ inputs.rule0_ref }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_OPEN_LABEL: ${{ inputs.pr_open_label }}
+          REMOTE_PR_OPEN_LABEL: ${{ inputs.remote_pr_open_label }}
+          GITHUB_REPO: ${{ github.repository }}
+          GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          RULE0_DIR="${RULE0_DIR-.rule0}"
+          RULE0_REF="${RULE0_REF:-v1.3.0}"
+          PR_OPEN_LABEL="${PR_OPEN_LABEL:-pr-open:local}"
+          REMOTE_PR_OPEN_LABEL="${REMOTE_PR_OPEN_LABEL:-pr-open:remote}"
+
+          if [ -n "$RULE0_DIR" ] && [ -f "$RULE0_DIR/rule0/queue.py" ]; then
+            QUEUE_CMD=(python3 "$RULE0_DIR/rule0/queue.py")
+            export PYTHONPATH="${RULE0_DIR}${PYTHONPATH:+:$PYTHONPATH}"
+          else
+            if [ -n "$RULE0_DIR" ] && { [ -e "$RULE0_DIR" ] || { [ -f .gitmodules ] && git config -f .gitmodules --get-regexp '^submodule\..*\.path$' 2>/dev/null | awk '{print $2}' | grep -Fxq -- "$RULE0_DIR"; }; }; then
+              echo "ERROR: Submodule at $RULE0_DIR is missing rule0/queue.py (did submodule checkout fail?)" >&2
+              exit 1
+            fi
+            if [ -z "$RULE0_REF" ] || [[ "$RULE0_REF" == -* ]] || [[ "$RULE0_REF" == *".."* ]] || ! [[ "$RULE0_REF" =~ ^[A-Za-z0-9._/-]+$ ]]; then
+              echo "ERROR: Invalid rule0_ref '$RULE0_REF'" >&2
+              exit 1
+            fi
+            python3 -m pip install --no-cache-dir --quiet "git+https://github.com/rwalsh849/rule0.git@${RULE0_REF}"
+            QUEUE_CMD=(rule0-queue)
+          fi
+
+          "${QUEUE_CMD[@]}" \
+            --repo "$GITHUB_REPO" \
+            --repo-dir . \
+            --no-hydrate-blocked-by \
+            sync-pr-issues \
+            --pr-open-label "$PR_OPEN_LABEL" \
+            --remote-pr-open-label "$REMOTE_PR_OPEN_LABEL"
+
+  push-cleanup-stale-labels:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository with full history and submodules
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ inputs.python_version || '3.12' }}
+
+      - name: Strip stale queue labels from closing-keyword issues (idempotent)
+        shell: bash
+        env:
+          RULE0_DIR: ${{ inputs.rule0_path }}
+          RULE0_REF: ${{ inputs.rule0_ref }}
+          BEFORE_SHA: ${{ inputs.before_sha || github.event.before }}
+          HEAD_SHA: ${{ inputs.head_sha || github.sha }}
+          GITHUB_REPO: ${{ github.repository }}
+          GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          RULE0_DIR="${RULE0_DIR-.rule0}"
+          RULE0_REF="${RULE0_REF:-v1.3.0}"
+
+          ZERO_SHA="0000000000000000000000000000000000000000"
+          if [ -z "${BEFORE_SHA:-}" ] || [ "$BEFORE_SHA" = "$ZERO_SHA" ]; then
+            echo "Skipping label cleanup: no previous SHA available (initial push or empty before_sha)."
+            exit 0
+          fi
+          if [ -z "${HEAD_SHA:-}" ] || [ "$BEFORE_SHA" = "$HEAD_SHA" ]; then
+            echo "Skipping label cleanup: BEFORE_SHA equals HEAD_SHA ($HEAD_SHA)."
+            exit 0
+          fi
+          if ! git rev-parse --verify "${BEFORE_SHA}^{commit}" >/dev/null 2>&1; then
+            echo "Skipping label cleanup: BEFORE_SHA ($BEFORE_SHA) is not present in repository history."
+            exit 0
+          fi
+
+          if [ -n "$RULE0_DIR" ] && [ -f "$RULE0_DIR/rule0/queue.py" ]; then
+            QUEUE_CMD=(python3 "$RULE0_DIR/rule0/queue.py")
+            export PYTHONPATH="${RULE0_DIR}${PYTHONPATH:+:$PYTHONPATH}"
+          else
+            if [ -n "$RULE0_DIR" ] && { [ -e "$RULE0_DIR" ] || { [ -f .gitmodules ] && git config -f .gitmodules --get-regexp '^submodule\..*\.path$' 2>/dev/null | awk '{print $2}' | grep -Fxq -- "$RULE0_DIR"; }; }; then
+              echo "ERROR: Submodule at $RULE0_DIR is missing rule0/queue.py (did submodule checkout fail?)" >&2
+              exit 1
+            fi
+            if [ -z "$RULE0_REF" ] || [[ "$RULE0_REF" == -* ]] || [[ "$RULE0_REF" == *".."* ]] || ! [[ "$RULE0_REF" =~ ^[A-Za-z0-9._/-]+$ ]]; then
+              echo "ERROR: Invalid rule0_ref '$RULE0_REF'" >&2
+              exit 1
+            fi
+            python3 -m pip install --no-cache-dir --quiet "git+https://github.com/rwalsh849/rule0.git@${RULE0_REF}"
+            QUEUE_CMD=(rule0-queue)
+          fi
+
+          "${QUEUE_CMD[@]}" \
+            --repo "$GITHUB_REPO" \
+            --repo-dir . \
+            --no-hydrate-blocked-by \
+            cleanup-merged-issues

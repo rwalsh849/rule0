@@ -118,6 +118,7 @@ _GUARD_ACTION_FLAGS: frozenset[str] = frozenset(
         "--help",
         "--check",
         "--check-diff",
+        "--check-issue-claim",
         "--stamp-diff",
         "--list-swallowers",
         "--list-data-swallowers",
@@ -216,10 +217,11 @@ def materialize_assets(
     dest_root = root / ASSETS_RELDIR
     dest_standards = dest_root / "standards"
     dest_skills = dest_root / "skills"
+    dest_enforcement = dest_root / "enforcement"
     dest_root.mkdir(parents=True, exist_ok=True)
 
-    # Replace only materialized standards/ and skills/ subtrees so downgrades/syncs leave no stale files.
-    for managed_sub in (dest_standards, dest_skills):
+    # Replace only materialized standards/, skills/, and enforcement/ subtrees so downgrades/syncs leave no stale files.
+    for managed_sub in (dest_standards, dest_skills, dest_enforcement):
         if managed_sub.exists():
             shutil.rmtree(managed_sub)
     dest_standards.mkdir(parents=True, exist_ok=True)
@@ -247,6 +249,17 @@ def materialize_assets(
                 dst_file.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src_file, dst_file)
                 materialized_files.append(f"skills/{skill_name}/{rel_inside_skill}")
+
+    src_gha_dir = src_root / "enforcement" / "github-actions"
+    if level == 3 and src_gha_dir.is_dir():
+        dest_gha_dir = dest_enforcement / "github-actions"
+        dest_gha_dir.mkdir(parents=True, exist_ok=True)
+        for src_file in sorted(src_gha_dir.glob("*.yml")):
+            if not src_file.is_file():
+                continue
+            dst_file = dest_gha_dir / src_file.name
+            shutil.copy2(src_file, dst_file)
+            materialized_files.append(f"enforcement/github-actions/{src_file.name}")
 
     materialized_files = sorted(materialized_files)
     _atomic_write_text(root / VERSION_RELPATH, f"{__version__}\n")
@@ -626,12 +639,12 @@ def _render_managed_hook(hook_name: str) -> str:
     if hook_name == "pre-commit":
         guard_args = '--repo-root "$REPO_ROOT" --check --check-diff --staged'
     elif hook_name == "pre-push":
-        guard_args = '--repo-root "$REPO_ROOT" --check --no-cache --check-diff'
+        guard_args = '--repo-root "$REPO_ROOT" --check --no-cache --check-diff --check-issue-claim'
     else:
         raise ValueError(f"Unsupported managed hook name: {hook_name}")
     return (
         "#!/usr/bin/env sh\n"
-        f"{MANAGED_HOOK_MARKER} v3\n"
+        f"{MANAGED_HOOK_MARKER} v4\n"
         "# Installed by `rule0 init` and refreshed by `rule0 sync`.\n"
         "set -eu\n\n"
         'REPO_ROOT="$(git rev-parse --show-toplevel)"\n'

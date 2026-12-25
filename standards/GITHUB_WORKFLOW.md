@@ -20,8 +20,8 @@ Repositories share one workflow vocabulary while defining their own subsystem `a
 | `greenlit:cloud` | Vetted, self-contained slice runnable in a stateless remote sandbox |
 | `greenlit:cloud-draft` | Vetted slice where a remote worker implements code + unit tests and hands off via Draft PR for local verification |
 | `greenlit:local` | Vetted slice requiring local datasets, hardware, GPUs, or simulators |
-| `in-progress:cloud` / `in-progress:local` | Actively claimed by a remote or local worker |
-| `pr-open:cloud` / `pr-open:local` | Implementation complete with an open PR awaiting integration |
+| `in-progress:cloud` / `in-progress:local` / `in-progress:remote` | Actively claimed by a remote or local worker |
+| `pr-open:cloud` / `pr-open:local` / `pr-open:remote` | Implementation complete with an open PR awaiting integration |
 | `integrated:train` | Merged onto rolling integration branch (`integrate/train`); stays `OPEN` until promoted to `main` |
 | `needs-local-context` | Paused by a remote worker due to missing local hardware/data/services; awaiting local validation |
 | `needs-decision` | Active task blocked on a concrete A/B trade-off requiring a human call |

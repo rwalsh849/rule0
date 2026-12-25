@@ -1,0 +1,861 @@
+"""Comprehensive positive and negative unit tests for mechanical GitHub issue lifecycle enforcement.
+
+Covers:
+  1. Config & schema validation for `queue.enforce_issue_claim_on_push` (Dual Profiles A & B).
+  2. Atomic `rule0 queue claim <N> --create-worktree [--branch] [--base]` with rollback on failure.
+  3. Opt-in local pre-push & `PreToolUse` issue-claim gate (online, blocked, unclaimed, offline/air-gap).
+  4. Server-side `enforcement/github-actions/rule0-issue-lifecycle.yml` template + `sync-pr-issues` /
+     `cleanup-merged-issues` helpers and Level-3 asset materialization.
+"""
+
+from __future__ import annotations
+
+from contextlib import redirect_stderr, redirect_stdout
+import io
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+import unittest
+from unittest.mock import patch
+
+from rule0 import cli, guard, queue
+from rule0._guard_issue_claim import (
+    audit_push_issue_claims,
+    check_issue_claim_command_guard,
+    extract_branch_issue_numbers,
+    extract_commit_issue_numbers,
+    fetch_github_issue_via_gh,
+)
+from rule0._queue_lifecycle import (
+    cleanup_push_issue_labels,
+    extract_closing_issue_numbers,
+    extract_pr_referenced_issues,
+    sync_pr_issue_lifecycle,
+)
+from rule0.config import ConfigError, ProjectConfig, QueueConfig, load_config
+from rule0.tracker import WorkQueueError
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+LIFECYCLE_WORKFLOW_PATH = REPO_ROOT / "enforcement" / "github-actions" / "rule0-issue-lifecycle.yml"
+PRE_PUSH_HOOK_PATH = REPO_ROOT / "enforcement" / "git-hooks" / "pre-push"
+
+
+def _git(repo_dir: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    env = os.environ.copy()
+    env.setdefault("GIT_AUTHOR_NAME", "Rule0 Test")
+    env.setdefault("GIT_AUTHOR_EMAIL", "test@example.com")
+    env.setdefault("GIT_COMMITTER_NAME", "Rule0 Test")
+    env.setdefault("GIT_COMMITTER_EMAIL", "test@example.com")
+    proc = subprocess.run(
+        ["git", "-C", str(repo_dir), *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        timeout=15.0,
+        env=env,
+    )
+    if proc.returncode != 0:
+        raise AssertionError(f"git {' '.join(args)} failed: {proc.stderr or proc.stdout}")
+    return proc
+
+
+def _init_git_repo(root: Path, *, branch: str = "main", commit_msg: str = "init") -> str:
+    _git(root, "init", "-b", branch)
+    _git(root, "config", "user.name", "Rule0 Test")
+    _git(root, "config", "user.email", "test@example.com")
+    (root / "README.md").write_text("# demo\n", encoding="utf-8")
+    _git(root, "add", "README.md")
+    _git(root, "commit", "-m", commit_msg)
+    return _git(root, "rev-parse", "HEAD").stdout.strip()
+
+
+class _FakeTracker:
+    backend_name = "github"
+    supports_prs = True
+    target_name = "acme/demo"
+
+    def __init__(
+        self,
+        issues: Dict[str, Dict[str, Any]],
+        *,
+        fail_on_update: bool = False,
+    ) -> None:
+        self.issues: Dict[str, Dict[str, Any]] = {
+            str(k): dict(v) for k, v in issues.items()
+        }
+        self.fail_on_update = fail_on_update
+        self.updates: List[Tuple[str, Dict[str, Any]]] = []
+        self.comments: List[Tuple[str, str]] = []
+
+    def ensure_labels(self, desired: Dict[str, Dict[str, str]]) -> Dict[str, Any]:
+        return {"created": [], "existing_count": len(desired)}
+
+    def list_open_issues(self) -> List[Dict[str, Any]]:
+        return [
+            dict(item)
+            for item in self.issues.values()
+            if str(item.get("state") or "open").lower() == "open" and "pull_request" not in item
+        ]
+
+    def get_issue(self, issue_id: str) -> Dict[str, Any]:
+        key = str(issue_id)
+        if key not in self.issues:
+            raise WorkQueueError(f"GitHub API HTTP 404: issue #{key} not found")
+        return dict(self.issues[key])
+
+    def create_issue(
+        self,
+        *,
+        title: str,
+        body: str,
+        labels: Sequence[str],
+        blocked_by: Sequence[str] = (),
+    ) -> Dict[str, Any]:
+        num = len(self.issues) + 1
+        rec = {
+            "id": str(num),
+            "number": num,
+            "title": title,
+            "body": body,
+            "labels": [{"name": lbl} for lbl in labels],
+            "state": "open",
+            "blocked_by": list(blocked_by),
+        }
+        self.issues[str(num)] = rec
+        return dict(rec)
+
+    def update_issue(
+        self,
+        issue_id: str,
+        *,
+        labels: Optional[Sequence[str]] = None,
+        state: Optional[str] = None,
+        title: Optional[str] = None,
+        body: Optional[str] = None,
+        blocked_by: Optional[Sequence[str]] = None,
+    ) -> Dict[str, Any]:
+        if self.fail_on_update:
+            raise WorkQueueError("Simulated GitHub API 500 during update_issue")
+        key = str(issue_id)
+        rec = self.issues[key]
+        patch_rec: Dict[str, Any] = {}
+        if labels is not None:
+            rec["labels"] = [{"name": lbl} for lbl in labels]
+            patch_rec["labels"] = list(labels)
+        if state is not None:
+            rec["state"] = state
+            patch_rec["state"] = state
+        if title is not None:
+            rec["title"] = title
+            patch_rec["title"] = title
+        if body is not None:
+            rec["body"] = body
+            patch_rec["body"] = body
+        if blocked_by is not None:
+            rec["blocked_by"] = list(blocked_by)
+            patch_rec["blocked_by"] = list(blocked_by)
+        self.updates.append((key, patch_rec))
+        return dict(rec)
+
+    def add_comment(self, issue_id: str, body: str) -> Dict[str, Any]:
+        self.comments.append((str(issue_id), body))
+        return {"body": body}
+
+
+class TestIssueLifecycleConfig(unittest.TestCase):
+    def test_enforce_issue_claim_on_push_defaults_false_and_validates_dual_profiles(self) -> None:
+        # Profile A (single-package) and Profile B (monorepo)
+        for profile_name, scan_dirs in (
+            ("profile_a", ["src", "scripts"]),
+            ("profile_b", ["backend", "frontend"]),
+        ):
+            with tempfile.TemporaryDirectory() as td:
+                root = Path(td).resolve()
+                (root / ".agents").mkdir()
+                cfg_file = root / ".agents" / "rule0.json"
+                cfg_file.write_text(
+                    json.dumps(
+                        {
+                            "schema_version": "1.0",
+                            "repo_name": profile_name,
+                            "rule0": {"scan_dirs": scan_dirs},
+                            "queue": {"tracker_backend": "github"},
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                cfg_default = load_config(root)
+                self.assertFalse(cfg_default.queue.enforce_issue_claim_on_push)
+
+                cfg_file.write_text(
+                    json.dumps(
+                        {
+                            "schema_version": "1.0",
+                            "repo_name": profile_name,
+                            "rule0": {"scan_dirs": scan_dirs},
+                            "queue": {"enforce_issue_claim_on_push": True},
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                cfg_enabled = load_config(root)
+                self.assertTrue(cfg_enabled.queue.enforce_issue_claim_on_push)
+
+                for bad_val in ("true", 1, None, []):
+                    cfg_file.write_text(
+                        json.dumps({"queue": {"enforce_issue_claim_on_push": bad_val}}),
+                        encoding="utf-8",
+                    )
+                    with self.assertRaises(ConfigError):
+                        load_config(root)
+
+
+class TestAtomicClaimCreateWorktree(unittest.TestCase):
+    def _sample_cfg(self) -> ProjectConfig:
+        return ProjectConfig(
+            repo_name="demo",
+            github_repo="acme/demo",
+            queue=QueueConfig(
+                area_labels={"area:core": ("src/core/**",), "area:api": ("backend/api/**",)},
+                integration_branch="integrate/train",
+            ),
+        )
+
+    def test_atomic_claim_creates_worktree_applies_local_label_and_strips_needs_design(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve() / "demo"
+            root.mkdir()
+            head_sha = _init_git_repo(root)
+            cfg = self._sample_cfg()
+            tracker = _FakeTracker(
+                {
+                    "42": {
+                        "number": 42,
+                        "state": "open",
+                        "title": "Add Mechanical Issue Lifecycle Guard",
+                        "labels": [
+                            {"name": "needs-design-and-approval"},
+                            {"name": "area:core"},
+                        ],
+                        "body": "## Target Files\n- `src/core/auth.py`\n",
+                    },
+                    "43": {
+                        "number": 43,
+                        "state": "open",
+                        "title": "Disjoint work in same area",
+                        "labels": [{"name": "in-progress:local"}, {"name": "area:core"}],
+                        "body": "## Target Files\n- `src/core/billing.py`\n",
+                    },
+                }
+            )
+
+            res = queue.claim_issue(
+                "acme/demo",
+                cfg,
+                "",
+                issue_number=42,
+                create_worktree=True,
+                repo_dir=root,
+                tracker=tracker,
+            )
+            self.assertEqual(res["claimed_label"], "in-progress:local")
+            self.assertIn("in-progress:local", res["labels"])
+            self.assertNotIn("needs-design-and-approval", res["labels"])
+            self.assertEqual(res["branch"], "feat/issue-42-add-mechanical-issue-lifecycle-guard")
+            self.assertEqual(res["base_ref"], "HEAD")
+            wt_path = Path(res["worktree_path"])
+            self.assertTrue(wt_path.is_dir())
+            self.assertEqual(_git(wt_path, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip(), res["branch"])
+            self.assertEqual(_git(wt_path, "rev-parse", "HEAD").stdout.strip(), head_sha)
+            self.assertEqual(len(tracker.updates), 1)
+            self.assertEqual(len(tracker.comments), 1)
+
+            # Explicit --branch and --base works cleanly on second disjoint issue
+            tracker.issues["44"] = {
+                "number": 44,
+                "state": "open",
+                "title": "Custom branch test",
+                "labels": [{"name": "greenlit:local"}, {"name": "area:api"}],
+                "body": "## Target Files\n- `backend/api/routes.py`\n",
+            }
+            res2 = queue.claim_issue(
+                "acme/demo",
+                cfg,
+                "",
+                issue_number=44,
+                branch="feat/custom-api-44",
+                base=head_sha,
+                create_worktree=True,
+                repo_dir=root,
+                tracker=tracker,
+            )
+            self.assertEqual(res2["branch"], "feat/custom-api-44")
+            self.assertEqual(res2["base_ref"], head_sha)
+            wt2 = Path(res2["worktree_path"])
+            self.assertTrue(wt2.is_dir())
+            self.assertEqual(_git(wt2, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip(), "feat/custom-api-44")
+
+    def test_atomic_claim_fails_closed_on_closed_blocked_decision_claimed_and_overlap(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve() / "demo"
+            root.mkdir()
+            _init_git_repo(root)
+            cfg = self._sample_cfg()
+            tracker = _FakeTracker(
+                {
+                    "10": {"number": 10, "state": "closed", "title": "Closed", "labels": [{"name": "greenlit:local"}], "body": ""},
+                    "11": {"number": 11, "state": "open", "title": "Blocked", "labels": [{"name": "blocked"}], "body": ""},
+                    "12": {"number": 12, "state": "open", "title": "Decision", "labels": [{"name": "needs-decision"}], "body": ""},
+                    "13": {"number": 13, "state": "open", "title": "AlreadyLocal", "labels": [{"name": "in-progress:local"}], "body": ""},
+                    "14": {"number": 14, "state": "open", "title": "AlreadyPR", "labels": [{"name": "pr-open:remote"}], "body": ""},
+                    "15": {
+                        "number": 15,
+                        "state": "open",
+                        "title": "ActiveOwner",
+                        "labels": [{"name": "in-progress:local"}, {"name": "area:core"}],
+                        "body": "## Target Files\n- `src/core/shared.py`\n",
+                    },
+                    "16": {
+                        "number": 16,
+                        "state": "open",
+                        "title": "OverlappingTarget",
+                        "labels": [{"name": "greenlit:local"}, {"name": "area:core"}],
+                        "body": "## Target Files\n- `src/core/shared.py`\n",
+                    },
+                    "17": {
+                        "number": 17,
+                        "state": "open",
+                        "title": "NoTargetsSameArea",
+                        "labels": [{"name": "greenlit:local"}, {"name": "area:core"}],
+                        "body": "",
+                    },
+                }
+            )
+            wt_parent = root.parent / "demo_worktrees"
+
+            for bad_id, expected_substr in (
+                (10, "closed"),
+                (11, "blocked"),
+                (12, "needs-decision"),
+                (13, "already claimed"),
+                (14, "already claimed"),
+                (16, "conflicts with active work"),
+                (17, "conflicts with active work"),
+            ):
+                with self.assertRaises(WorkQueueError) as cm:
+                    queue.claim_issue(
+                        "acme/demo",
+                        cfg,
+                        "",
+                        issue_number=bad_id,
+                        create_worktree=True,
+                        repo_dir=root,
+                        tracker=tracker,
+                    )
+                self.assertIn(expected_substr, str(cm.exception).lower())
+
+            # Zero tracker writes and zero worktrees created across all rejected claims
+            self.assertEqual(tracker.updates, [])
+            self.assertEqual(tracker.comments, [])
+            self.assertFalse(wt_parent.exists())
+
+            # Invalid --base without worktree or invalid ref fails closed
+            with self.assertRaises(WorkQueueError):
+                queue.claim_issue(
+                    "acme/demo",
+                    cfg,
+                    "",
+                    issue_number=16,
+                    branch="feat/x",
+                    base="origin/main",
+                    create_worktree=False,
+                    repo_dir=root,
+                    tracker=tracker,
+                )
+
+    def test_atomic_claim_rolls_back_worktree_and_branch_if_tracker_update_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve() / "demo"
+            root.mkdir()
+            _init_git_repo(root)
+            cfg = self._sample_cfg()
+            tracker = _FakeTracker(
+                {
+                    "55": {
+                        "number": 55,
+                        "state": "open",
+                        "title": "Rollback check",
+                        "labels": [{"name": "greenlit:local"}],
+                        "body": "",
+                    }
+                },
+                fail_on_update=True,
+            )
+
+            with self.assertRaises(WorkQueueError):
+                queue.claim_issue(
+                    "acme/demo",
+                    cfg,
+                    "",
+                    issue_number=55,
+                    branch="feat/issue-55-rollback",
+                    create_worktree=True,
+                    repo_dir=root,
+                    tracker=tracker,
+                )
+
+            wt_dir = root.parent / "demo_worktrees" / "feat-issue-55-rollback"
+            self.assertFalse(wt_dir.exists())
+            br_list = _git(root, "branch", "--list", "feat/issue-55-rollback").stdout.strip()
+            self.assertEqual(br_list, "")
+
+
+class TestPrePushAndPreToolUseIssueClaimGate(unittest.TestCase):
+    def test_branch_and_commit_issue_number_parsing(self) -> None:
+        self.assertEqual(extract_branch_issue_numbers("feat/my-feature-42"), [42])
+        self.assertEqual(extract_branch_issue_numbers("feat/issue-244-process-drift"), [244])
+        self.assertEqual(extract_branch_issue_numbers("fix/19-login-bug"), [19])
+        self.assertEqual(extract_branch_issue_numbers("feat/#7-quick-fix"), [7])
+        # Non-feature / version / date branches must not false-positive
+        for non_match in (
+            "main",
+            "master",
+            "HEAD",
+            "integrate/train",
+            "release/v1.3.0",
+            "fix/v0-21-0-cold-audit",
+            "chore/snapshot-2026-12-25",
+            "dependabot/pip/pytest-9",
+        ):
+            self.assertEqual(extract_branch_issue_numbers(non_match), [], non_match)
+
+        msg = (
+            "feat: wire gate\n\n"
+            "Refs #10\n"
+            "Closes #11, Fixes: #12, Resolves acme/demo#13\n"
+            "Part of https://github.com/acme/demo/issues/14\n"
+            "Refs other/repo#99\n"
+            "```text\nCloses #777\n```\n"
+            "Inline `Fixes #888` ignored.\n"
+        )
+        self.assertEqual(extract_commit_issue_numbers(msg, github_repo="acme/demo"), [10, 11, 12, 13, 14])
+
+    def test_opt_in_pre_push_claim_gate_positive_negative_and_pretooluse(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            _init_git_repo(root)
+            (root / ".agents").mkdir()
+            cfg_path = root / ".agents" / "rule0.json"
+            cfg_path.write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "github_repo": "acme/demo",
+                        "queue": {"enforce_issue_claim_on_push": True},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            _git(root, "checkout", "-b", "feat/lifecycle-42")
+            (root / "work.txt").write_text("hello\n", encoding="utf-8")
+            _git(root, "add", "work.txt")
+            _git(root, "commit", "-m", "feat: add work\n\nCloses #43\nRefs #44")
+
+            # 1. All open referenced issues claimed + closed ref -> PASS
+            def fetcher_ok(num: int, slug: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+                self.assertEqual(slug, "acme/demo")
+                db = {
+                    42: {"state": "OPEN", "labels": [{"name": "in-progress:local"}]},
+                    43: {"state": "OPEN", "labels": [{"name": "pr-open:remote"}]},
+                    44: {"state": "CLOSED", "labels": []},
+                }
+                return db[num], None
+
+            cfg = load_config(root)
+            v_ok, w_ok = audit_push_issue_claims(root, config=cfg, issue_fetcher=fetcher_ok)
+            self.assertEqual(v_ok, [])
+            self.assertEqual(w_ok, [])
+
+            # 2. Unclaimed open issue + blocked issue + needs-decision issue -> FAIL CLOSED
+            def fetcher_bad(num: int, _slug: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+                db = {
+                    42: {"state": "OPEN", "labels": [{"name": "greenlit:local"}]},
+                    43: {"state": "OPEN", "labels": [{"name": "in-progress:local"}, {"name": "blocked"}]},
+                    44: {"state": "OPEN", "labels": [{"name": "needs-decision"}]},
+                }
+                return db[num], None
+
+            v_bad, w_bad = audit_push_issue_claims(root, config=cfg, issue_fetcher=fetcher_bad)
+            self.assertEqual(w_bad, [])
+            self.assertEqual(len(v_bad), 3)
+            self.assertIn("rule0 queue claim 42", v_bad[0])
+            self.assertIn("blocked", v_bad[1])
+            self.assertIn("needs-decision", v_bad[2])
+
+            # 3. PreToolUse denies `git push` when unclaimed, allows `--tags` and `--delete`
+            reason, warns = check_issue_claim_command_guard(
+                "git push -u origin feat/lifecycle-42",
+                root,
+                config=cfg,
+                issue_fetcher=fetcher_bad,
+            )
+            self.assertIsNotNone(reason)
+            self.assertIn("[IssueClaimGate]", reason or "")
+            self.assertEqual(warns, [])
+
+            reason_tags, _ = check_issue_claim_command_guard(
+                "git push origin --tags",
+                root,
+                config=cfg,
+                issue_fetcher=fetcher_bad,
+            )
+            self.assertIsNone(reason_tags)
+
+            reason_del, _ = check_issue_claim_command_guard(
+                "git push origin --delete feat/lifecycle-42",
+                root,
+                config=cfg,
+                issue_fetcher=fetcher_bad,
+            )
+            self.assertIsNone(reason_del)
+
+            # 4. Disabled by default -> zero queries, zero blocks
+            cfg_disabled = ProjectConfig(github_repo="acme/demo", queue=QueueConfig(enforce_issue_claim_on_push=False))
+            called: List[int] = []
+
+            def fetcher_spy(num: int, _slug: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+                called.append(num)
+                return {"state": "OPEN", "labels": []}, None
+
+            v_off, w_off = audit_push_issue_claims(root, config=cfg_disabled, issue_fetcher=fetcher_spy)
+            self.assertEqual((v_off, w_off, called), ([], [], []))
+
+            # 5. End-to-end guard.handle_hook_payload PreToolUse integration
+            with patch("rule0._guard_issue_claim.fetch_github_issue_via_gh", side_effect=fetcher_bad):
+                resp = guard.handle_hook_payload(
+                    {
+                        "hookEventName": "PreToolUse",
+                        "cwd": str(root),
+                        "toolCall": {"name": "run_command", "args": {"CommandLine": "git push origin feat/lifecycle-42"}},
+                    },
+                    repo_root=root,
+                    config=cfg,
+                )
+            self.assertEqual(resp["decision"], "deny")
+            self.assertIn("[IssueClaimGate]", resp["reason"])
+
+    def test_offline_airgapped_host_emits_explicit_warning_without_blocking(self) -> None:
+        # 1. Missing `gh` binary
+        with patch("rule0._guard_issue_claim.shutil.which", return_value=None):
+            data, warn = fetch_github_issue_via_gh(42, "acme/demo")
+        self.assertIsNone(data)
+        self.assertIsNotNone(warn)
+        self.assertIn("gh", warn or "")
+
+        # 2. Subprocess timeout does not hang or block
+        with (
+            patch("rule0._guard_issue_claim.shutil.which", return_value="/usr/bin/gh"),
+            patch(
+                "rule0._guard_issue_claim.subprocess.run",
+                side_effect=subprocess.TimeoutExpired(cmd=["gh"], timeout=8.0),
+            ),
+        ):
+            data_t, warn_t = fetch_github_issue_via_gh(42, "acme/demo")
+        self.assertIsNone(data_t)
+        self.assertIsNotNone(warn_t)
+        self.assertIn("Timed out", warn_t or "")
+
+        # 3. DNS / offline stderr degrades to warning; CLI --check-issue-claim exits 0 with stderr warning
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            _init_git_repo(root)
+            (root / ".agents").mkdir()
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps({"github_repo": "acme/demo", "queue": {"enforce_issue_claim_on_push": True}}),
+                encoding="utf-8",
+            )
+            _git(root, "checkout", "-b", "feat/issue-99-offline")
+
+            offline_proc = subprocess.CompletedProcess(
+                args=["gh"],
+                returncode=1,
+                stdout="",
+                stderr="error connecting to api.github.com: dial tcp: lookup api.github.com: no such host",
+            )
+            real_run = subprocess.run
+
+            def _run_side_effect(cmd: Sequence[str], *a: Any, **kw: Any) -> subprocess.CompletedProcess[str]:
+                if cmd and str(cmd[0]) == "gh":
+                    return offline_proc
+                return real_run(cmd, *a, **kw)
+
+            out_buf = io.StringIO()
+            err_buf = io.StringIO()
+            with (
+                patch("rule0._guard_issue_claim.shutil.which", return_value="/usr/bin/gh"),
+                patch("rule0._guard_issue_claim.subprocess.run", side_effect=_run_side_effect),
+                redirect_stdout(out_buf),
+                redirect_stderr(err_buf),
+            ):
+                rc = guard.main(["--repo-root", str(root), "--check-issue-claim"])
+            self.assertEqual(rc, 0)
+            self.assertIn("WARNING:", err_buf.getvalue())
+            self.assertIn("unreachable", err_buf.getvalue().lower())
+
+    def test_managed_and_portable_pre_push_hooks_include_issue_claim_flag(self) -> None:
+        rendered = cli._render_managed_hook("pre-push")
+        self.assertIn(f"{cli.MANAGED_HOOK_MARKER} v4", rendered)
+        self.assertIn("--check-issue-claim", rendered)
+        portable = PRE_PUSH_HOOK_PATH.read_text(encoding="utf-8")
+        self.assertIn("--check-issue-claim", portable)
+
+
+class TestServerSideIssueLifecycle(unittest.TestCase):
+    def test_pr_issue_sync_fails_closed_before_mutation_and_is_idempotent(self) -> None:
+        self.assertEqual(
+            extract_pr_referenced_issues(
+                "feat: guard (#10)",
+                "Closes #11\nRefs https://github.com/acme/demo/issues/12\n`#999`\n```\n#888\n```\nother/repo#77",
+                github_repo="acme/demo",
+            ),
+            [10, 11, 12],
+        )
+
+        # Negative: blocked or needs-decision fails closed with ZERO mutations even on sibling valid issue
+        tracker_blocked = _FakeTracker(
+            {
+                "10": {"number": 10, "state": "open", "labels": [{"name": "in-progress:local"}]},
+                "11": {"number": 11, "state": "open", "labels": [{"name": "blocked"}]},
+            }
+        )
+        with self.assertRaises(WorkQueueError) as cm:
+            sync_pr_issue_lifecycle(
+                tracker_blocked,
+                pr_title="feat: sync #10",
+                pr_body="Closes #11",
+                github_repo="acme/demo",
+            )
+        self.assertIn("#11", str(cm.exception))
+        self.assertIn("blocked", str(cm.exception))
+        self.assertEqual(tracker_blocked.updates, [])
+
+        tracker_decision = _FakeTracker(
+            {"12": {"number": 12, "state": "open", "labels": [{"name": "needs-decision"}]}}
+        )
+        with self.assertRaises(WorkQueueError) as cm_dec:
+            sync_pr_issue_lifecycle(
+                tracker_decision,
+                pr_title="feat: #12",
+                pr_body="",
+                github_repo="acme/demo",
+            )
+        self.assertIn("needs-decision", str(cm_dec.exception))
+        self.assertEqual(tracker_decision.updates, [])
+
+        # Positive + Idempotency + PR-number/closed/404 skipping + remote lane preservation
+        tracker_ok = _FakeTracker(
+            {
+                "20": {
+                    "number": 20,
+                    "state": "open",
+                    "labels": [{"name": "in-progress:local"}, {"name": "needs-design-and-approval"}, {"name": "area:core"}],
+                },
+                "21": {
+                    "number": 21,
+                    "state": "open",
+                    "labels": [{"name": "in-progress:remote"}],
+                },
+                "22": {"number": 22, "state": "closed", "labels": [{"name": "blocked"}]},
+                "23": {"number": 23, "state": "open", "pull_request": {"url": "..."}, "labels": []},
+            }
+        )
+        res1 = sync_pr_issue_lifecycle(
+            tracker_ok,
+            pr_title="feat: ship #20 and #21",
+            pr_body="Refs #22, PR #23, missing #999",
+            github_repo="acme/demo",
+        )
+        self.assertEqual(len(res1["updated"]), 2)
+        self.assertEqual(res1["skipped_closed"], [22])
+        self.assertEqual(res1["skipped_non_issue"], [23])
+        self.assertEqual(res1["skipped_not_found"], [999])
+        labels_20 = {x["name"] for x in tracker_ok.issues["20"]["labels"]}
+        self.assertEqual(labels_20, {"pr-open:local", "area:core"})
+        labels_21 = {x["name"] for x in tracker_ok.issues["21"]["labels"]}
+        self.assertEqual(labels_21, {"pr-open:remote"})
+
+        # Second run is 100% idempotent (0 additional writes)
+        prev_writes = len(tracker_ok.updates)
+        res2 = sync_pr_issue_lifecycle(
+            tracker_ok,
+            pr_title="feat: ship #20 and #21",
+            pr_body="Refs #22, PR #23, missing #999",
+            github_repo="acme/demo",
+        )
+        self.assertEqual(res2["updated"], [])
+        self.assertEqual(res2["unchanged"], [20, 21])
+        self.assertEqual(len(tracker_ok.updates), prev_writes)
+
+    def test_push_cleanup_strips_stale_labels_strictly_for_closing_keywords_idempotently(self) -> None:
+        self.assertEqual(
+            extract_closing_issue_numbers(
+                "Closes #30\nFixes: #31\nResolves acme/demo#32\nRefs #33\nPart of #34\nSee #35\n```\nCloses #99\n```",
+                github_repo="acme/demo",
+            ),
+            [30, 31, 32],
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            before_sha = _init_git_repo(root)
+            (root / "a.txt").write_text("1\n", encoding="utf-8")
+            _git(root, "add", "a.txt")
+            _git(root, "commit", "-m", "feat: land work\n\nCloses #30\nFixes #31\nRefs #32\nPart of #33")
+            head_sha = _git(root, "rev-parse", "HEAD").stdout.strip()
+
+            tracker = _FakeTracker(
+                {
+                    "30": {
+                        "number": 30,
+                        "state": "closed",
+                        "labels": [
+                            {"name": "pr-open:local"},
+                            {"name": "in-progress:local"},
+                            {"name": "integrated:train"},
+                            {"name": "area:core"},
+                        ],
+                    },
+                    "31": {
+                        "number": 31,
+                        "state": "closed",
+                        "labels": [{"name": "pr-open:remote"}],
+                    },
+                    "32": {
+                        "number": 32,
+                        "state": "open",
+                        "labels": [{"name": "in-progress:local"}],
+                    },
+                    "33": {
+                        "number": 33,
+                        "state": "open",
+                        "labels": [{"name": "pr-open:local"}],
+                    },
+                }
+            )
+            res = cleanup_push_issue_labels(
+                tracker,
+                repo_dir=root,
+                before_sha=before_sha,
+                head_sha=head_sha,
+                github_repo="acme/demo",
+            )
+            self.assertEqual(res["closing_issues"], [30, 31])
+            self.assertEqual([c["issue"] for c in res["cleaned"]], [30, 31])
+            self.assertEqual({x["name"] for x in tracker.issues["30"]["labels"]}, {"area:core"})
+            self.assertEqual(tracker.issues["31"]["labels"], [])
+            # Non-closing Refs/Part of issues MUST remain untouched
+            self.assertEqual({x["name"] for x in tracker.issues["32"]["labels"]}, {"in-progress:local"})
+            self.assertEqual({x["name"] for x in tracker.issues["33"]["labels"]}, {"pr-open:local"})
+
+            # Second run is idempotent (0 writes)
+            writes_before = len(tracker.updates)
+            res2 = cleanup_push_issue_labels(
+                tracker,
+                repo_dir=root,
+                before_sha=before_sha,
+                head_sha=head_sha,
+                github_repo="acme/demo",
+            )
+            self.assertEqual(res2["cleaned"], [])
+            self.assertEqual(res2["already_clean"], [30, 31])
+            self.assertEqual(len(tracker.updates), writes_before)
+
+    def test_lifecycle_workflow_template_security_syntax_and_level3_materialization(self) -> None:
+        self.assertTrue(LIFECYCLE_WORKFLOW_PATH.is_file())
+        text = LIFECYCLE_WORKFLOW_PATH.read_text(encoding="utf-8")
+
+        # Required triggers, non-fork check, github.token, env passing
+        self.assertIn("types: [opened, reopened, edited, synchronize]", text)
+        self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", text)
+        self.assertIn("PR_TITLE: ${{ github.event.pull_request.title }}", text)
+        self.assertIn("PR_BODY: ${{ github.event.pull_request.body }}", text)
+        self.assertIn("GITHUB_TOKEN: ${{ github.token }}", text)
+        self.assertNotIn("secrets.GITHUB_TOKEN", text)
+
+        # Zero `${{ ... }}` interpolation inside ANY `run:` block
+        lines = text.splitlines()
+        run_blocks: List[str] = []
+        i = 0
+        while i < len(lines):
+            stripped = lines[i].lstrip(" ")
+            indent = len(lines[i]) - len(stripped)
+            if re.match(r"^(?:-\s+)?run:\s*\|$", stripped):
+                i += 1
+                block_lines: List[str] = []
+                block_indent: Optional[int] = None
+                while i < len(lines):
+                    cur = lines[i]
+                    cur_stripped = cur.lstrip(" ")
+                    cur_indent = len(cur) - len(cur_stripped)
+                    if cur_stripped and cur_indent <= indent:
+                        break
+                    if cur_stripped and block_indent is None:
+                        block_indent = cur_indent
+                    if "${{" in cur:
+                        self.fail(f"Unsafe ${{{{ ... }}}} interpolation in run: block at line {i + 1}: {cur}")
+                    block_lines.append(cur[block_indent:] if block_indent and len(cur) >= block_indent else cur_stripped)
+                    i += 1
+                run_blocks.append("\n".join(block_lines))
+                continue
+            i += 1
+
+        self.assertEqual(len(run_blocks), 2)
+        for idx, script in enumerate(run_blocks):
+            chk = subprocess.run(
+                ["bash", "-n", "-c", script],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10.0,
+            )
+            self.assertEqual(chk.returncode, 0, f"run block {idx} syntax error: {chk.stderr}")
+
+        # Push cleanup block early-skips cleanly on zero SHA
+        with tempfile.TemporaryDirectory() as td:
+            skip_proc = subprocess.run(
+                ["bash", "-c", run_blocks[1]],
+                cwd=td,
+                env={
+                    **os.environ,
+                    "BEFORE_SHA": "0" * 40,
+                    "HEAD_SHA": "1" * 40,
+                    "RULE0_DIR": ".rule0",
+                    "RULE0_REF": "v1.3.0",
+                    "GITHUB_REPO": "acme/demo",
+                },
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10.0,
+            )
+            self.assertEqual(skip_proc.returncode, 0, skip_proc.stderr)
+            self.assertIn("Skipping label cleanup", skip_proc.stdout)
+
+        # Level-3 asset materialization syncs rule0-issue-lifecycle.yml and Level-1 downgrade cleans it
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            cli.materialize_assets(root, level=3, assets_root=REPO_ROOT)
+            synced_wf = root / ".agents" / "rule0" / "enforcement" / "github-actions" / "rule0-issue-lifecycle.yml"
+            self.assertTrue(synced_wf.is_file())
+            cli.materialize_assets(root, level=1, assets_root=REPO_ROOT)
+            self.assertFalse(synced_wf.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
