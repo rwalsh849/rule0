@@ -701,7 +701,7 @@ def build_scorecard(
     s4_escapes = 0
     s4_graduated = 0
     feat_count = 0
-    for idx, c in enumerate(commits):
+    for c in commits:
         in_win = win_start <= c["ts"] <= now_ts
         if in_win and c["ctype"] == "feat":
             feat_count += 1
