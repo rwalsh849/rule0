@@ -709,6 +709,134 @@ def build_process_drift_inventory(
     }
 
 
+_ADVICE_PRIORITY_TABLE: Dict[str, Tuple[int, str]] = {
+    "exemption_inventory_parse_error": (10, "high"),
+    "rule0_plugin_load_error": (11, "high"),
+    "missing_rule0_config": (12, "high"),
+    "configure_scan_dirs": (13, "high"),
+    "disabled_core_guard": (14, "high"),
+    "bare_rule0_ok_exemption": (15, "high"),
+    "dockerignore_airgap": (16, "high"),
+    "agents_md_bloat": (20, "high"),
+    "sdid_spec_index_bloat": (21, "high"),
+    "sdid_leaf_doc_bloat": (22, "high"),
+    "pre_merge_cold_audit": (24, "high"),
+    "ratchet_tighten": (25, "high"),
+    "stagnant_ratchet_cap": (26, "high"),
+    "test_timing_audit": (30, "medium"),
+    "test_audit_mutation_workers": (32, "medium"),
+    "sdid_module_coverage": (33, "medium"),
+    "sdid_unspecd_graph_nodes": (34, "medium"),
+    "sdid_ledger_verify": (35, "medium"),
+    "unsafe_path_strip_guard": (36, "medium"),
+    "polyglot_extensibility": (38, "medium"),
+    "clustered_exemption_harvest": (39, "medium"),
+    "ledger_markdown_summary": (42, "low"),
+    "poweruser_config_migration": (45, "low"),
+}
+_VALID_ADVICE_PRIORITIES: frozenset[str] = frozenset({"high", "medium", "low"})
+
+
+def _normalize_advice_priority(rec: Dict[str, Any]) -> Dict[str, Any]:
+    """Ensure every recommendation carries deterministic `priority` and `priority_rank` metadata."""
+    out = dict(rec)
+    raw_rank = out.get("priority_rank")
+    raw_prio = out.get("priority")
+    has_valid_rank = isinstance(raw_rank, int) and not isinstance(raw_rank, bool) and raw_rank >= 1
+    has_valid_prio = isinstance(raw_prio, str) and raw_prio in _VALID_ADVICE_PRIORITIES
+    if not (has_valid_rank and has_valid_prio):
+        rec_id = str(out.get("id") or "")
+        if rec_id in _ADVICE_PRIORITY_TABLE:
+            def_rank, def_prio = _ADVICE_PRIORITY_TABLE[rec_id]
+        else:
+            lvl = out.get("level")
+            if isinstance(lvl, int) and not isinstance(lvl, bool) and lvl >= 3:
+                def_rank, def_prio = (44, "low")
+            elif isinstance(lvl, int) and not isinstance(lvl, bool) and lvl == 2:
+                def_rank, def_prio = (37, "medium")
+            else:
+                def_rank, def_prio = (35, "medium")
+        if not has_valid_rank:
+            out["priority_rank"] = def_rank
+        if not has_valid_prio:
+            out["priority"] = def_prio
+    return out
+
+
+def _count_unsafe_path_strip_calls(root: Path, cfg: ProjectConfig) -> int:
+    """Count `.lstrip`/`.strip` calls with `.` and `/` or `\\` across scanned Python files."""
+    skip_dirs = set(cfg.rule0.skip_dirs)
+    seen: Set[Path] = set()
+    hits = 0
+    for rel_dir in cfg.rule0.scan_dirs:
+        base = (root / rel_dir).resolve()
+        if not base.is_dir() or not base.is_relative_to(root):
+            continue
+        for fp in walk_py_files(base, skip_dirs):
+            rfp = fp.resolve()
+            if rfp in seen or not rfp.is_relative_to(root):
+                continue
+            seen.add(rfp)
+            try:
+                source = rfp.read_text(encoding="utf-8-sig")
+                tree = ast.parse(source, filename=str(rfp))
+            except (OSError, UnicodeDecodeError, SyntaxError):
+                continue
+            lines = source.splitlines()
+            for node in ast.walk(tree):
+                if (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr in ("lstrip", "strip")
+                    and len(node.args) == 1
+                    and not node.keywords
+                    and isinstance(node.args[0], ast.Constant)
+                    and isinstance(node.args[0].value, str)
+                    and "." in node.args[0].value
+                    and ("/" in node.args[0].value or "\\" in node.args[0].value)
+                ):
+                    ln = lines[node.lineno - 1] if 0 < node.lineno <= len(lines) else ""
+                    if not (DIRECTIVE_RULE0_OK_RE.search(ln) or COMBINED_LINTER_RULE0_OK_RE.search(ln)):
+                        hits += 1
+    return hits
+
+
+def _has_review_pack_workflow(root: Path) -> bool:
+    wf_dir = root / ".github" / "workflows"
+    if not wf_dir.is_dir():
+        return False
+    for fp in sorted(wf_dir.iterdir()):
+        if not fp.is_file() or fp.suffix.lower() not in (".yml", ".yaml"):
+            continue
+        if is_link_or_junction(fp):
+            continue
+        try:
+            text = fp.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if "review-pack" in text or "review_pack" in text:
+            return True
+    return False
+
+
+def _collect_legacy_poweruser_top_level_keys(cfg: ProjectConfig) -> List[str]:
+    """Return sorted `<section>.<key>` entries for legacy top-level Level-3 keys present in the manifest."""
+    if cfg.config_path is None or not cfg.config_path.is_file():
+        return []
+    raw_doc = json.loads(cfg.config_path.read_text(encoding="utf-8"))
+    if not isinstance(raw_doc, dict):
+        return []
+    found: List[str] = []
+    for sec_name, sec_obj in (("queue", cfg.queue), ("train", cfg.train), ("worktree", cfg.worktree)):
+        raw_sec = raw_doc.get(sec_name)
+        if not isinstance(raw_sec, dict) or not sec_obj.extra:
+            continue
+        for key in sorted(sec_obj.extra):
+            if key in raw_sec:
+                found.append(f"{sec_name}.{key}")
+    return found
+
+
 def build_adoption_advice(
     repo_root: Path,
     *,
@@ -815,19 +943,19 @@ def build_adoption_advice(
             }
         )
 
-    # 8. Unit-test timing bloat & inefficiency audit
+    # 8. Unit-test timing bloat, inefficiency & diff micro-mutation worker parallelism
+    test_file_count = 0
+    for rel_td in cfg.test_audit.test_dirs:
+        td_path = (root / rel_td).resolve()
+        if not td_path.is_dir():
+            continue
+        for cur_root, dirs, files in os.walk(td_path):
+            cur_dir = Path(cur_root)
+            dirs[:] = sorted(d for d in dirs if d not in skip_dirs and not is_link_or_junction(cur_dir / d))
+            for fname in files:
+                if fname.startswith("test_") or fname.endswith(("_test.py", ".test.ts", ".test.tsx", ".spec.ts", ".spec.tsx", "_test.go")):
+                    test_file_count += 1
     if cfg.test_audit.max_total_seconds is None and cfg.test_audit.max_test_seconds is None:
-        test_file_count = 0
-        for rel_td in cfg.test_audit.test_dirs:
-            td_path = (root / rel_td).resolve()
-            if not td_path.is_dir():
-                continue
-            for cur_root, dirs, files in os.walk(td_path):
-                cur_dir = Path(cur_root)
-                dirs[:] = sorted(d for d in dirs if d not in skip_dirs and not is_link_or_junction(cur_dir / d))
-                for fname in files:
-                    if fname.startswith("test_") or fname.endswith(("_test.py", ".test.ts", ".test.tsx", ".spec.ts", ".spec.tsx", "_test.go")):
-                        test_file_count += 1
         if test_file_count >= 5:
             recommendations.append(
                 {
@@ -837,6 +965,83 @@ def build_adoption_advice(
                     "suggestion": "Add `test_audit` (`max_total_seconds`, `max_test_seconds`, or `baseline_path`) to `.agents/rule0.json` and run `rule0-test-audit` (`--run-unittest` or polyglot `--junit-xml`) with `--check-static` in CI.",
                 }
             )
+    if cfg.test_audit.mutation_workers == 1 and (
+        test_file_count >= 5
+        or cfg.test_audit.max_total_seconds is not None
+        or cfg.test_audit.max_test_seconds is not None
+    ):
+        recommendations.append(
+            {
+                "id": "test_audit_mutation_workers",
+                "level": 1,
+                "reason": (
+                    f"Diff micro-mutation testing is configured for serial execution (`test_audit.mutation_workers=1`, "
+                    f"{test_file_count} test file(s) discovered)."
+                ),
+                "suggestion": "Set `test_audit.mutation_workers: 4` in `.agents/rule0.json` (or pass `--mutation-workers 4`) to parallelize diff micro-mutation checks.",
+            }
+        )
+
+    # 8b. Opt-in 0-token UnsafePathLstrip AST guard
+    if not r0.check_unsafe_path_strip:
+        unsafe_strip_hits = _count_unsafe_path_strip_calls(root, cfg)
+        if unsafe_strip_hits > 0:
+            recommendations.append(
+                {
+                    "id": "unsafe_path_strip_guard",
+                    "level": 1,
+                    "priority": "high",
+                    "priority_rank": 17,
+                    "reason": (
+                        f"{unsafe_strip_hits} unsafe `.lstrip`/`.strip` path call(s) detected while "
+                        "`rule0.check_unsafe_path_strip` is false."
+                    ),
+                    "suggestion": "Replace `.lstrip('./')`/`.strip('./')` with `.removeprefix('./')` (or `PurePosixPath`) and set `rule0.check_unsafe_path_strip: true`.",
+                    "hit_count": unsafe_strip_hits,
+                }
+            )
+        elif int(baseline.get("total_files_scanned", 0)) >= 5:
+            recommendations.append(
+                {
+                    "id": "unsafe_path_strip_guard",
+                    "level": 1,
+                    "priority": "medium",
+                    "priority_rank": 36,
+                    "reason": "0 unsafe `.lstrip`/`.strip` path calls detected while `rule0.check_unsafe_path_strip` is false.",
+                    "suggestion": "Set `rule0.check_unsafe_path_strip: true` in `.agents/rule0.json` to prevent dot-directory corruption with zero existing debt.",
+                    "hit_count": 0,
+                }
+            )
+
+    # 8c. Opt-in risk-triggered Pre-Merge Diff-Scoped Cold Audit (`#289`)
+    if r0.cold_audit_policy == "off" and (
+        (root / r0.domain_probes_doc).is_file()
+        or _has_review_pack_workflow(root)
+        or int(baseline.get("total_files_scanned", 0)) >= 10
+    ):
+        recommendations.append(
+            {
+                "id": "pre_merge_cold_audit",
+                "level": 2,
+                "reason": "Risk-triggered pre-merge Diff-Scoped Cold Audit (`rule0.cold_audit_policy`) is 'off'.",
+                "suggestion": "Set `rule0.cold_audit_policy: \"advise\"` (or `\"enforce\"` with `rule0.cold_audit_min_prod_loc` / `rule0.cold_audit_trigger_globs`) to catch high-risk PR defects before merge.",
+            }
+        )
+
+    # 8d. Legacy top-level Level-3 queue/train/worktree migration under `plugins.poweruser` (`#286`)
+    legacy_pu_keys = _collect_legacy_poweruser_top_level_keys(cfg)
+    if legacy_pu_keys:
+        preview = ", ".join(legacy_pu_keys[:5])
+        suffix = f" (+{len(legacy_pu_keys) - 5} more)" if len(legacy_pu_keys) > 5 else ""
+        recommendations.append(
+            {
+                "id": "poweruser_config_migration",
+                "level": 3,
+                "reason": f"Legacy top-level Level-3 config key(s) present: {preview}{suffix}.",
+                "suggestion": "Migrate Level-3 `queue`/`train`/`worktree` keys under `plugins.poweruser.{queue,train,worktree}` in `.agents/rule0.json`.",
+                "legacy_keys": legacy_pu_keys,
+            }
+        )
 
     # 9. Process drift & exemption harvest inventory (DEC-023, metadata-only)
     drift = build_process_drift_inventory(root, config=cfg, baseline=baseline)
@@ -909,9 +1114,18 @@ def build_adoption_advice(
             }
         )
 
+    normalized_recs = [_normalize_advice_priority(rec) for rec in recommendations]
+    normalized_recs.sort(
+        key=lambda rec: (
+            int(rec["priority_rank"]),
+            int(rec.get("level", 2)),
+            str(rec.get("id", "")),
+        )
+    )
+
     return {
         "repo_root": str(root),
-        "recommendation_count": len(recommendations),
-        "recommendations": recommendations,
+        "recommendation_count": len(normalized_recs),
+        "recommendations": normalized_recs,
         "process_drift": drift,
     }

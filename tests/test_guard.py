@@ -3183,6 +3183,145 @@ class TestRule0GuardDualProfile(unittest.TestCase):
                     viols_same_pr_cap,
                 )
 
+    def test_advise_lists_all_opt_in_capabilities_in_deterministic_priority_order(self) -> None:
+        """Issue #294: --advise surfaces all applicable opt-in capabilities + plugins sorted by priority with zero side effects."""
+        from rule0.plugins import Rule0Plugin, register_builtin_plugin_factory, unregister_builtin_plugin_factory
+
+        # 1. skills/upgrade-rule0/SKILL.md removes the "at most 3" cap
+        skill_text = (Path(__file__).resolve().parent.parent / "skills" / "upgrade-rule0" / "SKILL.md").read_text(
+            encoding="utf-8"
+        )
+        self.assertNotIn("at most **3", skill_text.lower())
+        self.assertNotIn("at most 3", skill_text.lower())
+        self.assertIn("priority order", skill_text.lower())
+
+        class _StubAdvisePlugin(Rule0Plugin):
+            name = "stub_advise_294"
+
+            def on_advise(self, repo_root: Path, config: object) -> list[dict[str, object]]:
+                return [
+                    {
+                        "id": "plugin_low_hint",
+                        "level": 3,
+                        "priority": "low",
+                        "priority_rank": 48,
+                        "reason": "Optional plugin hygiene hint.",
+                        "suggestion": "Enable optional plugin hygiene flag.",
+                    },
+                    {
+                        "id": "plugin_high_safety",
+                        "level": 2,
+                        "priority": "high",
+                        "priority_rank": 18,
+                        "reason": "High-priority plugin safety check disabled.",
+                        "suggestion": "Enable plugin safety gate.",
+                    },
+                ]
+
+        register_builtin_plugin_factory("stub_advise_294", _StubAdvisePlugin)
+        try:
+            for profile, src_dir in (("profile_a", "src"), ("profile_b", "backend/app")):
+                with self.subTest(profile=profile), tempfile.TemporaryDirectory() as td:
+                    root = Path(td).resolve()
+                    (root / ".agents").mkdir()
+                    (root / src_dir).mkdir(parents=True)
+                    (root / "tests").mkdir()
+                    (root / "docs" / "agents").mkdir(parents=True)
+                    (root / "docs" / "agents" / "DOMAIN_PROBES.md").write_text("# Probes\n", encoding="utf-8")
+                    (root / "Dockerfile").write_text("FROM python:3.12-slim\n", encoding="utf-8")
+                    (root / src_dir / "paths.py").write_text(
+                        "def norm(p: str) -> str:\n    return p.lstrip('./')\n",
+                        encoding="utf-8",
+                    )
+                    for i in range(5):
+                        (root / "tests" / f"test_mod_{i}.py").write_text("assert True\n", encoding="utf-8")
+
+                    cfg_file = root / ".agents" / "rule0.json"
+                    orig_cfg_text = (
+                        json.dumps(
+                            {
+                                "schema_version": "1.0",
+                                "repo_name": f"advise-294-{profile}",
+                                "rule0": {
+                                    "scan_dirs": [src_dir],
+                                    "strict_src_dirs": [src_dir],
+                                },
+                                "queue": {
+                                    "integration_branch": "integrate/train",
+                                    "drift_cap_prs": 10,
+                                },
+                                "train": {
+                                    "base_branch": "integrate/train",
+                                    "compileall_targets": [src_dir],
+                                },
+                                "test_audit": {
+                                    "test_dirs": ["tests"],
+                                    "max_total_seconds": 60.0,
+                                },
+                            },
+                            indent=2,
+                        )
+                        + "\n"
+                    )
+                    cfg_file.write_text(orig_cfg_text, encoding="utf-8")
+
+                    buf_json = io.StringIO()
+                    with redirect_stdout(buf_json):
+                        rc = guard_main(["--repo-root", str(root), "--advise", "--json"])
+                    self.assertEqual(rc, 0)
+                    payload = json.loads(buf_json.getvalue())
+                    recs = payload["recommendations"]
+                    ids = [r["id"] for r in recs]
+
+                    # All applicable disabled opt-in capabilities + plugins are present (>3 items, no cap)
+                    self.assertGreaterEqual(len(recs), 6)
+                    for expected_id in (
+                        "dockerignore_airgap",
+                        "unsafe_path_strip_guard",
+                        "plugin_high_safety",
+                        "pre_merge_cold_audit",
+                        "test_audit_mutation_workers",
+                        "poweruser_config_migration",
+                        "plugin_low_hint",
+                    ):
+                        self.assertIn(expected_id, ids, ids)
+
+                    # Every recommendation carries valid priority metadata and is strictly sorted
+                    sort_keys = [(r["priority_rank"], r["level"], r["id"]) for r in recs]
+                    self.assertEqual(sort_keys, sorted(sort_keys))
+                    for r in recs:
+                        self.assertIn(r["priority"], ("high", "medium", "low"))
+                        self.assertIsInstance(r["priority_rank"], int)
+                    self.assertLess(ids.index("unsafe_path_strip_guard"), ids.index("pre_merge_cold_audit"))
+                    self.assertLess(ids.index("plugin_high_safety"), ids.index("test_audit_mutation_workers"))
+                    self.assertLess(ids.index("test_audit_mutation_workers"), ids.index("poweruser_config_migration"))
+                    self.assertLess(ids.index("poweruser_config_migration"), ids.index("plugin_low_hint"))
+
+                    # Human-readable CLI output shows priority labels and all items
+                    buf_txt = io.StringIO()
+                    with redirect_stdout(buf_txt):
+                        rc_txt = guard_main(["--repo-root", str(root), "--advise"])
+                    self.assertEqual(rc_txt, 0)
+                    txt = buf_txt.getvalue()
+                    self.assertIn("[P:HIGH |", txt)
+                    self.assertIn("[P:MEDIUM |", txt)
+                    self.assertIn("[P:LOW |", txt)
+                    self.assertIn("poweruser_config_migration", txt)
+
+                    # Zero auto-enable side effects on .agents/rule0.json
+                    self.assertEqual(cfg_file.read_text(encoding="utf-8"), orig_cfg_text)
+
+                    # Clean 0-hit repo with >=5 files emits unsafe_path_strip_guard at medium priority (rank 36)
+                    (root / src_dir / "paths.py").write_text("def norm(p: str) -> str:\n    return p.removeprefix('./')\n", encoding="utf-8")
+                    for j in range(4):
+                        (root / src_dir / f"extra_{j}.py").write_text(f"VAL = {j}\n", encoding="utf-8")
+                    recs_clean = build_adoption_advice(root)["recommendations"]
+                    strip_rec = next(r for r in recs_clean if r["id"] == "unsafe_path_strip_guard")
+                    self.assertEqual(strip_rec["priority"], "medium")
+                    self.assertEqual(strip_rec["hit_count"], 0)
+        finally:
+            unregister_builtin_plugin_factory("stub_advise_294")
+
 
 if __name__ == "__main__":
     unittest.main()

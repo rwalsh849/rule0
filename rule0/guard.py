@@ -1287,7 +1287,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         else:
             print(f"Adoption recommendations ({advice['recommendation_count']}) for {root}:")
             for rec in advice["recommendations"]:
-                print(f"  - [Level {rec['level']} / {rec['id']}] {rec['reason']} -> {rec['suggestion']}")
+                prio = str(rec.get("priority", "medium")).upper()
+                print(f"  - [P:{prio} | Level {rec['level']} / {rec['id']}] {rec['reason']} -> {rec['suggestion']}")
         if drift_parse_errors > 0:
             if not args.json:
                 print(
