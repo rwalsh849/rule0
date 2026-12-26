@@ -957,7 +957,29 @@ class TestEndToEndSubprocessOverlayDualProfiles(unittest.TestCase):
                     )
                 self.assertIn("ran 0 tests", str(cm_zero.exception).lower())
 
-                # 7. Real end-to-end pytest execution when pytest is installed in this interpreter
+                # 7. Cold-audit P1 regression: @unittest.mock.patch on TestCase method MUST stay unittest (not pytest!)
+                (root / "tests" / "test_patched_unit.py").write_text(
+                    "import unittest\n"
+                    "from unittest import mock\n\n"
+                    "class TestPatched(unittest.TestCase):\n"
+                    "    @mock.patch('os.getcwd', return_value='/tmp')\n"
+                    "    def test_with_patch(self, mock_cwd) -> None:\n"
+                    "        self.assertEqual(mock_cwd(), '/tmp')\n",
+                    encoding="utf-8",
+                )
+                with mock.patch.object(gtm, "_is_pytest_available", return_value=False):
+                    cmd_patch, _src_patch = select_mutation_test_command(
+                        root,
+                        rel_posix="src/thermal.py",
+                        merge_base=mb,
+                        cfg=cfg_clean,
+                        test_dirs=("tests",),
+                        explicit_pattern="test_patched_*.py",
+                    )
+                self.assertEqual(cmd_patch[:4], [sys.executable, "-B", "-m", "unittest"])
+                self.assertIn("tests/test_patched_unit.py", cmd_patch)
+
+                # 8. Real end-to-end pytest execution when pytest is installed in this interpreter
                 if gtm._is_pytest_available():
                     rep_pt = audit_diff_mutations(root, base_ref="main", config=cfg_clean, min_mutation_score=1.0)
                     self.assertTrue(rep_pt["ok"], rep_pt["violations"])

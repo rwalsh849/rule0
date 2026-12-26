@@ -2,6 +2,37 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
+## 1.6.0 (2026-12-25)
+
+Single-repo Engineering Goodness Scorecard (`rule0 scorecard` + `Rule0Plugin.on_scorecard()`), job-level CI disaggregation & weekly scorecard digest workflow template, AST-aware pytest mutation test runner (`test_audit.runner`), and opt-in code-diff test enforcement (`test_audit.code_diff_test_policy`).
+
+### Added
+- **Engineering Goodness Scorecard & Plugin Seam (`rule0/scorecard.py`, `rule0/plugins.py`, `rule0/cli.py`, `pyproject.toml`, `tests/test_scorecard.py` — PR #269, closes #268; PR #273, closes #272):**
+  - Added pure-stdlib, read-only `rule0 scorecard` / `rule0-scorecard` (`--window-days`, `--offline`, `--json`, `--markdown`, strictly tagged `"human_diagnostic_only": true` per `DEC-023`) and `Rule0Plugin.on_scorecard()` / `run_plugin_scorecard()`.
+  - Computes Fault Slippage Analysis (`S0–S5`, Left-Shift Index, Escape Rate / 10 features, Defense-Ladder Graduation Rate), strictly right-censored `3d / 7d / 14d` `--unified=0` diff-hunk Code Survival / Code Redos (all vs. non-refactor) + `7d / 14d` system turnover, friction retries & autonomy hours, Design-to-Prod lead time (`T_design`, `T_verify` CI vs. human wait & Tier 0/1/2, `T_ship`), gated hygiene paired with ungated bloat canaries (`P90` file LOC, `>500`/`>1000` LOC), job-level disaggregated `app_CI` vs. `rule0_CI` + `top_failing_jobs`, within-window tested-vs-untested stratification, and Governance ROI Over-Governance / Bureaucracy Alarms.
+  - Added optional read-only scheduled workflow template `enforcement/github-actions/rule0-scorecard-weekly.yml` (Monday `cron` + `workflow_dispatch`, never runs on `pull_request`) that updates a single rolling GitHub Issue (`label: scorecard`), plus optional advisory pointer in `skills/session-shutdown-check/SKILL.md`.
+- **Opt-In Code-Diff Test Policy (`rule0/config.py`, `rule0/_guard_test_quality.py`, `rule0/guard.py`, `rule0/_review_pillars.py`, `rule0/_review_render.py`, `rule0/review_pack.py`, `spec/schemas/{rule0_config,review_receipt}.schema.json`, `tests/test_code_diff_test_policy.py` — PR #274):**
+  - Added `test_audit.code_diff_test_policy` (`"off"` default | `"advise"` | `"enforce"`) and `test_audit.code_diff_test_exempt_globs`.
+  - `"advise"` surfaces `untested_code_diff` hotspots in `rule0 review-pack` Pillar 2 and routes PRs to at least Tier 1 without blocking local hooks.
+  - `"enforce"` fails closed with `[Diff MissingTests]` in `rule0 guard --check-diff`, `pre-commit`, `rule0 verify`, and `rule0 review-pack` Pillar 2 (Tier 2) whenever governed code files under `scan_dirs` / `strict_src_dirs` (including research/probe directories when listed in `scan_dirs`) change with zero test updates, while honoring docs/spec-only diffs, `code_diff_test_exempt_globs`, and real comment `# rule0-ok: <reason>` / `// rule0-ok: <reason>` escape hatches.
+
+### Fixed
+- **AST-Aware Pytest Target Detection in Diff Micro-Mutation (`rule0/_guard_test_mutation.py`, `rule0/config.py`, `spec/schemas/rule0_config.schema.json`, `tests/test_test_audit_mutation.py` — PR #271, closes #270):**
+  - Added `test_audit.runner` (`"auto"` default | `"unittest"` | `"pytest"`) and AST classification distinguishing bare top-level `def test_*` functions, plain pytest `Test*` classes, and `@pytest.mark.*` methods from `unittest.TestCase` classes (including `@unittest.mock.patch`-decorated methods and `*TestCase` subclasses).
+  - Preserves `file.py::func` pytest node IDs under `python -B -m pytest -q` (eliminating `TypeError: returned None, not a test` crashes under `unittest`), keeps `python -B -m unittest` zero-dependency for pure `unittest` suites, fails closed if pytest-only targets are selected without `pytest` installed or under `runner="unittest"`, and fails closed if a `unittest` baseline exits `0` with `Ran 0 tests`.
+- **Pre-Release Zero-Context Cold-Audit Hardening (`rule0/_guard_test_mutation.py`, `rule0/_guard_test_quality.py`, `rule0/scorecard.py`, `enforcement/github-actions/rule0-scorecard-weekly.yml`):**
+  - Prevented `@unittest.mock.patch` positional mock parameters on `unittest.TestCase` methods from being misclassified as pytest fixtures.
+  - Hardened `code_diff_test_policy` against Git error fail-open, `--staged` unstaged working-tree bypass, post-resolve symlink checks, dot-directory `.lstrip("./")` stripping, and string-literal `# rule0-ok:` spoofing.
+  - Ordered `rule0 scorecard` PR-title refactor enrichment and `as_of_ts` filtering ahead of hunk-survival calculation, switched `git log` delimiters to `\x1f`/`\x1e`, excluded non-code fixture files from `test_loc`, caught `ConfigError` cleanly in CLI, and hardened `rule0-scorecard-weekly.yml` submodule fail-closed checks + `--no-deps`.
+
+### Upgrade Notes
+- **100% backwards-compatible minor release (`1.5.2` → `1.6.0`):**
+  - `test_audit.code_diff_test_policy` defaults to `"off"` and `test_audit.runner` defaults to `"auto"` (keeping pure `unittest.TestCase` suites on `python -B -m unittest` unchanged while automatically fixing pytest-style `verification_tests` targets).
+  - Upgrade via `pip install -U "rule0==1.6.0" && rule0 sync --repo-root . --show-upgrade-notes` (or `pip install -U "rule0[sdid]==1.6.0" "rule0-sdid>=0.8.0"`, or `git -C .rule0 checkout v1.6.0`).
+  - **Opting into new capabilities:**
+    - Run `rule0 scorecard --repo-root . --window-days 30` (or copy `enforcement/github-actions/rule0-scorecard-weekly.yml` into `.github/workflows/` for a weekly rolling GitHub Issue digest).
+    - Set `"test_audit": {"code_diff_test_policy": "advise"}` (review-pack Tier 1 visibility) or `"enforce"` (strict fail-closed diff gate across `scan_dirs`) in `.agents/rule0.json`.
+
 ## 1.5.2 (2026-12-25)
 
 - **Allow Optional `pillar_design.external_contracts` in PR Review Receipts & Add `plugins.sdid` Config Hint (`rule0/_review_render.py`, `spec/schemas/review_receipt.schema.json`, `rule0/review_pack.py`, `rule0/config.py`, `tests/test_plugins.py`, `tests/test_review_pack.py` — PR #266, closes #265):**
