@@ -2,10 +2,11 @@
 
 > **Stop yelling at your LLM.** Turn recurring agent failure modes into zero-dependency, fail-closed mechanical checks instead of louder prose.
 
-Standalone, harness-agnostic **mechanical guardrails for AI coding agents** — pure-stdlib AST/diff/test/hook enforcement, commit-bound PR review receipts (`review-pack`), extensible `Rule0Plugin` seam, and optional Level-3 multi-worker SDLC tooling (`queue`, `train`, `worktree`).
+Standalone, harness-agnostic **mechanical guardrails for AI coding agents** — pure-stdlib AST/diff/test/hook enforcement, commit-bound PR review receipts (`review-pack`), single-repo engineering scorecards (`scorecard`), and extensible `Rule0Plugin` seam (optional Level-3 multi-worker SDLC `queue`/`train`/`worktree`/`bootstrap` and subagent telemetry/routing live in [`rwalsh849/rule0-poweruser`](https://github.com/rwalsh849/rule0-poweruser)).
 
-> **Looking for SDID (`spec/`), Twin-Loop Design Development, Experiment Ledger (`ledger`), or Split-Audit (`split-audit`)?**
-> Starting in **`rule0 v1.x`**, Spec-Driven Iterative Development (SDID), governed evaluation contracts (`EVAL-*`), experiment ledgers, and split-leakage auditing live in their dedicated companion repository: **[`rwalsh849/rule0-sdid`](https://github.com/rwalsh849/rule0-sdid)** (`pip install "rule0[sdid]"` or `pip install rule0-sdid`, or mount `.sdid` submodule). When both are installed, `sdid` automatically registers into `rule0` via the `rule0.plugins` entry point (zero manual wiring). See [Where SDID Went & Pairing with `rwalsh849/rule0-sdid`](#where-did-sdid-experiment-ledger--split-audit-go--rwalsh849rule0-sdid) and [Upgrading to `v1.6.1`](#upgrading-to-v161) below.
+> **Companion Repositories:**
+> - **SDID (`spec/`), Twin-Loop Design Development, Experiment Ledger (`ledger`), & Split-Audit (`split-audit`):** [`rwalsh849/rule0-sdid`](https://github.com/rwalsh849/rule0-sdid) (`pip install "rule0[sdid]"`).
+> - **Level-3 Multi-Worker SDLC (`queue`, `train`, `worktree`, `bootstrap`), Antigravity `quota-audit`, Multi-Model Effort Benchmarks (`benchmarks/`), & Continuous SQLite Subagent Telemetry/Routing:** [`rwalsh849/rule0-poweruser`](https://github.com/rwalsh849/rule0-poweruser) (`pip install "rule0[poweruser]"`). Both companion packages automatically register into `rule0` via the `rule0.plugins` entry point. See [Upgrading to `v1.6.1`](#upgrading-to-v161) below.
 
 ## Why This Project Exists
 
@@ -19,7 +20,7 @@ Every `.agents/rule0.json` section and CLI in `rule0/` is independent — adopt 
 | :--- | :--- | :--- |
 | **Level 1 — Code Guard & Hooks** | `rule0 verify` / `rule0 guard --check-diff` + Git hooks/CI (+ optional `extra_check_commands` for `tsc`/`eslint`/`golangci-lint`/`clippy`) + compact `AGENTS.md` | No `review-pack`, no `sdid`, no `queue`/`train` |
 | **Level 2 — + Audits, Review Pack & Optional `sdid`** | Add `rule0 review-pack`, `docs/agents/DOMAIN_PROBES.md`, `looking-for-trouble` — and optionally install [`rwalsh849/rule0-sdid`](https://github.com/rwalsh849/rule0-sdid) for `spec/` (Twin-Loop SDID) & experiment ledgers | No multi-worker `queue`/`train` |
-| **Level 3 — + Multi-Worker Queue & Train** | Add `rule0/queue.py` (`github`, `local`, or `custom` tracker via `tracker.py`), `train.py`, and `worktree.py` | Only needed for parallel/remote workers |
+| **Level 3 — + Multi-Worker Queue, Train & Subagent Optimization** | Install [`rwalsh849/rule0-poweruser`](https://github.com/rwalsh849/rule0-poweruser) (`pip install "rule0[poweruser]"`) for `poweruser queue`, `poweruser train`, `poweruser worktree`, `poweruser bootstrap`, `poweruser quota-audit`, and SQLite subagent telemetry/routing | Only needed for parallel/remote workers or subagent optimization |
 
 Any single CLI (`guard.py`, `test_audit.py`, `review_pack.py`, `queue.py`) also runs standalone.
 
@@ -50,11 +51,8 @@ Any single CLI (`guard.py`, `test_audit.py`, `review_pack.py`, `queue.py`) also 
 | **Level 1** | `test_audit.py` | Unit-test timing budgets, JUnit XML ingestion, baseline ratchet, diff-affected selection, micro-mutation, static anti-patterns |
 | **Level 2** | `review_pack.py` | Commit-bound PR review receipt (`review-pack` / `pr-receipt`, `--verify-receipt`), Pillar 2 testing/hotspots & Tier 0/1/2 risk routing (plugins contribute Pillar 1/3) |
 | **Level 2** | `scorecard.py` | Read-only single-repo engineering goodness scorecard (`rule0 scorecard`: Fault Slippage S0–S5, 3d/7d/14d hunk code survival, effort/leverage, Design-to-Prod lead time, gated vs. ungated canaries, Governance ROI; plugins contribute SDID Design Survival via `on_scorecard`) |
-| **Level 3** | `tracker.py` | Normalized `IssueRecord` & `IssueTrackerBackend` protocol (`github`, `local`, `custom`) |
-| **Level 3** | `queue.py` | Multi-worker issue queue, file-overlap locking, `blocked_by` DAG enforcement |
-| **Level 3** | `train.py` | Rolling `--no-ff` PR/MR integration train sweep with drift cap & rollback |
-| **Level 3** | `worktree.py` | Dry-run-first, symlink/junction-safe Git worktree cleanup |
-| **Level 3** | `bootstrap.py` | Optional `SessionStart` worktree status emitter & opt-in safe sync |
+
+*(Level-3 multi-worker SDLC modules — `tracker`, `queue`, `train`, `worktree`, `bootstrap`, `quota-audit` — plus multi-model effort benchmarks and continuous SQLite subagent telemetry/routing now live in [`rwalsh849/rule0-poweruser`](https://github.com/rwalsh849/rule0-poweruser).)*
 
 ## Where Did SDID, Experiment Ledger & Split-Audit Go? → [`rwalsh849/rule0-sdid`](https://github.com/rwalsh849/rule0-sdid)
 
@@ -138,15 +136,15 @@ See [`HARNESS_INTEGRATION.md`](https://github.com/rwalsh849/rule0/blob/v1.6.1/HA
 | Run a proactive codebase / live-system audit | [`skills/looking-for-trouble/SKILL.md`](https://github.com/rwalsh849/rule0/blob/v1.6.1/skills/looking-for-trouble/SKILL.md) |
 | Run a read-only process drift & exemption harvest retro | [`skills/process-drift-audit/SKILL.md`](https://github.com/rwalsh849/rule0/blob/v1.6.1/skills/process-drift-audit/SKILL.md) + `rule0 guard --advise --json` + `rule0 stats --json` |
 | Author/validate `spec/` (SDID) or experiment ledgers | [`rwalsh849/rule0-sdid`](https://github.com/rwalsh849/rule0-sdid) (`sdid spec --check`, `sdid ledger`, `sdid split-audit`) |
-| Run a pre-close audit (`ssc`) or tear down a worktree (`ctw`) | [`skills/session-shutdown-check/SKILL.md`](https://github.com/rwalsh849/rule0/blob/v1.6.1/skills/session-shutdown-check/SKILL.md) / [`skills/close-the-worktree/SKILL.md`](https://github.com/rwalsh849/rule0/blob/v1.6.1/skills/close-the-worktree/SKILL.md) |
+| Run a pre-close audit (`ssc`) or tear down a worktree (`ctw`) | [`skills/session-shutdown-check/SKILL.md`](https://github.com/rwalsh849/rule0/blob/v1.6.1/skills/session-shutdown-check/SKILL.md) / [`rwalsh849/rule0-poweruser`](https://github.com/rwalsh849/rule0-poweruser) (`close-the-worktree`) |
 | Prepare an audience-calibrated technical deck or visuals | [`skills/presentation-prep/SKILL.md`](https://github.com/rwalsh849/rule0/blob/v1.6.1/skills/presentation-prep/SKILL.md) |
 
 ## Layout
 
-- `rule0/` — Pure-stdlib Python `>= 3.12` package (`cli.py`, `config.py`, `plugins.py`, `hook_python.py`, `guard.py`, `test_audit.py`, `review_pack.py`, `scorecard.py`, `tracker.py`, `queue.py`, `train.py`, `worktree.py`, `bootstrap.py`).
+- `rule0/` — Pure-stdlib Python `>= 3.12` package (`cli.py`, `config.py`, `plugins.py`, `hook_python.py`, `guard.py`, `test_audit.py`, `review_pack.py`, `scorecard.py`). *(Level-3 `tracker`, `queue`, `train`, `worktree`, `bootstrap`, `quota-audit`, `benchmarks/`, and SQLite subagent telemetry/routing live in [`rwalsh849/rule0-poweruser`](https://github.com/rwalsh849/rule0-poweruser).)*
 - `spec/` — `rule0`'s own clean-room specification dogfooded via companion [`rwalsh849/rule0-sdid`](https://github.com/rwalsh849/rule0-sdid) (`architecture/system_graph.json`, `schemas/`, `capabilities/`, `decisions/`, `contracts/`, and compiled `SPEC_INDEX.md` / `spec_graph.json`).
-- `standards/` — Harness-agnostic engineering policies (`RULE0.md`, `GITHUB_WORKFLOW.md`, `LOOKING_FOR_TROUBLE.md`, `WORK_QUEUE_AND_TRAIN.md`, `RELEASE_AND_DEPLOY.md`, `LONG_JOB_MONITORING.md`). *(SDID, Experiment Ledger, ML Hill-Climbing, and Eval standards moved to [`rwalsh849/rule0-sdid`](https://github.com/rwalsh849/rule0-sdid).)*
-- `skills/` — Open Agent Skills (`SKILL.md` with YAML frontmatter, written in capability terms for any harness, including `adopt-rule0`, `upgrade-rule0`, `looking-for-trouble`, `process-drift-audit`, `rule0-diff-audit`, `session-shutdown-check`, `close-the-worktree`, `pr-integration-train`, `work-queue`, and `presentation-prep`).
+- `standards/` — Harness-agnostic engineering policies (`RULE0.md`, `GITHUB_WORKFLOW.md`, `LOOKING_FOR_TROUBLE.md`, `RELEASE_AND_DEPLOY.md`). *(SDID/Ledger standards moved to [`rwalsh849/rule0-sdid`](https://github.com/rwalsh849/rule0-sdid); Level-3 queue/train/monitoring & subagent routing standards moved to [`rwalsh849/rule0-poweruser`](https://github.com/rwalsh849/rule0-poweruser).)*
+- `skills/` — Open Agent Skills (`SKILL.md` with YAML frontmatter, written in capability terms for any harness, including `adopt-rule0`, `upgrade-rule0`, `looking-for-trouble`, `process-drift-audit`, `rule0-diff-audit`, `session-shutdown-check`, and `presentation-prep`). *(Level-3 `work-queue`, `pr-integration-train`, `close-the-worktree`, and `subagent-routing` moved to [`rwalsh849/rule0-poweruser`](https://github.com/rwalsh849/rule0-poweruser).)*
 - `enforcement/` — Portable Git hooks (`pre-commit`, `pre-push`) and reusable GitHub Actions CI, issue-lifecycle & weekly scorecard templates (`rule0-ci.yml`, `rule0-issue-lifecycle.yml`, `rule0-resolve-main.yml`, `rule0-review-pack.yml`, `rule0-scorecard-weekly.yml`).
 - `adapters/antigravity/` — Optional Antigravity plugin bundle, lifecycle hooks (`PreInvocation`/`PreToolUse`/`Stop`), and `/swarm` Mode A orchestration.
 - `examples/` — Starter `.agents/rule0.json` manifests for Level 1 (`examples/minimal/`), single-package (`examples/single-package/`), and monorepo (`examples/monorepo/`) profiles, pure-stdlib custom tracker templates (`examples/trackers/linear_tracker.py`, `examples/trackers/beads_tracker.py`), and Thin-Router `AGENTS.md` templates (`examples/agents-md/minimal-root-AGENTS.md`, `examples/agents-md/level3-sdlc.md`).

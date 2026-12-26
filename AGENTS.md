@@ -2,9 +2,11 @@
 
 > **Adopting `rule0` in another repository?** Do **not** follow the maintainer rules below — follow [`skills/adopt-rule0/SKILL.md`](skills/adopt-rule0/SKILL.md) and [`HARNESS_INTEGRATION.md`](HARNESS_INTEGRATION.md) to mount `.rule0` or install via `pip`, run `--baseline-report`, generate `.agents/rule0.json`, and configure hooks and air-gap exclusions.
 
-This repository is the shared, harness-agnostic foundation for **mechanical Rule 0 guardrails, test auditing, commit-bound PR review receipts, `Rule0Plugin` extensions, and Level-3 SDLC tooling**. Keep this root guide crisp (`< 24,000` bytes).
+This repository is the shared, harness-agnostic foundation for **mechanical Rule 0 guardrails, test auditing, commit-bound PR review receipts, engineering scorecards, and `Rule0Plugin` extensions**. Keep this root guide crisp (`< 24,000` bytes).
 
-> **SDID (`spec/`), Twin-Loop Design Development, Experiment Ledger (`ledger`), and Split-Audit (`split-audit`)** now live in the standalone companion repo [`rwalsh849/rule0-sdid`](https://github.com/rwalsh849/rule0-sdid) and plug into `rule0` automatically via the `rule0.plugins` entry point.
+> **Companion Repositories:**
+> - **SDID (`spec/`), Twin-Loop Design Development, Experiment Ledger (`ledger`), and Split-Audit (`split-audit`)** live in [`rwalsh849/rule0-sdid`](https://github.com/rwalsh849/rule0-sdid).
+> - **Level-3 Multi-Worker SDLC (`queue`, `train`, `worktree`, `bootstrap`), Antigravity `quota-audit`, Multi-Model Effort Benchmarks (`benchmarks/`), and Continuous SQLite Subagent Telemetry/Routing** live in [`rwalsh849/rule0-poweruser`](https://github.com/rwalsh849/rule0-poweruser). Both plug into `rule0` automatically via the `rule0.plugins` entry point.
 
 ## Core Standards
 
@@ -12,10 +14,8 @@ This repository is the shared, harness-agnostic foundation for **mechanical Rule
 - **Self-Spec (`spec/`, dogfooded with `sdid`):** [`spec/SPEC_INDEX.md`](spec/SPEC_INDEX.md) — pull minimal edit context via `sdid spec --repo-root . --context-for <path_or_id>` when `sdid` is installed.
 - **GitHub Workflow, Clickable Links & Human Gates:** [`standards/GITHUB_WORKFLOW.md`](standards/GITHUB_WORKFLOW.md).
 - **Proactive Audits ("Looking for Trouble"):** [`standards/LOOKING_FOR_TROUBLE.md`](standards/LOOKING_FOR_TROUBLE.md) — dogfooded probes in [`docs/agents/DOMAIN_PROBES.md`](docs/agents/DOMAIN_PROBES.md).
-- **Parallel Work Queue & Rolling Integration Train:** [`standards/WORK_QUEUE_AND_TRAIN.md`](standards/WORK_QUEUE_AND_TRAIN.md).
 - **Release, Pre-Prod & Deployment Hygiene:** [`standards/RELEASE_AND_DEPLOY.md`](standards/RELEASE_AND_DEPLOY.md).
 - **Presentation & Technical Deck Prep:** [`skills/presentation-prep/SKILL.md`](skills/presentation-prep/SKILL.md).
-- **Long-Job Active Monitoring:** [`standards/LONG_JOB_MONITORING.md`](standards/LONG_JOB_MONITORING.md).
 
 ## Maintainer Invariants
 

@@ -19,7 +19,11 @@ from typing import Dict, List, Tuple
 import unittest
 from unittest import mock
 
-from rule0 import guard, queue, test_audit
+from rule0 import guard, test_audit
+try:
+    from poweruser import queue
+except ImportError:
+    queue = None  # type: ignore[assignment]
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RELEASE_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "release.yml"
@@ -540,27 +544,28 @@ class PackagingDeliverablesTests(unittest.TestCase):
         )
         ast.parse(py_snippet, filename="resolve_main_discovery.py")
 
-        # Validate queue.py resolve CLI seam against real argparse parser
-        parsed_q = queue.build_parser().parse_args(
-            [
-                "--repo",
-                "acme/demo",
-                "--repo-dir",
-                ".",
-                "resolve",
-                "101",
-                "--commit",
-                "abcdef123456",
-                "--verify-on-main",
-                "--base-ref",
-                "origin/main",
-                "--summary",
-                "Auto-resolved by rule0-resolve-main backstop on push to main",
-            ]
-        )
-        self.assertEqual(parsed_q.command, "resolve")
-        self.assertTrue(parsed_q.verify_on_main)
-        self.assertEqual(parsed_q.commit, "abcdef123456")
+        # Validate poweruser queue resolve CLI seam against real argparse parser when installed
+        if queue is not None:
+            parsed_q = queue.build_parser().parse_args(
+                [
+                    "--repo",
+                    "acme/demo",
+                    "--repo-dir",
+                    ".",
+                    "resolve",
+                    "101",
+                    "--commit",
+                    "abcdef123456",
+                    "--verify-on-main",
+                    "--base-ref",
+                    "origin/main",
+                    "--summary",
+                    "Auto-resolved by rule0-resolve-main backstop on push to main",
+                ]
+            )
+            self.assertEqual(parsed_q.command, "resolve")
+            self.assertTrue(parsed_q.verify_on_main)
+            self.assertEqual(parsed_q.commit, "abcdef123456")
 
         # Extract run: | bash block, verify bash syntax and safe early-skip behavior
         lines = text.splitlines()

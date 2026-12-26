@@ -30,7 +30,7 @@ Execute whenever the user types **`ssc`** or **`session shutdown check`** (case-
 When **zero** close blockers above remain, emit **`Safe to close`** even if the following informational items are present (surface them cleanly in `Next-Session Handoff Prompt` or informational `[x]` notes without marking them `[ ]`):
 - Work already persisted in GitHub Issues (newly filed `greenlit:*` / `blocked` follow-ups or pre-existing backlog).
 - Non-blocking SDID `open_questions` (`blocking_for: none`) already tracked in `spec/` and GitHub Issues.
-- `rule0 quota-audit` advisories (`[ContextThreshold]`, `[ColdReloadShare]`) — which themselves recommend closing/rolling over to a fresh tab.
+- `poweruser quota-audit` advisories (`[ContextThreshold]`, `[ColdReloadShare]`) — which themselves recommend closing/rolling over to a fresh tab.
 - Normal standing host services unrelated to ephemeral session state (e.g., persistent GHA runner daemon).
 
 ---
@@ -68,11 +68,11 @@ git log --oneline origin/main..HEAD
 - **Antigravity quota & cache efficiency (optional, Antigravity only):** Run:
   ```bash
   # Option A (pip / uv):
-  rule0 quota-audit --hours 5
+  poweruser quota-audit --hours 5
   # Option B (.rule0 Git submodule):
   python3 <rule0>/rule0/cli.py quota-audit --hours 5
   ```
-  (and optionally `rule0 quota-audit --include-children` / `python3 <rule0>/rule0/cli.py quota-audit --include-children` after `/swarm` or subagent waves). Skips cleanly (`exit 0`, `skipped`) on non-Antigravity harnesses. Surface any current context rollover advisory (`>200k` tokens) or high `cache=0` cold-reload share (`>40%` of uncached input, flagging likely two-model Plan–Execute Orchestrator handoffs or short-TTL cache evictions), recommending a fresh-tab rollover with the `Next-Session Handoff Prompt` by default instead of `/compact` (reserve `/compact` strictly for an active mid-wave `/swarm`).
+  (and optionally `poweruser quota-audit --include-children` / `python3 <rule0>/rule0/cli.py quota-audit --include-children` after `/swarm` or subagent waves). Skips cleanly (`exit 0`, `skipped`) on non-Antigravity harnesses. Surface any current context rollover advisory (`>200k` tokens) or high `cache=0` cold-reload share (`>40%` of uncached input, flagging likely two-model Plan–Execute Orchestrator handoffs or short-TTL cache evictions), recommending a fresh-tab rollover with the `Next-Session Handoff Prompt` by default instead of `/compact` (reserve `/compact` strictly for an active mid-wave `/swarm`).
 - Check lingering background tasks, dev servers, simulators, or temporary indices started during the session.
 
 ---
@@ -81,7 +81,7 @@ git log --oneline origin/main..HEAD
 
 Formatting rules:
 - When the verdict is **`Action needed before closing`**, immediately place `### Close Blockers (Why Not Safe Yet)` directly beneath `**Verdict:**` listing **only** the exact items that would be lost, left dirty/locked, or remain unverified if the user closes the tab now. **Omit** `### Close Blockers (Why Not Safe Yet)` completely when the verdict is `Safe to close`.
-- Reserve `[ ]` strictly for actual close blockers or `UNVERIFIED / AT RISK` checks — **never** use `[ ]` for already-filed backlog issues, `blocking_for: none` SDID open questions, or `rule0 quota-audit` advisories.
+- Reserve `[ ]` strictly for actual close blockers or `UNVERIFIED / AT RISK` checks — **never** use `[ ]` for already-filed backlog issues, `blocking_for: none` SDID open questions, or `poweruser quota-audit` advisories.
 - Within each checklist section, order all `[ ]` items **before** `[x]` items so blockers are never buried.
 - Map every close blocker **1-to-1** to the top numbered items under `### Proposed Actions (Reply to Authorize)`, clearly separated from any optional next-session actions.
 

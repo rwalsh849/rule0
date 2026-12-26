@@ -1048,9 +1048,6 @@ WORKTREE_LOCAL_GITDIR_MARKER = "rule0-worktree-local-gitdir"
 _GIT_DIR_FLAG_RE = re.compile(r"(?:^|\s)--git-dir(?:\s|=|$)")
 _CONFIG_SECTION_CLASSES: Tuple[str, ...] = (
     "Rule0Config",
-    "QueueConfig",
-    "TrainConfig",
-    "WorktreeConfig",
     "TestAuditConfig",
 )
 

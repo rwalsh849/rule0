@@ -472,7 +472,7 @@ class TestRule0SelfChecks(unittest.TestCase):
                 discovered.append(py_file)
         discovered_names = {p.name for p in discovered}
         self.assertTrue(discovered_names)
-        self.assertIn("bootstrap.py", discovered_names)
+        self.assertIn("guard.py", discovered_names)
         self.assertIn("test_audit.py", discovered_names)
 
         clean_env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
@@ -582,7 +582,7 @@ class TestRule0SelfChecks(unittest.TestCase):
         colliding_stdlib = sorted(
             set(sys.stdlib_module_names) & {p.stem for p in (REPO_ROOT / "rule0").glob("*.py")}
         )
-        self.assertIn("queue", colliding_stdlib)
+        self.assertNotIn("queue", colliding_stdlib)
         rule0_dir_resolved = str((REPO_ROOT / "rule0").resolve())
 
         def _probe_shadowing(cli_path: Path) -> tuple[str, subprocess.CompletedProcess[str]]:

@@ -71,11 +71,6 @@ class TestUnifiedCliDispatch(unittest.TestCase):
             "test-audit",
             "review-pack",
             "pr-receipt",
-            "queue",
-            "train",
-            "worktree",
-            "bootstrap",
-            "quota-audit",
         ):
             self.assertIn(sub, proc_help.stdout)
 
@@ -100,11 +95,6 @@ class TestUnifiedCliDispatch(unittest.TestCase):
             "test-audit",
             "review-pack",
             "pr-receipt",
-            "queue",
-            "train",
-            "worktree",
-            "bootstrap",
-            "quota-audit",
         )
         for sub in subcommands:
             out = io.StringIO()
@@ -1127,14 +1117,19 @@ class TestPackagingAndResourceResolution(unittest.TestCase):
         for legacy in (
             "rule0-guard",
             "rule0-review-pack",
+            "rule0-test-audit",
+            "rule0-scorecard",
+        ):
+            self.assertIn(legacy, scripts)
+        for removed in (
+            "rule0-spec",
+            "rule0-ledger",
+            "rule0-split-audit",
             "rule0-queue",
             "rule0-train",
             "rule0-worktree",
             "rule0-bootstrap",
-            "rule0-test-audit",
         ):
-            self.assertIn(legacy, scripts)
-        for removed in ("rule0-spec", "rule0-ledger", "rule0-split-audit"):
             self.assertNotIn(removed, scripts)
 
     def test_resolve_bundled_assets_prefers_packaged_dir_and_fails_closed_when_absent(self) -> None:
@@ -1170,10 +1165,10 @@ class TestPackagingAndResourceResolution(unittest.TestCase):
         self.assertIn("_bundled_assets", setup_src)
         self.assertIn("enforcement/git-hooks", setup_src)
         self.assertIn("CHANGELOG.md", setup_src)
-        self.assertIn("adapters/antigravity/quota_audit.py", setup_src)
+        self.assertNotIn("adapters/antigravity/quota_audit.py", setup_src)
         manifest_in = (REPO_ROOT / "MANIFEST.in").read_text(encoding="utf-8")
         self.assertIn("CHANGELOG.md", manifest_in)
-        self.assertIn("include adapters/antigravity/quota_audit.py", manifest_in)
+        self.assertNotIn("adapters/antigravity/quota_audit.py", manifest_in)
         for required_dir in ("standards", "skills", "enforcement/git-hooks", "examples"):
             self.assertIn(f"recursive-include {required_dir}", manifest_in)
         if importlib.util.find_spec("setuptools") is not None:
@@ -1188,7 +1183,7 @@ class TestPackagingAndResourceResolution(unittest.TestCase):
             self.assertIn("enforcement/github-actions/rule0-issue-lifecycle.yml", rels)
             self.assertIn("examples/minimal/rule0.json", rels)
             self.assertIn("CHANGELOG.md", rels)
-            self.assertIn("adapters/antigravity/quota_audit.py", rels)
+            self.assertNotIn("adapters/antigravity/quota_audit.py", rels)
             with tempfile.TemporaryDirectory() as td:
                 with self.assertRaises(FileNotFoundError):
                     mod._iter_asset_files(Path(td))
@@ -1199,48 +1194,17 @@ class TestPackagingAndResourceResolution(unittest.TestCase):
                 with self.assertRaises(FileNotFoundError):
                     mod._iter_asset_files(partial)
 
-    def test_quota_audit_subcommand_resolves_packaged_asset_and_fails_closed(self) -> None:
-        # 1. Source checkout fallback works cleanly and skips when Antigravity env is absent.
-        with patch.dict(os.environ, {}, clear=True):
-            rc_src, out_src, err_src = _run_cli(["quota-audit", "--json"])
-        self.assertEqual(rc_src, 0, err_src)
-        self.assertEqual(json.loads(out_src)["status"], "skipped")
+    def test_extracted_poweruser_subcommands_fail_closed_with_migration_hint(self) -> None:
+        for moved in ("queue", "train", "worktree", "bootstrap", "quota-audit"):
+            rc, _out, err = _run_cli([moved, "--help"])
+            self.assertEqual(rc, 2)
+            self.assertIn("rule0-poweruser", err)
+            self.assertIn("https://github.com/rwalsh849/rule0-poweruser", err)
+            self.assertIn(f"poweruser {moved}", err)
 
-        # 2. Packaged wheel `_bundled_assets/adapters/antigravity/quota_audit.py` works without source checkout.
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td).resolve()
-            fake_pkg = root / "site_pkg" / "rule0"
-            bundled_qa = fake_pkg / "_bundled_assets" / "adapters" / "antigravity" / "quota_audit.py"
-            bundled_qa.parent.mkdir(parents=True)
-            bundled_qa.write_text(
-                (REPO_ROOT / "adapters" / "antigravity" / "quota_audit.py").read_text(encoding="utf-8"),
-                encoding="utf-8",
-            )
-            fake_cli_file = root / "no_checkout" / "rule0" / "cli.py"
-            fake_cli_file.parent.mkdir(parents=True)
-            with (
-                patch.object(cli.importlib.resources, "files", return_value=fake_pkg),
-                patch.object(cli, "__file__", str(fake_cli_file)),
-                patch.dict(os.environ, {}, clear=True),
-            ):
-                rc_pkg, out_pkg, err_pkg = _run_cli(["quota-audit", "--json"])
-            self.assertEqual(rc_pkg, 0, err_pkg)
-            self.assertEqual(json.loads(out_pkg)["status"], "skipped")
-
-            # 3. Fails closed when neither packaged asset nor source checkout contains quota_audit.py.
-            empty_pkg = root / "empty_pkg" / "rule0"
-            empty_pkg.mkdir(parents=True)
-            with (
-                patch.object(cli.importlib.resources, "files", return_value=empty_pkg),
-                patch.object(cli, "__file__", str(fake_cli_file)),
-            ):
-                rc_fail, _out_fail, err_fail = _run_cli(["quota-audit", "--json"])
-            self.assertEqual(rc_fail, 1)
-            self.assertIn("ERROR:", err_fail)
-
-    def test_session_shutdown_check_skill_uses_rule0_quota_audit(self) -> None:
+    def test_session_shutdown_check_skill_uses_poweruser_quota_audit(self) -> None:
         ssc_skill = (REPO_ROOT / "skills" / "session-shutdown-check" / "SKILL.md").read_text(encoding="utf-8")
-        self.assertIn("rule0 quota-audit --hours 5", ssc_skill)
+        self.assertIn("poweruser quota-audit --hours 5", ssc_skill)
         self.assertNotIn("<rule0>/adapters/antigravity/quota_audit.py", ssc_skill)
 
     def test_session_shutdown_check_skill_surfaces_close_blockers_and_verdict_criteria(self) -> None:
