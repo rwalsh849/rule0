@@ -1,0 +1,141 @@
+# Weekly Engineering Health Scorecard digest template (`rule0`).
+#
+# Why this exists:
+#   Surfaces single-repo Fault Slippage (S0-S5), right-censored 3d/7d/14d Code Survival,
+#   job-level Disaggregated CI (app_CI vs. rule0_CI + top failing jobs), Governance ROI
+#   Bureaucracy Alarms, ungated bloat canaries, and companion SDID Design Survival automatically
+#   once per week in a single rolling GitHub Issue — strictly read-only and NEVER gating PRs (`DEC-023`).
+#
+# Copy-paste standalone setup:
+#   Copy this file to `.github/workflows/rule0-scorecard-weekly.yml`.
+name: Rule 0 Weekly Engineering Scorecard
+
+on:
+  schedule:
+    # Mondays at 14:00 UTC (~06:00-07:00 US Pacific)
+    - cron: "0 14 * * 1"
+  workflow_dispatch:
+    inputs:
+      window_days:
+        description: "Rolling lookback window in days"
+        required: false
+        default: "30"
+        type: string
+  workflow_call:
+    inputs:
+      rule0_path:
+        description: "Relative path to pinned rule0 submodule (leave empty '' for pip install)"
+        required: false
+        default: ""
+        type: string
+      rule0_ref:
+        description: "Pinned rule0 git tag or commit SHA when installing via pip"
+        required: false
+        default: "v1.5.2"
+        type: string
+      install_sdid:
+        description: "Also install companion rule0-sdid when spec/ exists"
+        required: false
+        default: true
+        type: boolean
+      window_days:
+        description: "Rolling lookback window in days"
+        required: false
+        default: "30"
+        type: string
+      python_version:
+        description: "Python version (>= 3.12)"
+        required: false
+        default: "3.12"
+        type: string
+      issue_title:
+        description: "Rolling GitHub Issue title updated in place each week"
+        required: false
+        default: "Engineering Health Scorecard (Rolling 30d)"
+        type: string
+      runs_on_json:
+        description: "JSON-encoded runs-on runner target"
+        required: false
+        default: '"ubuntu-latest"'
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+  issues: write
+
+jobs:
+  weekly-scorecard:
+    runs-on: ${{ fromJSON(inputs.runs_on_json || '"ubuntu-latest"') }}
+    steps:
+      - name: Checkout full history for survival windows
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          submodules: recursive
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ inputs.python_version || '3.12' }}
+
+      - name: Generate scorecard and update rolling GitHub issue
+        shell: bash
+        env:
+          RULE0_DIR: ${{ inputs.rule0_path }}
+          RULE0_REF: ${{ inputs.rule0_ref }}
+          INSTALL_SDID: ${{ inputs.install_sdid }}
+          WINDOW_DAYS: ${{ inputs.window_days }}
+          ISSUE_TITLE: ${{ inputs.issue_title }}
+          GITHUB_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          RULE0_REF="${RULE0_REF:-v1.5.2}"
+          WINDOW_DAYS="${WINDOW_DAYS:-30}"
+          ISSUE_TITLE="${ISSUE_TITLE:-Engineering Health Scorecard (Rolling 30d)}"
+          if ! [[ "$WINDOW_DAYS" =~ ^[1-9][0-9]*$ ]]; then
+            echo "ERROR: Invalid window_days '$WINDOW_DAYS'" >&2
+            exit 1
+          fi
+
+          if [ -z "${RULE0_DIR:-}" ] && [ -f ".rule0/rule0/scorecard.py" ]; then
+            RULE0_DIR=".rule0"
+          fi
+
+          if [ -n "${RULE0_DIR:-}" ] && [ -f "$RULE0_DIR/rule0/scorecard.py" ]; then
+            SCORECARD_CMD=(python3 "$RULE0_DIR/rule0/scorecard.py")
+            export PYTHONPATH="${RULE0_DIR}${PYTHONPATH:+:$PYTHONPATH}"
+          else
+            if [ -z "$RULE0_REF" ] || [[ "$RULE0_REF" == -* ]] || [[ "$RULE0_REF" == *".."* ]] || ! [[ "$RULE0_REF" =~ ^[A-Za-z0-9._/-]+$ ]]; then
+              echo "ERROR: Invalid rule0_ref '$RULE0_REF'" >&2
+              exit 1
+            fi
+            python3 -m pip install --no-cache-dir --quiet "git+https://github.com/rwalsh849/rule0.git@${RULE0_REF}"
+            SCORECARD_CMD=(rule0-scorecard)
+          fi
+
+          if [ "${INSTALL_SDID:-true}" = "true" ] && [ -d "spec" ]; then
+            if [ -d ".sdid/sdid" ]; then
+              export PYTHONPATH=".sdid${PYTHONPATH:+:$PYTHONPATH}"
+            else
+              python3 -m pip install --no-cache-dir --quiet rule0-sdid || true
+            fi
+          fi
+
+          REPORT_FILE="${RUNNER_TEMP}/rule0_scorecard.md"
+          "${SCORECARD_CMD[@]}" --repo-root . --window-days "$WINDOW_DAYS" --markdown > "$REPORT_FILE"
+          cat "$REPORT_FILE" >> "$GITHUB_STEP_SUMMARY"
+
+          # Ensure label exists (idempotent, ignore if already present)
+          gh label create scorecard --repo "$GITHUB_REPO" --color "0E8A16" --description "Rolling human-diagnostic engineering scorecard (DEC-023)" 2>/dev/null || true
+
+          EXISTING_NUM="$(gh issue list --repo "$GITHUB_REPO" --state open --label scorecard --limit 20 --json number,title \
+            | python3 -c 'import json, os, sys; title = os.environ["ISSUE_TITLE"]; items = json.load(sys.stdin); print(next((str(i["number"]) for i in items if i.get("title") == title), ""))')"
+
+          if [ -n "$EXISTING_NUM" ]; then
+            gh issue edit "$EXISTING_NUM" --repo "$GITHUB_REPO" --body-file "$REPORT_FILE"
+          else
+            gh issue create --repo "$GITHUB_REPO" --title "$ISSUE_TITLE" --label scorecard --body-file "$REPORT_FILE"
+          fi

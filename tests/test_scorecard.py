@@ -241,6 +241,93 @@ class TestRule0ScorecardDualProfile(unittest.TestCase):
             with self.assertRaises(PluginLoadError):
                 run_plugin_scorecard(root, ProjectConfig(), {"window_days": 30}, plugins=(_BadPlugin(),))
 
+    def test_job_level_ci_disaggregation_review_pack_matching_and_weekly_template(self) -> None:
+        from unittest import mock
+
+        # 1. Verify space-separated workflow names ('PR Review Pack', 'Rule 0 PR Gate & Quality Checks')
+        self.assertTrue(scorecard._is_governance_name("PR Review Pack", job_level=False))
+        self.assertTrue(scorecard._is_governance_name("Rule 0 PR Gate & Quality Checks", job_level=False))
+        self.assertFalse(scorecard._is_governance_name("CI", job_level=False))
+
+        # 2. Verify job-level splitting of a combined workflow (`pr-quality` vs `rule0-review-pack`)
+        now_ts = 1_760_000_000
+        win_start = now_ts - 30 * 86400
+        run_iso = "2025-10-08T12:00:00Z"
+        fake_runs = {
+            "workflow_runs": [
+                {
+                    "id": 101,
+                    "name": "Rule 0 PR Gate & Quality Checks",
+                    "conclusion": "failure",
+                    "event": "pull_request",
+                    "head_branch": "feat/x",
+                    "created_at": run_iso,
+                    "updated_at": "2025-10-08T12:03:00Z",
+                },
+                {
+                    "id": 102,
+                    "name": "PR Review Pack",
+                    "conclusion": "success",
+                    "event": "pull_request",
+                    "head_branch": "feat/x",
+                    "created_at": run_iso,
+                    "updated_at": "2025-10-08T12:01:00Z",
+                },
+            ]
+        }
+        fake_jobs = {
+            101: [
+                {"name": "pr-quality", "conclusion": "success"},
+                {"name": "rule0-review-pack / review-pack", "conclusion": "failure"},
+            ],
+            102: [
+                {"name": "review-pack", "conclusion": "success"},
+            ],
+        }
+
+        def _fake_run_cmd(cmd, *, cwd=None, timeout=30.0):
+            url = cmd[2] if len(cmd) > 2 else ""
+            if "/pulls?" in url:
+                return 0, "[]", ""
+            if "/actions/runs?" in url:
+                return 0, json.dumps(fake_runs), ""
+            if "/issues?" in url:
+                return 0, "[]", ""
+            for rid, jlist in fake_jobs.items():
+                if f"/actions/runs/{rid}/jobs" in url:
+                    return 0, json.dumps({"jobs": jlist}), ""
+            return 1, "", "unexpected"
+
+        with (
+            mock.patch.object(scorecard, "_detect_github_repo_slug", return_value="org/repo"),
+            mock.patch.object(scorecard.shutil, "which", return_value="/usr/bin/gh"),
+            mock.patch.object(scorecard, "_run_cmd", side_effect=_fake_run_cmd),
+        ):
+            gh = scorecard._collect_github_enrichment(Path("."), window_start_ts=win_start, as_of_ts=now_ts)
+        self.assertTrue(gh["available"])
+        dci = gh["disaggregated_ci"]
+        self.assertEqual(dci["granularity"], "job")
+        # pr-quality passed (1/1 = 100%); review-pack had 1 fail + 1 pass (50%)
+        self.assertEqual(dci["app_ci_runs"], 1)
+        self.assertEqual(dci["app_ci_pass_pct"], 100.0)
+        self.assertEqual(dci["rule0_ci_runs"], 2)
+        self.assertEqual(dci["rule0_ci_pass_pct"], 50.0)
+        self.assertEqual(
+            dci["top_failing_jobs"],
+            [{"job": "Rule 0 PR Gate & Quality Checks :: rule0-review-pack / review-pack", "failures": 1}],
+        )
+
+        # 3. Verify weekly scorecard GitHub Actions template is read-only/non-PR and injection-safe
+        wf_path = Path(__file__).resolve().parent.parent / "enforcement" / "github-actions" / "rule0-scorecard-weekly.yml"
+        self.assertTrue(wf_path.is_file(), f"Missing {wf_path}")
+        wf_text = wf_path.read_text(encoding="utf-8")
+        self.assertIn("schedule:", wf_text)
+        self.assertIn("workflow_dispatch:", wf_text)
+        self.assertNotIn("pull_request:", wf_text)
+        self.assertIn("actions/checkout@v7", wf_text)
+        self.assertIn("actions/setup-python@v7", wf_text)
+        self.assertNotIn("${{ github.event.", wf_text)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -59,6 +59,7 @@ git log --oneline origin/main..HEAD
 ### 3. Verification & Runtime State
 - Confirm `rule0/guard.py --check --check-diff`, cold diff audit, relevant unit/integration tests, and any triggered CI run passed against the latest `HEAD` (flag stale checks after subsequent edits).
 - If `rule0.ratchet_caps` is configured, optionally run `python3 <rule0>/rule0/guard.py --repo-root . --advise` to catch ratchet-tightening opportunities or newly applicable capabilities (read-only, zero noise when clean).
+- **Rolling Engineering Health Scorecard (optional, advisory only, `DEC-023`):** Periodically (e.g., weekly or when investigating elevated CI failures / rework), run `rule0 scorecard --repo-root . --window-days 30` (read-only) to inspect Fault Slippage (`S0–S5`), right-censored `3d/7d/14d` Code & Design Survival, job-level `app_CI` vs. `rule0_CI` pass rates + top failing jobs, and Governance ROI Bureaucracy Alarms — never mark scorecard metrics as a close blocker.
 - When `spec` is configured (`.agents/rule0.json` defines `spec` or `spec/` exists) and companion [`rwalsh849/rule0-sdid`](https://github.com/rwalsh849/rule0-sdid) is installed, run:
   ```bash
   sdid spec --repo-root . --check --check-index-fresh --check-graph-imports --check-module-coverage --pending-decisions
