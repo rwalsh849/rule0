@@ -24,7 +24,6 @@ import ast
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import fnmatch
-import importlib.util
 import io
 import math
 import os
@@ -33,7 +32,6 @@ import re
 import shlex
 import shutil
 import subprocess
-import sys
 import tempfile
 import time
 import tokenize
@@ -41,7 +39,6 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, 
 
 from rule0._guard_test_quality import resolve_git_merge_base, run_git
 from rule0.config import DEFAULT_MODULE_COVERAGE_IGNORE_GLOBS, DEFAULT_SKIP_DIRS, ProjectConfig, load_config
-from rule0.plugins import PluginLoadError, run_plugin_mutation_tests
 
 DEFAULT_MAX_MUTANTS: int = 25
 _BASELINE_DEFAULT_TIMEOUT_SECONDS: float = 60.0
@@ -597,18 +594,9 @@ def enumerate_file_mutants(
 
 
 from rule0._guard_mutation_select import (
-    collect_spec_linked_target_specs as _collect_spec_linked_target_specs,
-    collect_spec_linked_targets as _collect_spec_linked_targets,
-    extract_imported_modules_from_source as _extract_imported_modules_from_source,
-    file_imports_any_target as _file_imports_any_target,
-    inspect_test_file_ast as _inspect_test_file_ast,
     is_pytest_available as _is_pytest_available,
     module_names_for_relpath as _module_names_for_relpath,
-    parse_test_node_ref as _parse_test_node_ref,
     resolve_import_root_rel as _resolve_import_root_rel,
-    target_requires_pytest as _target_requires_pytest,
-    test_ref_to_target_spec as _test_ref_to_target_spec,
-    test_ref_to_unittest_target as _test_ref_to_unittest_target,
     select_mutation_test_command as _select_mutation_test_command_impl,
 )
 

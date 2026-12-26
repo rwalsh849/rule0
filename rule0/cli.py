@@ -21,7 +21,6 @@ import json
 import os
 from pathlib import Path
 import shutil
-import stat
 import sys
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -279,26 +278,11 @@ def materialize_assets(
 
 from rule0._cli_harnesses import (
     apply_harnesses as _apply_harnesses,
-    build_claude_hook_entries as _build_claude_hook_entries,
     check_harnesses_preflight as _check_harnesses_preflight,
     check_hooks_preflight as _check_hooks_preflight,
-    detect_present_harnesses as _detect_present_harnesses,
-    harness_file_targets as _harness_file_targets,
-    has_antigravity_marker as _has_antigravity_marker,
-    is_claude_rule0_hook_entry as _is_claude_rule0_hook_entry,
-    is_claude_rule0_hook_item as _is_claude_rule0_hook_item,
-    is_rule0_managed_adapter_file as _is_rule0_managed_adapter_file,
-    is_rule0_managed_hook as _is_rule0_managed_hook,
-    merge_claude_settings as _merge_claude_settings,
-    parse_and_validate_claude_settings as _parse_and_validate_claude_settings,
+    detect_harnesses as detect_harnesses,
     parse_harness_arg as _parse_harness_arg,
-    render_antigravity_rule_md as _render_antigravity_rule_md,
-    render_codex_agents_md as _render_codex_agents_md,
-    render_cursor_rule_mdc as _render_cursor_rule_mdc,
-    render_managed_hook as _render_managed_hook,
-    resolve_git_hooks_dir as _resolve_git_hooks_dir,
     write_managed_hooks as _write_managed_hooks,
-    detect_harnesses,
 )
 
 

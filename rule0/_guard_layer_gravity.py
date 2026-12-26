@@ -11,12 +11,10 @@ layering across Python (AST/tokenize), JavaScript/TypeScript, and Rust (comment-
 from __future__ import annotations
 
 import ast
-import io
 import os
 from pathlib import Path
 import re
 import subprocess
-import tokenize
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from rule0._guard_advise import is_link_or_junction

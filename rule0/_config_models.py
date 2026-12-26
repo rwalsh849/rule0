@@ -6,14 +6,10 @@ Pure Python standard library (`0s` startup in hooks, Git hooks, CI, and remote s
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-import json
 import math
-import os
 from pathlib import Path
 import re
-import subprocess
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, Mapping, Optional, Tuple
 
 CONFIG_CANDIDATE_RELPATHS: Tuple[str, ...] = (
     ".agents/rule0.json",

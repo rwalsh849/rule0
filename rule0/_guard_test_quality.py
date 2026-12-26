@@ -17,15 +17,12 @@ from __future__ import annotations
 
 import ast
 from dataclasses import dataclass, field
-import difflib
-import fnmatch
 import io
 import os
 from pathlib import Path
 import re
-import subprocess
 import tokenize
-from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Set, Tuple
 
 from rule0._guard_ast import (
     BARE_RULE0_OK_RE as _BARE_RULE0_OK_RE,
@@ -33,7 +30,7 @@ from rule0._guard_ast import (
     COMBINED_LINTER_RULE0_OK_RE as _COMBINED_LINTER_RULE0_OK_RE,
     DIRECTIVE_RULE0_OK_RE as _DIRECTIVE_RULE0_OK_RE,
 )
-from rule0.config import DEFAULT_SKIP_DIRS, ProjectConfig
+from rule0.config import DEFAULT_SKIP_DIRS
 _LEADING_RULE_TAG_RE = re.compile(r"^\[([A-Za-z][A-Za-z0-9_]+)\]")
 
 _EXTERNAL_HELPER_NAME_RE = re.compile(r"^(?:_?assert[A-Za-z0-9_]*|_?check_[A-Za-z0-9_]+|_?verify_[A-Za-z0-9_]+)$")
@@ -1017,9 +1014,9 @@ from rule0._guard_test_mocks import (  # noqa: E402
     is_mock_constructor_call as _is_mock_constructor_call,
 )
 from rule0._guard_test_diff import (  # noqa: E402
-    audit_code_diff_requires_tests,
-    audit_test_diff,
-    find_untested_code_diff_files,
-    resolve_git_merge_base,
-    run_git,
+    audit_code_diff_requires_tests as audit_code_diff_requires_tests,
+    audit_test_diff as audit_test_diff,
+    find_untested_code_diff_files as find_untested_code_diff_files,
+    resolve_git_merge_base as resolve_git_merge_base,
+    run_git as run_git,
 )
