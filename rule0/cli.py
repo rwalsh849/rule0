@@ -282,6 +282,7 @@ from rule0._cli_harnesses import (
     check_hooks_preflight as _check_hooks_preflight,
     detect_harnesses as detect_harnesses,
     parse_harness_arg as _parse_harness_arg,
+    render_managed_hook as _render_managed_hook,  # noqa: F401
     write_managed_hooks as _write_managed_hooks,
 )
 
