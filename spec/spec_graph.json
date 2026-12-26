@@ -425,6 +425,7 @@
         "239",
         "260",
         "268",
+        "270",
         "4"
       ],
       "source_prs": [
@@ -478,6 +479,7 @@
         "212",
         "244",
         "260",
+        "270",
         "35",
         "38",
         "39",
@@ -654,7 +656,7 @@
     "spec/contracts/CONTRACT-005-sdid-frontmatter-and-defrag.md"
   ],
   "coverage": {
-    "issue_count": 37,
+    "issue_count": 38,
     "issues": {
       "124": {
         "capabilities": [
@@ -871,6 +873,13 @@
         ],
         "decisions": []
       },
+      "270": {
+        "capabilities": [
+          "CAP-001",
+          "CAP-002"
+        ],
+        "decisions": []
+      },
       "35": {
         "capabilities": [
           "CAP-002"
@@ -1059,6 +1068,7 @@
       "244",
       "260",
       "268",
+      "270",
       "35",
       "37",
       "38",

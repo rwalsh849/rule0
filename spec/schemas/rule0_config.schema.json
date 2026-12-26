@@ -328,6 +328,7 @@
       "properties": {
         "test_dirs": { "type": "array", "items": { "type": "string" }, "default": ["tests"] },
         "unittest_pattern": { "type": "string", "default": "test_*.py" },
+        "runner": { "type": "string", "enum": ["auto", "unittest", "pytest"], "default": "auto" },
         "max_total_seconds": { "type": ["number", "null"], "exclusiveMinimum": 0, "default": null },
         "max_test_seconds": { "type": ["number", "null"], "exclusiveMinimum": 0, "default": null },
         "top_n": { "type": "integer", "minimum": 1, "default": 10 },
