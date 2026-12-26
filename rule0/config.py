@@ -600,10 +600,17 @@ _KNOWN_TEST_AUDIT_KEYS = frozenset(
 )
 
 
-def _reject_unknown_keys(raw: Mapping[str, Any], allowed: frozenset[str], section: str) -> None:
+def _reject_unknown_keys(
+    raw: Mapping[str, Any],
+    allowed: frozenset[str],
+    section: str,
+    *,
+    hint: str = "",
+) -> None:
     unknown = sorted(set(raw.keys()) - allowed)
     if unknown:
-        raise ConfigError(f"Unknown key(s) in {section}: {unknown}")
+        suffix = f" {hint}" if hint else ""
+        raise ConfigError(f"Unknown key(s) in {section}: {unknown}{suffix}")
 
 
 def find_config_path(repo_root: Path) -> Optional[Path]:
@@ -1441,7 +1448,15 @@ def _reject_bad_json_constant(const_str: str) -> Any:
 
 
 def _parse_ledger_section(raw: Mapping[str, Any]) -> LedgerConfig:
-    _reject_unknown_keys(raw, _KNOWN_LEDGER_KEYS, "ledger")
+    _reject_unknown_keys(
+        raw,
+        _KNOWN_LEDGER_KEYS,
+        "ledger",
+        hint=(
+            "Plugin-owned SDID settings belong under 'plugins.sdid.ledger' "
+            "in .agents/rule0.json or in .agents/sdid.json."
+        ),
+    )
     defaults = LedgerConfig()
     jump_pp = defaults.jump_warning_pp
     if "jump_warning_pp" in raw:
@@ -1539,7 +1554,16 @@ def _parse_ledger_section(raw: Mapping[str, Any]) -> LedgerConfig:
 
 
 def _parse_spec_section(raw: Mapping[str, Any]) -> SpecConfig:
-    _reject_unknown_keys(raw, _KNOWN_SPEC_KEYS, "spec")
+    _reject_unknown_keys(
+        raw,
+        _KNOWN_SPEC_KEYS,
+        "spec",
+        hint=(
+            "Plugin-owned SDID settings (e.g. external_contracts_lock, enforce_logic_first_decisions, "
+            "probe_dirs, boundary_schemas) belong under 'plugins.sdid.spec' in .agents/rule0.json "
+            "or in .agents/sdid.json."
+        ),
+    )
     defaults = SpecConfig()
     hazards_dir: Optional[str] = None
     if raw.get("hazards_dir") is not None:
