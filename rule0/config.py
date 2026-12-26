@@ -303,7 +303,7 @@ class QueueConfig:
 
 @dataclass(frozen=True)
 class TrainConfig:
-    """Declarative rolling integration train (`rule0/train.py`) settings."""
+    """Declarative rolling integration train (`poweruser train`, companion `rwalsh849/rule0-poweruser`) settings."""
 
     base_branch: str = "integrate/train"
     drift_cap_prs: int = 15

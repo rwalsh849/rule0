@@ -105,7 +105,7 @@ def _normalize_linear_issue(node: Mapping[str, Any]) -> Dict[str, Any]:
 
 
 class LinearTrackerBackend:
-    """Linear GraphQL adapter implementing `rule0.tracker.IssueTrackerBackend`."""
+    """Linear GraphQL adapter implementing `poweruser.tracker.IssueTrackerBackend`."""
 
     backend_name = "linear"
     supports_prs = False
@@ -390,6 +390,6 @@ class LinearTrackerBackend:
 
 
 def create_tracker(repo_root: Path, config: Any) -> LinearTrackerBackend:
-    """Plugin factory required by `rule0.tracker.load_tracker_plugin()`."""
+    """Plugin factory required by `poweruser.tracker.load_tracker_plugin()`."""
     _ = config
     return LinearTrackerBackend(repo_root)

@@ -25,10 +25,14 @@ from rule0.guard import handle_hook_payload
 try:
     from poweruser.queue import create_issue, main as queue_main, resolve_pre_create_sdid_context
     from poweruser.tracker import LocalJsonlTrackerBackend, WorkQueueError
-except ImportError as _exc:
-    raise unittest.SkipTest(
-        f"Optional companion `rule0-poweruser` package (https://github.com/rwalsh849/rule0-poweruser) not installed: {_exc}"
-    ) from _exc
+    _POWERUSER_AVAILABLE = True
+except ImportError:
+    create_issue = None  # type: ignore[assignment]
+    queue_main = None  # type: ignore[assignment]
+    resolve_pre_create_sdid_context = None  # type: ignore[assignment]
+    LocalJsonlTrackerBackend = None  # type: ignore[assignment]
+    WorkQueueError = RuntimeError  # type: ignore[assignment,misc]
+    _POWERUSER_AVAILABLE = False
 from tests._sdid_test_helper import ensure_sdid_plugin_registered
 
 if not ensure_sdid_plugin_registered():
@@ -591,6 +595,18 @@ class TestDec020PreEditContextGate(unittest.TestCase):
                         ),
                         ["backend/app/api.py"],
                     )
+                    for pu_cmd in (
+                        'poweruser queue create --title "fix" --files backend/app/api.py',
+                        'poweruser-queue create --title "fix" --files backend/app/api.py',
+                        'python3 -m poweruser.queue create --title "fix" --files backend/app/api.py',
+                        'python3 -m poweruser.cli queue create --title "fix" --files backend/app/api.py',
+                        'python3 .poweruser/poweruser/queue.py create --title "fix" --files backend/app/api.py',
+                    ):
+                        self.assertEqual(
+                            extract_issue_create_targets(pu_cmd, root),
+                            ["backend/app/api.py"],
+                            msg=f"Expected poweruser queue create targets extracted for: {pu_cmd}",
+                        )
 
                 # 10. Missing system_graph.json still exempts __init__.py / test_*.py / .md in strict_src_dirs
                 (root / "spec/architecture/system_graph.json").unlink()
@@ -613,6 +629,12 @@ class TestDec020PreEditContextGate(unittest.TestCase):
 
 
 class TestDec020QueueCreateContextInjection(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        if not _POWERUSER_AVAILABLE:
+            raise unittest.SkipTest(
+                "Optional companion `rule0-poweruser` package (https://github.com/rwalsh849/rule0-poweruser) not installed"
+            )
     def test_queue_create_injects_sdid_context_for_bug_ops_and_flags_unmapped(self) -> None:
         for profile in ("profile_a", "profile_b"):
             with self.subTest(profile=profile), tempfile.TemporaryDirectory() as td:

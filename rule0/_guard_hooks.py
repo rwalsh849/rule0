@@ -415,7 +415,7 @@ def _check_raw_default_branch_push(
         return (
             f"[PR Integration Gate] Raw `git push {bulk_push_flag}` targeting default branch `{primary_default}` "
             "is blocked while integration-train mode is active. "
-            "Promote atomically via `python3 rule0/train.py --promote-main` (preview first with `--dry-run`)."
+            "Promote atomically via `poweruser train --promote-main` (preview first with `--dry-run`)."
         )
 
     blocked_target: Optional[str] = None
@@ -464,7 +464,7 @@ def _check_raw_default_branch_push(
             f"[PR Integration Gate] Raw `git push` to default branch `{blocked_target}` is blocked while "
             "integration-train mode is active: raw pushes bypass the SDID promotion gate and leave "
             "`Closes #N` issues open with stale `integrated:train` labels. "
-            "Promote atomically via `python3 rule0/train.py --promote-main` (preview first with `--dry-run`)."
+            "Promote atomically via `poweruser train --promote-main` (preview first with `--dry-run`)."
         )
     return None
 
@@ -584,7 +584,7 @@ def check_pr_integration_command_guard(
                         label = pr_target or eff_br
                         return (
                             f"[PR Integration Gate] Never `--squash` integration train PR `{label}`. "
-                            "Promote via `python3 rule0/train.py --promote-main` (or `gh pr merge --merge`)."
+                            "Promote via `poweruser train --promote-main` (or `gh pr merge --merge`)."
                         )
 
             elif enforce_dependabot_gate and pr_subcmd == "close":
@@ -903,9 +903,9 @@ def _parse_queue_create_targets(tokens: Sequence[str], cur_dir: Path) -> Optiona
     exe = exe_stem(tokens[0])
     rem_after_entry: Optional[Sequence[str]] = None
 
-    if exe == "rule0-queue":
+    if exe in ("rule0-queue", "poweruser-queue"):
         rem_after_entry = tokens[1:]
-    elif exe == "rule0":
+    elif exe in ("rule0", "poweruser"):
         if len(tokens) >= 2 and tokens[1] == "queue":
             rem_after_entry = tokens[2:]
     elif exe.startswith("python"):
@@ -915,11 +915,13 @@ def _parse_queue_create_targets(tokens: Sequence[str], cur_dir: Path) -> Optiona
         if idx + 1 < len(tokens) and tokens[idx] == "-m":
             mod = tokens[idx + 1]
             rem = tokens[idx + 2 :]
-            if mod == "rule0.queue":
+            if mod in ("rule0.queue", "poweruser.queue"):
                 rem_after_entry = rem
-            elif mod == "rule0.cli" and rem and rem[0] == "queue":
+            elif mod in ("rule0.cli", "poweruser.cli") and rem and rem[0] == "queue":
                 rem_after_entry = rem[1:]
-        elif idx < len(tokens) and exe_stem(tokens[idx]) == "queue" and tokens[idx].replace("\\", "/").endswith("rule0/queue.py"):
+        elif idx < len(tokens) and tokens[idx].replace("\\", "/").endswith(
+            ("rule0/queue.py", "poweruser/queue.py")
+        ):
             rem_after_entry = tokens[idx + 1 :]
 
     if rem_after_entry is None:

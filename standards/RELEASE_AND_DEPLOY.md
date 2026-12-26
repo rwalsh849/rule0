@@ -1,6 +1,6 @@
 # Release, Pre-Prod & Production Deployment Standard
 
-> Harness-agnostic, domain-neutral release and deployment discipline. Opt-in for repositories that ship releases or operate live production services. Pairs with [`GITHUB_WORKFLOW.md`](GITHUB_WORKFLOW.md) and [`WORK_QUEUE_AND_TRAIN.md`](WORK_QUEUE_AND_TRAIN.md).
+> Harness-agnostic, domain-neutral release and deployment discipline. Opt-in for repositories that ship releases or operate live production services. Pairs with [`GITHUB_WORKFLOW.md`](GITHUB_WORKFLOW.md) and companion [`rwalsh849/rule0-poweruser`](https://github.com/rwalsh849/rule0-poweruser) (`WORK_QUEUE_AND_TRAIN.md`).
 
 ---
 

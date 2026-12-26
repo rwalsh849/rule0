@@ -65,14 +65,11 @@ git log --oneline origin/main..HEAD
   sdid spec --repo-root . --check --check-index-fresh --check-graph-imports --check-module-coverage --pending-decisions
   ```
   Surface any unresolved `pending_decision` ADRs or `open_questions` (active `default_in_code`, `blocking_for`, `options`, and `tracking_issue`) under `Unresolved decisions / pending approvals`, and flag any `strict_src_dirs` modules added since the last `spec/` commit (read-only: `git log -n 1 --format=%H -- <spec_dir>` followed by `git diff --name-only --diff-filter=A <last_spec_commit>..HEAD -- <strict_src_dirs>` plus untracked files).
-- **Antigravity quota & cache efficiency (optional, Antigravity only):** Run:
+- **Antigravity quota & cache efficiency (optional, Antigravity only via companion [`rwalsh849/rule0-poweruser`](https://github.com/rwalsh849/rule0-poweruser)):** Run:
   ```bash
-  # Option A (pip / uv):
   poweruser quota-audit --hours 5
-  # Option B (.rule0 Git submodule):
-  python3 <rule0>/rule0/cli.py quota-audit --hours 5
   ```
-  (and optionally `poweruser quota-audit --include-children` / `python3 <rule0>/rule0/cli.py quota-audit --include-children` after `/swarm` or subagent waves). Skips cleanly (`exit 0`, `skipped`) on non-Antigravity harnesses. Surface any current context rollover advisory (`>200k` tokens) or high `cache=0` cold-reload share (`>40%` of uncached input, flagging likely two-model Plan–Execute Orchestrator handoffs or short-TTL cache evictions), recommending a fresh-tab rollover with the `Next-Session Handoff Prompt` by default instead of `/compact` (reserve `/compact` strictly for an active mid-wave `/swarm`).
+  (and optionally `poweruser quota-audit --include-children` after `/swarm` or subagent waves). Skips cleanly (`exit 0`, `skipped`) on non-Antigravity harnesses. Surface any current context rollover advisory (`>200k` tokens) or high `cache=0` cold-reload share (`>40%` of uncached input, flagging likely two-model Plan–Execute Orchestrator handoffs or short-TTL cache evictions), recommending a fresh-tab rollover with the `Next-Session Handoff Prompt` by default instead of `/compact` (reserve `/compact` strictly for an active mid-wave `/swarm`).
 - Check lingering background tasks, dev servers, simulators, or temporary indices started during the session.
 
 ---

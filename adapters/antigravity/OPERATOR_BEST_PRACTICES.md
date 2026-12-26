@@ -39,7 +39,7 @@
    - **Why:** Running `3+` concurrent trains peaks at `35–40` active conversations/hour and can exhaust a rolling 5-hour quota window in `~3 hours` even with healthy prompt-cache hit rates.
 
 5. **Isolate recurring Ops / long-job monitoring into a fresh lightweight single-model tab**
-   - **Rule:** Never leave `10–15 min` recurring checks attached to an accumulated coding or research tab (`> 100k` context). Run sustained monitoring via a dedicated lightweight single-model watcher/tab (`< 20k` context) per [`standards/LONG_JOB_MONITORING.md`](../../standards/LONG_JOB_MONITORING.md), and cancel schedules as soon as the job or incident closes.
+   - **Rule:** Never leave `10–15 min` recurring checks attached to an accumulated coding or research tab (`> 100k` context). Run sustained monitoring via a dedicated lightweight single-model watcher/tab (`< 20k` context) per [`LONG_JOB_MONITORING.md`](https://github.com/rwalsh849/rule0-poweruser/blob/main/standards/LONG_JOB_MONITORING.md) in companion `rwalsh849/rule0-poweruser`, and cancel schedules as soon as the job or incident closes.
    - **Why:** A `10–15 min` timer inside a `200k–500k` tab reloads the entire history uncached (`0%` cache hit) just to evaluate a 2-line liveness check.
 
 6. **Batch replies to active coordinator or Orchestrator tabs**

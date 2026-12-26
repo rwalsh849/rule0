@@ -43,10 +43,15 @@ try:
         sync_pr_issue_lifecycle,
     )
     from poweruser.tracker import WorkQueueError
-except ImportError as _exc:
-    raise unittest.SkipTest(
-        f"Optional companion `rule0-poweruser` package (https://github.com/rwalsh849/rule0-poweruser) not installed: {_exc}"
-    ) from _exc
+    _POWERUSER_AVAILABLE = True
+except ImportError:
+    queue = None  # type: ignore[assignment]
+    cleanup_push_issue_labels = None  # type: ignore[assignment]
+    extract_closing_issue_numbers = None  # type: ignore[assignment]
+    extract_pr_referenced_issues = None  # type: ignore[assignment]
+    sync_pr_issue_lifecycle = None  # type: ignore[assignment]
+    WorkQueueError = RuntimeError  # type: ignore[assignment,misc]
+    _POWERUSER_AVAILABLE = False
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LIFECYCLE_WORKFLOW_PATH = REPO_ROOT / "enforcement" / "github-actions" / "rule0-issue-lifecycle.yml"
@@ -226,6 +231,12 @@ class TestIssueLifecycleConfig(unittest.TestCase):
 
 
 class TestAtomicClaimCreateWorktree(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        if not _POWERUSER_AVAILABLE:
+            raise unittest.SkipTest(
+                "Optional companion `rule0-poweruser` package (https://github.com/rwalsh849/rule0-poweruser) not installed"
+            )
     def _sample_cfg(self) -> ProjectConfig:
         return ProjectConfig(
             repo_name="demo",
@@ -509,7 +520,7 @@ class TestPrePushAndPreToolUseIssueClaimGate(unittest.TestCase):
             v_bad, w_bad = audit_push_issue_claims(root, config=cfg, issue_fetcher=fetcher_bad)
             self.assertEqual(w_bad, [])
             self.assertEqual(len(v_bad), 3)
-            self.assertIn("rule0 queue claim 42", v_bad[0])
+            self.assertIn("poweruser queue claim 42", v_bad[0])
             self.assertIn("blocked", v_bad[1])
             self.assertIn("needs-decision", v_bad[2])
 
@@ -834,6 +845,12 @@ class TestPrePushAndPreToolUseIssueClaimGate(unittest.TestCase):
 
 
 class TestServerSideIssueLifecycle(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        if not _POWERUSER_AVAILABLE:
+            raise unittest.SkipTest(
+                "Optional companion `rule0-poweruser` package (https://github.com/rwalsh849/rule0-poweruser) not installed"
+            )
     def test_pr_issue_sync_fails_closed_before_mutation_and_is_idempotent(self) -> None:
         self.assertEqual(
             extract_pr_referenced_issues(
@@ -1039,7 +1056,7 @@ class TestServerSideIssueLifecycle(unittest.TestCase):
         # Required triggers, non-fork check, github.token, env passing, standalone submodule auto-detection
         self.assertIn("types: [opened, reopened, edited, synchronize]", text)
         self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", text)
-        self.assertIn("RULE0_DIR_IS_SET: ${{ inputs.rule0_path != null }}", text)
+        self.assertIn("POWERUSER_DIR_IS_SET: ${{ inputs.poweruser_path != null }}", text)
         self.assertIn("PR_TITLE: ${{ github.event.pull_request.title }}", text)
         self.assertIn("PR_BODY: ${{ github.event.pull_request.body }}", text)
         self.assertIn("GITHUB_TOKEN: ${{ github.token }}", text)

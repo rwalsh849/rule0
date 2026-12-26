@@ -548,15 +548,15 @@ def audit_push_issue_claims(
         if blocking_hits:
             violations.append(
                 f"[IssueClaimGate] Referenced open issue #{num} carries blocking label(s) {blocking_hits}. "
-                f"Resolve the blocker/decision before pushing, then run `rule0 queue claim {num}`."
+                f"Resolve the blocker/decision before pushing, then run `poweruser queue claim {num}`."
             )
             continue
         has_active_claim = any(lbl.startswith("in-progress:") or lbl.startswith("pr-open:") for lbl in labels)
         if not has_active_claim:
             violations.append(
                 f"[IssueClaimGate] Referenced open issue #{num} is missing an active claim label "
-                f"(`in-progress:*` or `pr-open:*`). Run `rule0 queue claim {num} --branch {display_branch} --env local` "
-                f"(or `rule0 queue claim {num} --create-worktree`) before pushing."
+                f"(`in-progress:*` or `pr-open:*`). Run `poweruser queue claim {num} --branch {display_branch} --env local` "
+                f"(or `poweruser queue claim {num} --create-worktree`) before pushing."
             )
 
     return violations, warnings
