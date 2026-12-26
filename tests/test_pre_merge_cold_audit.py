@@ -593,6 +593,112 @@ class TestPreMergeColdAuditDualProfile(unittest.TestCase):
             finally:
                 _git(root, "worktree", "remove", "--force", str(wt_dir))
 
+    def test_receipt_marker_line_anchoring_standalone_attestation_and_comment_size_guard(self) -> None:
+        """Issues #300 & #303: standalone-line marker anchoring, compact attestation block, and 60k comment guard."""
+        from rule0._review_render import (
+            COLD_AUDIT_ATTESTATION_BEGIN_MARKER,
+            COLD_AUDIT_ATTESTATION_END_MARKER,
+            PR_COMMENT_MAX_CHARS,
+            RECEIPT_BEGIN_MARKER,
+            RECEIPT_END_MARKER,
+            extract_cold_audit_attestation_from_text,
+            extract_receipt_payload_from_text,
+            render_pr_comment_card,
+        )
+
+        repo_root = Path(__file__).resolve().parent.parent
+        ci_wf = (repo_root / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        rp_wf = (repo_root / "enforcement" / "github-actions" / "rule0-review-pack.yml").read_text(encoding="utf-8")
+
+        # 1. Both workflows use standalone-line anchored grep (never substring grep -Fq)
+        anchored_receipt = "grep -Eq '^[[:space:]]*<!-- rule0-review-receipt:begin -->[[:space:]]*$'"
+        anchored_att = "grep -Eq '^[[:space:]]*<!-- rule0-cold-audit-attestation:begin -->[[:space:]]*$'"
+        self.assertIn(anchored_receipt, ci_wf)
+        self.assertIn(anchored_receipt, rp_wf)
+        self.assertIn(anchored_att, rp_wf)
+        self.assertNotIn('grep -Fq "<!-- rule0-review-receipt:begin -->"', ci_wf)
+        self.assertNotIn('grep -Fq "<!-- rule0-review-receipt:begin -->"', rp_wf)
+        self.assertIn("max_chars = 60000", rp_wf)
+
+        # Verify actual grep -Eq behavior on inline mention vs real standalone CRLF marker
+        with tempfile.TemporaryDirectory() as td:
+            prose_only = Path(td) / "prose_only.md"
+            prose_only.write_text(
+                f"Fixing workflow grep for `{RECEIPT_BEGIN_MARKER}` inside prose.\n",
+                encoding="utf-8",
+            )
+            p_inline = subprocess.run(
+                ["grep", "-Eq", "^[[:space:]]*<!-- rule0-review-receipt:begin -->[[:space:]]*$", str(prose_only)],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10,
+            )
+            self.assertEqual(p_inline.returncode, 1)
+
+            real_crlf = Path(td) / "real_crlf.md"
+            real_crlf.write_bytes(f"PR summary\r\n  {RECEIPT_BEGIN_MARKER}  \r\n```json\r\n{{}}\r\n```\r\n".encode("utf-8"))
+            p_real = subprocess.run(
+                ["grep", "-Eq", "^[[:space:]]*<!-- rule0-review-receipt:begin -->[[:space:]]*$", str(real_crlf)],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10,
+            )
+            self.assertEqual(p_real.returncode, 0)
+
+        # 2. extract_receipt_payload_from_text ignores inline prose mentions when a real block is present (and fails closed if absent)
+        with self.assertRaises(ValueError):
+            extract_receipt_payload_from_text(f"Mentions `{RECEIPT_BEGIN_MARKER}` inline only.")
+
+        mixed_body = (
+            f"Fixes `{RECEIPT_BEGIN_MARKER}` detection.\r\n\r\n"
+            f"  {RECEIPT_BEGIN_MARKER}  \r\n"
+            "```json\r\n"
+            '{"schema_version": "1.0", "risk_tier": 0}\r\n'
+            "```\r\n"
+            f"{RECEIPT_END_MARKER}\r\n"
+        )
+        parsed = extract_receipt_payload_from_text(mixed_body)
+        self.assertEqual(parsed["schema_version"], "1.0")
+        self.assertEqual(parsed["risk_tier"], 0)
+
+        # 3. Standalone compact cold-audit attestation extraction (#300) + fail-closed negative cases
+        sample_att = {"schema_version": "1.0", "findings_p0": 0, "findings_p1": 0, "auditor_mode": "subagent"}
+        att_body = (
+            f"Mentions `{COLD_AUDIT_ATTESTATION_BEGIN_MARKER}` inline.\r\n\r\n"
+            f"{COLD_AUDIT_ATTESTATION_BEGIN_MARKER}\r\n"
+            "```json\r\n"
+            + json.dumps(sample_att, indent=2)
+            + "\r\n```\r\n"
+            + f"{COLD_AUDIT_ATTESTATION_END_MARKER}\r\n"
+        )
+        self.assertEqual(extract_cold_audit_attestation_from_text(att_body), sample_att)
+        self.assertIsNone(extract_cold_audit_attestation_from_text("Plain PR description with no blocks."))
+        with self.assertRaises(ValueError):
+            extract_cold_audit_attestation_from_text(
+                f"{COLD_AUDIT_ATTESTATION_BEGIN_MARKER}\n```json\n{{not-json\n```\n{COLD_AUDIT_ATTESTATION_END_MARKER}\n"
+            )
+        with self.assertRaises(ValueError):
+            extract_cold_audit_attestation_from_text(
+                f"{COLD_AUDIT_ATTESTATION_BEGIN_MARKER}\n{COLD_AUDIT_ATTESTATION_BEGIN_MARKER}\n{COLD_AUDIT_ATTESTATION_END_MARKER}\n"
+            )
+
+        # 4. Sticky PR comment size guard (#300): preserves small cards, strips <details> JSON on >60k cards
+        small_card = "# PR Review Receipt\n\nSummary.\n\n<details>\n```json\n{}\n```\n</details>\n"
+        small_out = render_pr_comment_card(small_card)
+        self.assertIn("<details>", small_out)
+
+        huge_json = '{"nodes": ["' + ("x" * (PR_COMMENT_MAX_CHARS + 5000)) + '"]}'
+        huge_card = f"# PR Review Receipt\n\nHuman summary.\n\n<details>\n```json\n{huge_json}\n```\n</details>\n"
+        compact_out = render_pr_comment_card(huge_card)
+        self.assertLessEqual(len(compact_out), PR_COMMENT_MAX_CHARS)
+        self.assertIn("Human summary.", compact_out)
+        self.assertNotIn("<details>", compact_out)
+        self.assertIn("$GITHUB_STEP_SUMMARY", compact_out)
+        with self.assertRaises(ValueError):
+            render_pr_comment_card(small_card, max_chars=0)
+
 
 if __name__ == "__main__":
     unittest.main()

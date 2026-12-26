@@ -22,6 +22,19 @@ from rule0.config import safe_finite_float
 
 RECEIPT_BEGIN_MARKER = "<!-- rule0-review-receipt:begin -->"
 RECEIPT_END_MARKER = "<!-- rule0-review-receipt:end -->"
+COLD_AUDIT_ATTESTATION_BEGIN_MARKER = "<!-- rule0-cold-audit-attestation:begin -->"
+COLD_AUDIT_ATTESTATION_END_MARKER = "<!-- rule0-cold-audit-attestation:end -->"
+PR_COMMENT_MAX_CHARS = 60_000
+
+_RECEIPT_BEGIN_LINE_RE = re.compile(rf"^[ \t]*{re.escape(RECEIPT_BEGIN_MARKER)}[ \t]*$", re.MULTILINE)
+_RECEIPT_END_LINE_RE = re.compile(rf"^[ \t]*{re.escape(RECEIPT_END_MARKER)}[ \t]*$", re.MULTILINE)
+_ATTESTATION_BEGIN_LINE_RE = re.compile(
+    rf"^[ \t]*{re.escape(COLD_AUDIT_ATTESTATION_BEGIN_MARKER)}[ \t]*$", re.MULTILINE
+)
+_ATTESTATION_END_LINE_RE = re.compile(
+    rf"^[ \t]*{re.escape(COLD_AUDIT_ATTESTATION_END_MARKER)}[ \t]*$", re.MULTILINE
+)
+_DETAILS_BLOCK_RE = re.compile(r"\n*<details>.*?</details>\s*$", re.DOTALL)
 
 _ATTENTION_HOTSPOT_KINDS: Tuple[str, ...] = (
     "rule0_ok_exemption",
@@ -435,14 +448,29 @@ def compute_receipt_sha256(receipt: Mapping[str, Any]) -> str:
     return hashlib.sha256(canonical).hexdigest()
 
 
+def _extract_fenced_json_block(block: str) -> str:
+    lines = block.strip().splitlines()
+    if lines and lines[0].strip().startswith("```"):
+        lines = lines[1:]
+    if lines and lines[-1].strip() == "```":
+        lines = lines[:-1]
+    return "\n".join(lines).strip()
+
+
 def extract_receipt_payload_from_text(raw_text: str, *, source: str = "<receipt>") -> Dict[str, Any]:
-    """Extract and parse a review receipt JSON object from raw JSON or Markdown with embedded receipt markers."""
-    stripped = raw_text.lstrip("\ufeff").strip()
+    """Extract and parse a review receipt JSON object from raw JSON or Markdown with embedded receipt markers.
+
+    Markers are matched strictly on standalone lines (ignoring inline/backticked prose mentions, `#303`).
+    """
+    normalized = raw_text.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+    stripped = normalized.strip()
     if not stripped:
         raise ValueError(f"[ReceiptParseError] Empty receipt file: {source}")
 
-    begin_count = stripped.count(RECEIPT_BEGIN_MARKER)
-    end_count = stripped.count(RECEIPT_END_MARKER)
+    begin_matches = list(_RECEIPT_BEGIN_LINE_RE.finditer(normalized))
+    end_matches = list(_RECEIPT_END_LINE_RE.finditer(normalized))
+    begin_count = len(begin_matches)
+    end_count = len(end_matches)
 
     if begin_count > 0 or end_count > 0:
         if begin_count != 1 or end_count != 1:
@@ -450,17 +478,11 @@ def extract_receipt_payload_from_text(raw_text: str, *, source: str = "<receipt>
                 f"[ReceiptParseError] {source}: expected exactly one {RECEIPT_BEGIN_MARKER!r} and "
                 f"one {RECEIPT_END_MARKER!r} block (found begin={begin_count}, end={end_count})"
             )
-        start_idx = stripped.index(RECEIPT_BEGIN_MARKER) + len(RECEIPT_BEGIN_MARKER)
-        end_idx = stripped.index(RECEIPT_END_MARKER)
+        start_idx = begin_matches[0].end()
+        end_idx = end_matches[0].start()
         if end_idx <= start_idx:
             raise ValueError(f"[ReceiptParseError] {source}: receipt end marker precedes begin marker")
-        block = stripped[start_idx:end_idx].strip()
-        lines = block.splitlines()
-        if lines and lines[0].strip().startswith("```"):
-            lines = lines[1:]
-        if lines and lines[-1].strip() == "```":
-            lines = lines[:-1]
-        json_blob = "\n".join(lines).strip()
+        json_blob = _extract_fenced_json_block(normalized[start_idx:end_idx])
     elif stripped.startswith("{"):
         json_blob = stripped
     else:
@@ -477,6 +499,75 @@ def extract_receipt_payload_from_text(raw_text: str, *, source: str = "<receipt>
     if not isinstance(parsed, dict):
         raise ValueError(f"[ReceiptParseError] {source}: expected JSON object, got {type(parsed).__name__}")
     return parsed
+
+
+def extract_cold_audit_attestation_from_text(
+    raw_text: str,
+    *,
+    source: str = "<pr_body>",
+) -> Optional[Dict[str, Any]]:
+    """Extract a cold-audit attestation dict from a standalone attestation block (`#300`) or embedded receipt."""
+    normalized = raw_text.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+    att_begins = list(_ATTESTATION_BEGIN_LINE_RE.finditer(normalized))
+    att_ends = list(_ATTESTATION_END_LINE_RE.finditer(normalized))
+    if att_begins or att_ends:
+        if len(att_begins) != 1 or len(att_ends) != 1:
+            raise ValueError(
+                f"[ColdAuditParseError] {source}: expected exactly one {COLD_AUDIT_ATTESTATION_BEGIN_MARKER!r} "
+                f"and one {COLD_AUDIT_ATTESTATION_END_MARKER!r} block "
+                f"(found begin={len(att_begins)}, end={len(att_ends)})"
+            )
+        start_idx = att_begins[0].end()
+        end_idx = att_ends[0].start()
+        if end_idx <= start_idx:
+            raise ValueError(f"[ColdAuditParseError] {source}: attestation end marker precedes begin marker")
+        json_blob = _extract_fenced_json_block(normalized[start_idx:end_idx])
+        try:
+            parsed = json.loads(json_blob, parse_constant=_reject_non_finite_constant)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"[ColdAuditParseError] {source}: invalid attestation JSON: {exc}") from exc
+        if not isinstance(parsed, dict):
+            raise ValueError(
+                f"[ColdAuditParseError] {source}: expected JSON object, got {type(parsed).__name__}"
+            )
+        return parsed
+
+    if _RECEIPT_BEGIN_LINE_RE.search(normalized):
+        receipt = extract_receipt_payload_from_text(normalized, source=source)
+        cold = receipt.get("cold_audit")
+        if isinstance(cold, dict) and isinstance(cold.get("attestation"), dict):
+            return dict(cold["attestation"])
+    return None
+
+
+def render_pr_comment_card(
+    live_receipt_md: str,
+    *,
+    marker: str = "<!-- rule0-review-pack-card -->",
+    max_chars: int = PR_COMMENT_MAX_CHARS,
+) -> str:
+    """Render sticky PR comment body guarded against GitHub's 65,536-char limit (`#300`).
+
+    When the full card exceeds ``max_chars``, omits the embedded ``<details>`` raw JSON block
+    while keeping the full human-readable review card and pointing to ``$GITHUB_STEP_SUMMARY``.
+    """
+    if isinstance(max_chars, bool) or not isinstance(max_chars, int) or max_chars < 1:
+        raise ValueError(f"max_chars must be a positive integer, got {max_chars!r}")
+    full = f"{marker}\n{live_receipt_md}"
+    if len(full) <= max_chars:
+        return full
+    compact_body = _DETAILS_BLOCK_RE.sub("", live_receipt_md).rstrip()
+    note = (
+        "\n\n> **Note (`#300`):** Full canonical receipt JSON omitted from this PR comment to stay "
+        "within GitHub's 65,536-character limit. See the complete commit-bound JSON receipt in "
+        "the GitHub Actions Job Summary (`$GITHUB_STEP_SUMMARY`).\n"
+    )
+    compact = f"{marker}\n{compact_body}{note}"
+    if len(compact) <= max_chars:
+        return compact
+    trunc_suffix = "\n\n_(Truncated to fit GitHub's comment size limit; see `$GITHUB_STEP_SUMMARY` for full card.)_\n"
+    budget = max(0, max_chars - len(trunc_suffix))
+    return compact[:budget].rstrip() + trunc_suffix
 
 
 def _md_escape(val: Any) -> str:

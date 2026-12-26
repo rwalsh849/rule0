@@ -208,6 +208,8 @@
 | `issue` | `288` | CAP-001, CAP-002, CAP-008 | - |
 | `issue` | `289` | CAP-001, CAP-009 | - |
 | `issue` | `295` | CAP-009 | - |
+| `issue` | `300` | CAP-009 | - |
+| `issue` | `303` | CAP-009 | - |
 | `issue` | `35` | CAP-002 | - |
 | `issue` | `38` | CAP-002 | - |
 | `issue` | `39` | CAP-002 | - |

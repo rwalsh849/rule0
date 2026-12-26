@@ -162,8 +162,14 @@ jobs:
             TARGET_ROOT="$WT_DIR"
 
             gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq '.body // ""' > "$PR_BODY_FILE"
-            if grep -Fq "<!-- rule0-review-receipt:begin -->" "$PR_BODY_FILE"; then
+            HAS_STANDALONE_ATTESTATION="false"
+            if grep -Eq '^[[:space:]]*<!-- rule0-review-receipt:begin -->[[:space:]]*$' "$PR_BODY_FILE"; then
               HAS_PR_BODY_RECEIPT="true"
+            fi
+            if grep -Eq '^[[:space:]]*<!-- rule0-cold-audit-attestation:begin -->[[:space:]]*$' "$PR_BODY_FILE"; then
+              HAS_STANDALONE_ATTESTATION="true"
+            fi
+            if [ "$HAS_PR_BODY_RECEIPT" = "true" ] || [ "$HAS_STANDALONE_ATTESTATION" = "true" ]; then
               ATT_FILE="$RUNNER_TEMP/pr_cold_audit_attestation.json"
               rm -f "$ATT_FILE"
               PR_BODY_FILE="$PR_BODY_FILE" ATT_FILE="$ATT_FILE" python3 - <<'PY'
@@ -172,24 +178,52 @@ jobs:
           import re
           from pathlib import Path
 
-          text = Path(os.environ["PR_BODY_FILE"]).read_text(encoding="utf-8", errors="replace")
-          m = re.search(
-              r"<!--\s*rule0-review-receipt:begin\s*-->.*?```json\s*(.*?)\s*```.*?<!--\s*rule0-review-receipt:end\s*-->",
-              text,
-              flags=re.DOTALL,
+          text = Path(os.environ["PR_BODY_FILE"]).read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+
+          def _extract_block(begin_marker: str, end_marker: str) -> str | None:
+              begins = list(re.finditer(rf"^[ \t]*{re.escape(begin_marker)}[ \t]*$", text, flags=re.MULTILINE))
+              ends = list(re.finditer(rf"^[ \t]*{re.escape(end_marker)}[ \t]*$", text, flags=re.MULTILINE))
+              if len(begins) != 1 or len(ends) != 1 or ends[0].start() <= begins[0].end():
+                  return None
+              lines = text[begins[0].end():ends[0].start()].strip().splitlines()
+              if lines and lines[0].strip().startswith("```"):
+                  lines = lines[1:]
+              if lines and lines[-1].strip() == "```":
+                  lines = lines[:-1]
+              return "\n".join(lines).strip()
+
+          att_obj = None
+          att_blob = _extract_block(
+              "<!-- rule0-cold-audit-attestation:begin -->",
+              "<!-- rule0-cold-audit-attestation:end -->",
           )
-          if m:
+          if att_blob:
               try:
-                  payload = json.loads(m.group(1), parse_constant=lambda c: (_ for _ in ()).throw(ValueError(c)))
+                  parsed = json.loads(att_blob, parse_constant=lambda c: (_ for _ in ()).throw(ValueError(c)))
               except (ValueError, json.JSONDecodeError):
-                  payload = None
-              if isinstance(payload, dict):
-                  cold = payload.get("cold_audit")
-                  if isinstance(cold, dict) and isinstance(cold.get("attestation"), dict):
-                      Path(os.environ["ATT_FILE"]).write_text(
-                          json.dumps(cold["attestation"], indent=2, sort_keys=True, ensure_ascii=True, allow_nan=False) + "\n",
-                          encoding="utf-8",
-                      )
+                  parsed = None
+              if isinstance(parsed, dict):
+                  att_obj = parsed
+          else:
+              rec_blob = _extract_block(
+                  "<!-- rule0-review-receipt:begin -->",
+                  "<!-- rule0-review-receipt:end -->",
+              )
+              if rec_blob:
+                  try:
+                      payload = json.loads(rec_blob, parse_constant=lambda c: (_ for _ in ()).throw(ValueError(c)))
+                  except (ValueError, json.JSONDecodeError):
+                      payload = None
+                  if isinstance(payload, dict):
+                      cold = payload.get("cold_audit")
+                      if isinstance(cold, dict) and isinstance(cold.get("attestation"), dict):
+                          att_obj = cold["attestation"]
+
+          if isinstance(att_obj, dict):
+              Path(os.environ["ATT_FILE"]).write_text(
+                  json.dumps(att_obj, indent=2, sort_keys=True, ensure_ascii=True, allow_nan=False) + "\n",
+                  encoding="utf-8",
+              )
           PY
               if [ -s "$ATT_FILE" ]; then
                 EXTRA_ARGS+=(--cold-audit-attestation "$ATT_FILE")
@@ -234,10 +268,30 @@ jobs:
 
           if [ -n "${PR_NUMBER:-}" ] && [ "${COMMENT_PR:-false}" = "true" ] && [ -s "$LIVE_RECEIPT" ]; then
             MARKER="<!-- rule0-review-pack-card -->"
-            {
-              printf '%s\n' "$MARKER"
-              cat "$LIVE_RECEIPT"
-            } > "$RUNNER_TEMP/pr_comment_body.md"
+            LIVE_RECEIPT="$LIVE_RECEIPT" COMMENT_OUT="$RUNNER_TEMP/pr_comment_body.md" MARKER="$MARKER" python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          max_chars = 60000
+          marker = os.environ["MARKER"]
+          live_md = Path(os.environ["LIVE_RECEIPT"]).read_text(encoding="utf-8", errors="replace")
+          full = f"{marker}\n{live_md}"
+          if len(full) <= max_chars:
+              out = full
+          else:
+              compact_body = re.sub(r"\n*<details>.*?</details>\s*$", "", live_md, flags=re.DOTALL).rstrip()
+              note = (
+                  "\n\n> **Note (`#300`):** Full canonical receipt JSON omitted from this PR comment to stay "
+                  "within GitHub's 65,536-character limit. See the complete commit-bound JSON receipt in "
+                  "the GitHub Actions Job Summary (`$GITHUB_STEP_SUMMARY`).\n"
+              )
+              out = f"{marker}\n{compact_body}{note}"
+              if len(out) > max_chars:
+                  suffix = "\n\n_(Truncated to fit GitHub's comment size limit; see `$GITHUB_STEP_SUMMARY` for full card.)_\n"
+                  out = out[: max(0, max_chars - len(suffix))].rstrip() + suffix
+          Path(os.environ["COMMENT_OUT"]).write_text(out, encoding="utf-8")
+          PY
             EXISTING_ID="$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" --paginate --jq ".[] | select(.body | contains(\"${MARKER}\")) | .id" | head -n 1 || true)"
             if [ -n "$EXISTING_ID" ]; then
               jq -Rs '{body: .}' "$RUNNER_TEMP/pr_comment_body.md" | gh api "repos/${GITHUB_REPOSITORY}/issues/comments/${EXISTING_ID}" --method PATCH --input -
