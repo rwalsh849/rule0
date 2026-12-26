@@ -2,6 +2,30 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
+## 2.1.2 (2026-12-26)
+
+Drop-in patch release hardening PR Review Pack receipt detection & GitHub 65 KB body/comment limits (`#300`, `#303`), splitting all five `>1,500`-LOC core modules below `1,200` LOC (`#288`), completing migration of the Level-3 `start-sdlc-session` Antigravity skill to `rule0-poweruser` (`#287`), and adding empirical benchmark links to `README.md` (`#299`).
+
+### Fixed
+- **Standalone-Line Anchored Receipt Markers, Compact Cold-Audit Attestation Block & 60 KB PR Comment Guard (`rule0/_review_render.py`, `.github/workflows/ci.yml`, `enforcement/github-actions/rule0-review-pack.yml`, `spec/capabilities/CAP-009.md`, `tests/test_pre_merge_cold_audit.py` — PR #304, closes #300, #303):**
+  - Anchored PR-body receipt detection in both workflows to standalone marker lines (`^[[:space:]]*<!-- rule0-review-receipt:begin -->[[:space:]]*$`) and updated `extract_receipt_payload_from_text()` to match standalone lines (CRLF-safe), preventing inline/backticked prose mentions from false-triggering `--verify-receipt`.
+  - Added compact standalone `<!-- rule0-cold-audit-attestation:begin -->` / `<!-- rule0-cold-audit-attestation:end -->` extraction (`extract_cold_audit_attestation_from_text()`) so large hub-node PRs under `cold_audit_policy: "enforce"` stay well below GitHub's 65,536-character PR body cap.
+  - Added a `60,000`-character sticky PR comment guard (`render_pr_comment_card()` + inline workflow guard in `rule0-review-pack.yml`) omitting raw `<details>` JSON on oversized receipts while keeping the full human review card and pointing to `$GITHUB_STEP_SUMMARY`.
+
+### Changed
+- **Core Module Decomposition Below `1,200` LOC (`rule0/_guard_test_quality.py`, `rule0/_guard_test_mocks.py`, `rule0/_guard_test_diff.py`, `rule0/config.py`, `rule0/_config_models.py`, `rule0/_config_layer_gravity.py`, `rule0/_config_friction.py`, `rule0/_guard_test_mutation.py`, `rule0/_guard_mutation_select.py`, `rule0/_guard_layer_gravity.py`, `rule0/_guard_layer_lex.py`, `rule0/cli.py`, `rule0/_cli_harnesses.py`, `spec/` — PR #302, closes #288):**
+  - Split all 5 oversized core modules into cohesive single-responsibility internal helpers (`<= 1,105` LOC each) with zero public API or test regressions.
+- **Moved Level-3 `start-sdlc-session` Skill to `rule0-poweruser` (`adapters/antigravity/skills/start-sdlc-session/SKILL.md`, `HARNESS_INTEGRATION.md` — PR #301, closes #287):**
+  - Removed the Level-3 `/swarm` rolling-train playbook from core `rule0` now that it lives in `rwalsh849/rule0-poweruser` (`>= 0.2.1`).
+- **Empirical Evidence README Summary (`README.md` — PR #299):**
+  - Added a concise **Why Mechanical Guardrails & Specs? (Empirical Evidence)** section linking to the open-source harnesses and anonymized `144`-run effort & `64`-run SDID ablation reports in `rwalsh849/rule0-poweruser/benchmarks/`.
+
+### Upgrade Notes
+- **Drop-in patch release (`2.1.1` → `2.1.2`):** Zero breaking CLI, config, or Python public API changes.
+- **Level-3 Antigravity `/swarm` operators (`#287`):** `adapters/antigravity/skills/start-sdlc-session/SKILL.md` now lives in companion [`rwalsh849/rule0-poweruser`](https://github.com/rwalsh849/rule0-poweruser) (`v0.2.1+`).
+- **Review Pack workflow consumers (`#300`, `#303`):** Refresh any local copy of `enforcement/github-actions/rule0-review-pack.yml` from `v2.1.2` (or reference `@v2.1.2`) to get standalone-line receipt detection, compact cold-audit attestation support, and the `60,000`-char PR comment guard.
+- Upgrade via `pip install -U "rule0==2.1.2" && rule0 sync --repo-root . --show-upgrade-notes` (or `git -C .rule0 fetch --tags && git -C .rule0 checkout v2.1.2`). Pair with `rule0-sdid==0.9.2` and `rule0-poweruser==0.2.1`.
+
 ## 2.1.1 (2026-12-26)
 
 Drop-in patch release fixing `enforcement/github-actions/rule0-review-pack.yml` under `cold_audit_policy: "enforce"` (`#295`) and enhancing `rule0 guard --advise` + `skills/upgrade-rule0/SKILL.md` to surface all applicable disabled opt-in capabilities in deterministic priority order (`#294`).
