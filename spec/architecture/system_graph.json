@@ -16,6 +16,7 @@
       ],
       "module_globs": [
         "rule0/config.py",
+        "rule0/_config_*.py",
         "rule0/hook_python.py",
         "rule0/plugins.py"
       ]

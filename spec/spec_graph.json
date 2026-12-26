@@ -427,6 +427,7 @@
         "268",
         "270",
         "277",
+        "288",
         "289",
         "4"
       ],
@@ -583,7 +584,7 @@
     "spec/contracts/CONTRACT-005-sdid-frontmatter-and-defrag.md"
   ],
   "coverage": {
-    "issue_count": 38,
+    "issue_count": 39,
     "issues": {
       "124": {
         "capabilities": [
@@ -797,6 +798,12 @@
         ],
         "decisions": []
       },
+      "288": {
+        "capabilities": [
+          "CAP-001"
+        ],
+        "decisions": []
+      },
       "289": {
         "capabilities": [
           "CAP-001",
@@ -978,6 +985,7 @@
       "268",
       "270",
       "277",
+      "288",
       "289",
       "295",
       "35",
@@ -1929,6 +1937,7 @@
       "id": "config_core",
       "module_globs": [
         "rule0/config.py",
+        "rule0/_config_*.py",
         "rule0/hook_python.py",
         "rule0/plugins.py"
       ],
