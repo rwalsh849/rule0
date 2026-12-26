@@ -25,6 +25,13 @@ Works standalone or underneath **OpenSpec, GitHub Spec Kit, BMAD, or `sdid`**. S
 
 Both companion packages auto-register via the `rule0.plugins` entry point. See [Upgrading to `v2.1.1`](#upgrading-to-v211) below.
 
+## Why Mechanical Guardrails & Specs? (Empirical Evidence)
+
+Unlike static `AGENTS.md` prose or unvalidated `DESIGN.md` files that drift and get ignored, `rule0` and `sdid` enforce architecture, schemas, and test quality mechanically at commit time. All benchmark harnesses, analyzers, and strictly anonymized datasets are open-sourced in [`rwalsh849/rule0-poweruser/benchmarks/`](https://github.com/rwalsh849/rule0-poweruser/tree/main/benchmarks):
+
+- **Mechanical Early-Warning & Escalation ([`144`-run effort benchmark](https://github.com/rwalsh849/rule0-poweruser/blob/main/benchmarks/reports/issue_276_empirical_report.md)):** `rule0` mechanical signals (`[Rule0ThrashAdvisory]`, `max_same_rule_send_backs`) predicted gate exhaustion at **`ROC-AUC = 0.930–0.971`** (`p = 0.001`), enabling `LOW → HIGH` escalation on Attempt-1 test failures that rescued **`71.4%`** of recoverable failures at **`-35%` lower cost** than `Always HIGH`.
+- **Executable Specs Over Static Prose ([`64`-run paired SDID ablation](https://github.com/rwalsh849/rule0-poweruser/blob/main/benchmarks/reports/sdid_ablation_v1_report.md)):** Across `32` matched pairs (`0` out-of-sandbox leak reads), mechanically drift-checked specs + surgical `--context-for` slicing improved file-targeting Jaccard (`+14.5%`, `p = 0.0023`) and recall (`+12.6%`, `p = 0.0129`) with **`0` holdout regressions**, doubled `polyglot_arch` holdout pass rate (`12.5% → 25.0%`), and tripled holdout accuracy (`25% → 75%`, `-31.6%` BCU, `-37.5%` wall time) when paired with machine-checked JSON Schemas (`--check-boundary-schemas`). *(A follow-up 3-arm study isolating static `prose_design_doc_only` is tracked in [`rwalsh849/rule0-poweruser#9`](https://github.com/rwalsh849/rule0-poweruser/issues/9).)*
+
 ## Upgrading to `v2.1.1`
 
 - **Level-1 & Level-2 users:** Zero breaking changes — run `pip install -U "rule0==2.1.1" && rule0 sync --repo-root . --show-upgrade-notes` (or `git -C .rule0 checkout v2.1.1`).
