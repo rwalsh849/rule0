@@ -154,7 +154,8 @@
       ],
       "module_globs": [
         "rule0/cli.py",
-        "rule0/_cli_*.py"
+        "rule0/_cli_*.py",
+        "rule0/scorecard.py"
       ]
     }
   ]

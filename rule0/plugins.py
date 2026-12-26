@@ -131,6 +131,14 @@ class Rule0Plugin:
     ) -> Optional[Dict[str, Any]]:
         return None
 
+    def on_scorecard(
+        self,
+        repo_root: Path,
+        config: ProjectConfig,
+        context: Mapping[str, Any],
+    ) -> Optional[Dict[str, Any]]:
+        return None
+
     def resolve_spec_cli(
         self,
         repo_root: Path,
@@ -538,6 +546,26 @@ def run_plugin_assurance_brief(
             if not isinstance(res, Mapping):
                 raise PluginLoadError(
                     f"[Rule0Plugin] Plugin {plugin.name!r} on_assurance_brief returned non-mapping {type(res).__name__}"
+                )
+            results[plugin.name] = dict(res)
+    return results
+
+
+def run_plugin_scorecard(
+    repo_root: Path,
+    config: ProjectConfig,
+    context: Mapping[str, Any],
+    *,
+    plugins: Optional[Sequence[Rule0Plugin]] = None,
+) -> Dict[str, Dict[str, Any]]:
+    active = tuple(plugins) if plugins is not None else load_plugins(repo_root, config)
+    results: Dict[str, Dict[str, Any]] = {}
+    for plugin in active:
+        res = plugin.on_scorecard(repo_root, config, context)
+        if res is not None:
+            if not isinstance(res, Mapping):
+                raise PluginLoadError(
+                    f"[Rule0Plugin] Plugin {plugin.name!r} on_scorecard returned non-mapping {type(res).__name__}"
                 )
             results[plugin.name] = dict(res)
     return results

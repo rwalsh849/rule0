@@ -101,6 +101,7 @@ _DELEGATED_DESCRIPTIONS: Tuple[Tuple[str, str], ...] = (
     ("guard", "Run Rule 0 AST/diff guard, baseline report, advise, or lifecycle hooks"),
     ("check", "Alias for `rule0 guard` (defaults to --check when no guard action flag is given)"),
     ("stats", "Show read-only local friction telemetry report (DEC-010)"),
+    ("scorecard", "Compute read-only single-repo engineering goodness scorecard (FSA, 3d/7d/14d survival, lead time, canaries)"),
     ("test-audit", "Audit unit-test timing budgets, JUnit XML reports, and static anti-patterns"),
     ("review-pack", "Assemble or verify commit-bound PR review receipts (DEC-012)"),
     ("pr-receipt", "Alias for `rule0 review-pack` (commit-bound PR review receipt & risk routing)"),
@@ -1307,6 +1308,10 @@ def _dispatch_delegated(command: str, rest: Sequence[str]) -> int:
         from rule0 import guard
 
         return guard.stats_main(argv_list)
+    if command == "scorecard":
+        from rule0 import scorecard
+
+        return scorecard.main(argv_list)
     if command == "test-audit":
         from rule0 import test_audit
 

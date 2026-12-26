@@ -424,6 +424,7 @@
         "231",
         "239",
         "260",
+        "268",
         "4"
       ],
       "source_prs": [
@@ -596,6 +597,7 @@
         "167",
         "168",
         "184",
+        "268",
         "68",
         "72"
       ],
@@ -652,7 +654,7 @@
     "spec/contracts/CONTRACT-005-sdid-frontmatter-and-defrag.md"
   ],
   "coverage": {
-    "issue_count": 36,
+    "issue_count": 37,
     "issues": {
       "124": {
         "capabilities": [
@@ -862,6 +864,13 @@
         ],
         "decisions": []
       },
+      "268": {
+        "capabilities": [
+          "CAP-001",
+          "CAP-008"
+        ],
+        "decisions": []
+      },
       "35": {
         "capabilities": [
           "CAP-002"
@@ -1049,6 +1058,7 @@
       "239",
       "244",
       "260",
+      "268",
       "35",
       "37",
       "38",
@@ -2014,7 +2024,8 @@
       "id": "cli_entrypoint",
       "module_globs": [
         "rule0/cli.py",
-        "rule0/_cli_*.py"
+        "rule0/_cli_*.py",
+        "rule0/scorecard.py"
       ],
       "name": "Unified Top-Level CLI & Option A Asset Materializer",
       "purpose": "Provide the unified `rule0` CLI entrypoint (`rule0 --help`, `rule0 --version`, zero-duplication subcommand dispatch) and Option A `rule0 init` / `rule0 sync` asset materialization from bundled wheel resources.",
