@@ -452,6 +452,10 @@ def compute_risk_tier(
         tier1_reasons.append(
             f"Tier 1: Modified public API surface or constants ({len(changed_symbols)} symbol(s))"
         )
+    untested_hs = [h for h in attention_hotspots if h.get("kind") == "untested_code_diff"]
+    if untested_hs:
+        paths = ", ".join(sorted({str(h["path"]) for h in untested_hs})[:4])
+        tier1_reasons.append(f"Tier 1: Code file(s) changed without accompanying test updates: {paths}")
 
     if tier1_reasons:
         return 1, tier1_reasons

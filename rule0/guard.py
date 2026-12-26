@@ -80,6 +80,7 @@ from rule0._guard_layer_gravity import (
     audit_diff_layer_gravity,
     audit_repo_layer_gravity,
 )
+from rule0._guard_test_quality import audit_code_diff_requires_tests
 from rule0.config import (
     ConfigError,
     DEFAULT_FORBIDDEN_RUNTIME_PREFIXES,
@@ -714,6 +715,9 @@ def audit_diff_rule0_invariants(
 
     if r0.layer_gravity is not None:
         violations.extend(audit_diff_layer_gravity(root, cfg, resolved_base=eff_base, staged=staged))
+
+    if cfg.test_audit.code_diff_test_policy == "enforce":
+        violations.extend(audit_code_diff_requires_tests(root, cfg, base_ref=eff_base, staged=staged))
 
     try:
         plugin_diff_viols = run_plugin_diff_checks(

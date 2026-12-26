@@ -18,7 +18,13 @@ import tokenize
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from rule0._guard_test_mutation import audit_diff_mutations
-from rule0._guard_test_quality import audit_test_diff, audit_test_quality_static, summarize_rule_counts
+from rule0._guard_test_quality import (
+    audit_code_diff_requires_tests,
+    audit_test_diff,
+    audit_test_quality_static,
+    find_untested_code_diff_files,
+    summarize_rule_counts,
+)
 from rule0.config import ProjectConfig
 from rule0.test_audit import audit_test_files_static
 
@@ -38,9 +44,10 @@ HOTSPOT_KIND_PRIORITY: Dict[str, int] = {
     "test_deleted": 4,
     "test_skipped": 5,
     "test_assertion_weakened": 6,
-    "security_or_hook_boundary": 7,
-    "ci_or_release_workflow": 8,
-    "mock_target": 9,
+    "untested_code_diff": 7,
+    "security_or_hook_boundary": 8,
+    "ci_or_release_workflow": 9,
+    "mock_target": 10,
 }
 
 _NEGATIVE_UNITTEST_METHODS: frozenset[str] = frozenset(
@@ -795,10 +802,40 @@ def compute_pillar_testing(
         }
     )
 
+    untested_code_hotspots: List[Dict[str, Any]] = []
+    code_diff_test_violations: List[str] = []
+    if tcfg.code_diff_test_policy in ("advise", "enforce"):
+        untested_files, _diff_tests = find_untested_code_diff_files(
+            root,
+            cfg,
+            base_ref=merge_base_sha,
+            diff_entries=diff_entries,
+        )
+        for uf in untested_files[:10]:
+            untested_code_hotspots.append(
+                {
+                    "kind": "untested_code_diff",
+                    "path": uf,
+                    "line": None,
+                    "symbol": None,
+                    "detail": "Governed code file changed without an accompanying test update in diff",
+                }
+            )
+        if tcfg.code_diff_test_policy == "enforce" and untested_files:
+            code_diff_test_violations.extend(
+                audit_code_diff_requires_tests(
+                    root,
+                    cfg,
+                    base_ref=merge_base_sha,
+                    diff_entries=diff_entries,
+                )
+            )
+
     testing_hotspots = dedup_and_sort_hotspots(
         [
             *diff_wide_rule0_ok,
             *(d_hot.get("attention_hotspots") or ()),
+            *untested_code_hotspots,
         ]
     )
     added_rule0_ok_count = sum(1 for h in testing_hotspots if h["kind"] == "rule0_ok_exemption")
@@ -809,6 +846,7 @@ def compute_pillar_testing(
             *static_violations,
             *diff_violations,
             *mutation_violations,
+            *code_diff_test_violations,
         ]
     )
 

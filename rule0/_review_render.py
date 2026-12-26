@@ -31,6 +31,7 @@ _ATTENTION_HOTSPOT_KINDS: Tuple[str, ...] = (
     "test_deleted",
     "test_skipped",
     "test_assertion_weakened",
+    "untested_code_diff",
     "mock_target",
     "security_or_hook_boundary",
     "ci_or_release_workflow",
