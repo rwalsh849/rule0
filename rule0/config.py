@@ -386,12 +386,16 @@ class SpecConfig:
     enforce_pre_edit_context: Optional[bool] = None
 
 
+VALID_TEST_RUNNERS: Tuple[str, ...] = ("auto", "unittest", "pytest")
+
+
 @dataclass(frozen=True)
 class TestAuditConfig:
     """Declarative unit-test timing budget, regression ratchet, and static inefficiency settings."""
 
     test_dirs: Tuple[str, ...] = ("tests",)
     unittest_pattern: str = "test_*.py"
+    runner: str = "auto"
     max_total_seconds: Optional[float] = None
     max_test_seconds: Optional[float] = None
     top_n: int = 10
@@ -585,6 +589,7 @@ _KNOWN_TEST_AUDIT_KEYS = frozenset(
     {
         "test_dirs",
         "unittest_pattern",
+        "runner",
         "max_total_seconds",
         "max_test_seconds",
         "top_n",
@@ -1694,6 +1699,14 @@ def _parse_test_audit_section(raw: Mapping[str, Any]) -> TestAuditConfig:
     if "baseline_path" in raw and raw["baseline_path"] is not None:
         baseline_path = _require_str(raw["baseline_path"], "test_audit.baseline_path")
 
+    runner = defaults.runner
+    if "runner" in raw:
+        runner = _require_str(raw["runner"], "test_audit.runner").lower()
+        if runner not in VALID_TEST_RUNNERS:
+            raise ConfigError(
+                f"Config field 'test_audit.runner' must be one of {VALID_TEST_RUNNERS}, got {raw['runner']!r}"
+            )
+
     return TestAuditConfig(
         test_dirs=_require_str_tuple(raw["test_dirs"], "test_audit.test_dirs")
         if "test_dirs" in raw
@@ -1701,6 +1714,7 @@ def _parse_test_audit_section(raw: Mapping[str, Any]) -> TestAuditConfig:
         unittest_pattern=_require_str(raw["unittest_pattern"], "test_audit.unittest_pattern")
         if "unittest_pattern" in raw
         else defaults.unittest_pattern,
+        runner=runner,
         max_total_seconds=_opt_pos_float("max_total_seconds"),
         max_test_seconds=_opt_pos_float("max_test_seconds"),
         top_n=_pos_int("top_n", defaults.top_n),

@@ -790,6 +790,182 @@ class TestEndToEndSubprocessOverlayDualProfiles(unittest.TestCase):
             self.assertGreaterEqual(rep2["killed"], 1)
             self.assertEqual(rep2["survived"], 0)
 
+    def test_pytest_bare_function_spec_targets_and_whole_files_issue_270(self) -> None:
+        import sys
+        from unittest import mock
+        from rule0 import _guard_test_mutation as gtm
+        from rule0.config import ConfigError
+        from rule0.plugins import Rule0Plugin, register_builtin_plugin_factory, unregister_builtin_plugin_factory
+
+        # Profile A: bare pytest function via plugin verification_tests + whole pytest file
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            (root / ".agents").mkdir()
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "rule0": {"scan_dirs": ["src", "scripts"], "strict_src_dirs": ["src"]},
+                        "test_audit": {"test_dirs": ["tests"]},
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            (root / "src").mkdir()
+            (root / "scripts").mkdir()
+            (root / "tests").mkdir()
+            (root / "src" / "thermal.py").write_text("def is_hot(temp: float) -> bool:\n    return False\n", encoding="utf-8")
+            # Bare pytest function outside tests/ linked via SDID verification_tests
+            (root / "scripts" / "test_thermal_builder.py").write_text(
+                "from src.thermal import is_hot\n\n"
+                "def test_thermal_threshold() -> None:\n"
+                "    assert is_hot(500.0) is True\n"
+                "    assert is_hot(100.0) is False\n",
+                encoding="utf-8",
+            )
+            # Whole pytest-style file in tests/ (bare def test_* without TestCase)
+            (root / "tests" / "test_other_pytest.py").write_text(
+                "def test_plain_pytest_func() -> None:\n    assert 1 + 1 == 2\n",
+                encoding="utf-8",
+            )
+            _init_git_repo(root)
+            _commit_all(root, "base pytest repo")
+            _git(root, "checkout", "-b", "feat/thermal-check")
+            (root / "src" / "thermal.py").write_text("def is_hot(temp: float) -> bool:\n    return temp >= 400.0\n", encoding="utf-8")
+            _commit_all(root, "implement thermal guard")
+
+            class _StubPytestSpecPlugin(Rule0Plugin):
+                name = "stub_pytest_spec_270"
+
+                def on_discover_mutation_tests(self, repo_root, config, changed_files):
+                    if any(str(f).endswith("src/thermal.py") for f in changed_files):
+                        return ["scripts/test_thermal_builder.py::test_thermal_threshold"]
+                    return []
+
+            register_builtin_plugin_factory("stub_pytest_spec_270", lambda _r, _c: _StubPytestSpecPlugin())
+            try:
+                cfg = load_config(root)
+                mb, _changed = collect_diff_changed_src_lines(root, base_ref="main", strict_src_dirs=("src",))
+
+                # 1. With pytest available, bare function node ID stays `file.py::func` under `python -B -m pytest -q`
+                with mock.patch.object(gtm, "_is_pytest_available", return_value=True):
+                    cmd, sel_source = select_mutation_test_command(
+                        root,
+                        rel_posix="src/thermal.py",
+                        merge_base=mb,
+                        cfg=cfg,
+                        test_dirs=("tests",),
+                    )
+                self.assertEqual(sel_source, "spec_and_convention")
+                self.assertEqual(cmd[:5], [sys.executable, "-B", "-m", "pytest", "-q"])
+                self.assertIn("scripts/test_thermal_builder.py::test_thermal_threshold", cmd)
+                self.assertNotIn("scripts.test_thermal_builder.test_thermal_threshold", cmd)
+
+                # 2. Whole pytest-style file matched via explicit_pattern also selects pytest
+                with mock.patch.object(gtm, "_is_pytest_available", return_value=True):
+                    cmd_pat, src_pat = select_mutation_test_command(
+                        root,
+                        rel_posix="src/thermal.py",
+                        merge_base=mb,
+                        cfg=cfg,
+                        test_dirs=("tests",),
+                        explicit_pattern="test_other_*.py",
+                    )
+                self.assertEqual(src_pat, "explicit_pattern")
+                self.assertEqual(cmd_pat[:5], [sys.executable, "-B", "-m", "pytest", "-q"])
+                self.assertIn("tests/test_other_pytest.py", cmd_pat)
+
+                # 3. Negative: when pytest is NOT installed, fail closed loudly instead of passing bare funcs to unittest
+                with mock.patch.object(gtm, "_is_pytest_available", return_value=False):
+                    with self.assertRaises(RuntimeError) as cm_no_pytest:
+                        select_mutation_test_command(
+                            root,
+                            rel_posix="src/thermal.py",
+                            merge_base=mb,
+                            cfg=cfg,
+                            test_dirs=("tests",),
+                        )
+                self.assertIn("pytest", str(cm_no_pytest.exception).lower())
+
+                # 4. Negative: explicit `test_audit.runner: "unittest"` rejects bare pytest function target fail-closed
+                (root / ".agents" / "rule0.json").write_text(
+                    json.dumps(
+                        {
+                            "schema_version": "1.0",
+                            "rule0": {"scan_dirs": ["src", "scripts"], "strict_src_dirs": ["src"]},
+                            "test_audit": {"test_dirs": ["tests"], "runner": "unittest"},
+                        }
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+                cfg_unit = load_config(root)
+                with self.assertRaises(ValueError) as cm_unit:
+                    select_mutation_test_command(
+                        root,
+                        rel_posix="src/thermal.py",
+                        merge_base=mb,
+                        cfg=cfg_unit,
+                        test_dirs=("tests",),
+                    )
+                self.assertIn("runner='unittest'", str(cm_unit.exception))
+
+                # 5. Negative: invalid `test_audit.runner` fails closed with ConfigError
+                (root / ".agents" / "rule0.json").write_text(
+                    json.dumps(
+                        {
+                            "schema_version": "1.0",
+                            "test_audit": {"runner": "nose2"},
+                        }
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+                with self.assertRaises(ConfigError):
+                    load_config(root)
+
+                # 6. Negative: baseline exiting 0 with `Ran 0 tests` under unittest fails closed
+                (root / ".agents" / "rule0.json").write_text(
+                    json.dumps(
+                        {
+                            "schema_version": "1.0",
+                            "rule0": {"scan_dirs": ["src"], "strict_src_dirs": ["src"]},
+                            "test_audit": {"test_dirs": ["tests"]},
+                        }
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+                cfg_clean = load_config(root)
+
+                def _zero_test_runner(cmd_args, cwd, env, timeout_s):
+                    return subprocess.CompletedProcess(
+                        cmd_args,
+                        0,
+                        stdout="",
+                        stderr="\n----------------------------------------------------------------------\nRan 0 tests in 0.000s\n\nOK\n",
+                    )
+
+                with self.assertRaises(ValueError) as cm_zero:
+                    audit_diff_mutations(
+                        root,
+                        base_ref="main",
+                        config=cfg_clean,
+                        mutation_test_cmd=[sys.executable, "-B", "-m", "unittest", "tests/test_other_pytest.py"],
+                        runner_fn=_zero_test_runner,
+                    )
+                self.assertIn("ran 0 tests", str(cm_zero.exception).lower())
+
+                # 7. Real end-to-end pytest execution when pytest is installed in this interpreter
+                if gtm._is_pytest_available():
+                    rep_pt = audit_diff_mutations(root, base_ref="main", config=cfg_clean, min_mutation_score=1.0)
+                    self.assertTrue(rep_pt["ok"], rep_pt["violations"])
+                    self.assertGreaterEqual(rep_pt["killed"], 1)
+                    self.assertEqual(rep_pt["survived"], 0)
+            finally:
+                unregister_builtin_plugin_factory("stub_pytest_spec_270")
+
 
 if __name__ == "__main__":
     unittest.main()

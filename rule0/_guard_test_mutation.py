@@ -23,6 +23,7 @@ from __future__ import annotations
 import ast
 from dataclasses import dataclass
 import fnmatch
+import importlib.util
 import io
 import math
 import os
@@ -684,8 +685,153 @@ def _parse_test_node_ref(raw_ref: str) -> Tuple[Optional[str], Tuple[str, ...]]:
     return file_part, node_parts
 
 
-def _test_ref_to_unittest_target(root: Path, raw_ref: str) -> Optional[Tuple[str, str]]:
-    """Convert a plugin test reference into `(file_rel_posix, unittest_cli_arg)`."""
+def _is_pytest_available() -> bool:
+    """Return True when `pytest` is importable in the active Python interpreter."""
+    return importlib.util.find_spec("pytest") is not None
+
+
+def _base_name_is_testcase(base: ast.expr) -> bool:
+    if isinstance(base, ast.Name):
+        return base.id in ("TestCase", "IsolatedAsyncioTestCase")
+    if isinstance(base, ast.Attribute):
+        return base.attr in ("TestCase", "IsolatedAsyncioTestCase")
+    return False
+
+
+def _decorator_is_pytest_mark(dec: ast.expr) -> bool:
+    target = dec.func if isinstance(dec, ast.Call) else dec
+    parts: List[str] = []
+    cur: Optional[ast.expr] = target
+    while isinstance(cur, ast.Attribute):
+        parts.append(cur.attr)
+        cur = cur.value
+    if isinstance(cur, ast.Name):
+        parts.append(cur.id)
+    parts.reverse()
+    if not parts:
+        return False
+    return parts[0] == "pytest" or "mark" in parts
+
+
+def _method_requires_pytest(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    if any(_decorator_is_pytest_mark(d) for d in fn.decorator_list):
+        return True
+    # Methods on TestCase subclasses taking extra positional args beyond self/cls require pytest fixtures
+    args = fn.args
+    pos_args = list(args.posonlyargs) + list(args.args)
+    non_self = pos_args[1:] if pos_args and pos_args[0].arg in ("self", "cls") else pos_args
+    defaults_count = len(args.defaults)
+    required_extra = len(non_self) - defaults_count
+    return required_extra > 0
+
+
+def _inspect_test_file_ast(
+    root: Path,
+    rel_posix: str,
+    ast_cache: Dict[str, Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Inspect a Python test file's AST to distinguish `unittest.TestCase` from pytest-style tests."""
+    if rel_posix in ast_cache:
+        return ast_cache[rel_posix]
+    empty: Dict[str, Any] = {
+        "unittest_classes": set(),
+        "pytest_classes": set(),
+        "top_level_funcs": set(),
+        "top_level_test_funcs": set(),
+        "pytest_methods": set(),
+        "has_unittest_cases": False,
+        "has_pytest_style": False,
+    }
+    fp = (root / rel_posix).resolve()
+    try:
+        src = fp.read_text(encoding="utf-8-sig", errors="replace")
+        tree = ast.parse(src, filename=rel_posix)
+    except (OSError, SyntaxError):
+        ast_cache[rel_posix] = empty
+        return empty
+
+    class_defs: Dict[str, ast.ClassDef] = {}
+    top_level_funcs: Set[str] = set()
+    top_level_test_funcs: Set[str] = set()
+
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef):
+            class_defs[node.name] = node
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            top_level_funcs.add(node.name)
+            if node.name.startswith("test_"):
+                top_level_test_funcs.add(node.name)
+
+    unittest_classes: Set[str] = {
+        cname
+        for cname, cnode in class_defs.items()
+        if any(_base_name_is_testcase(b) for b in cnode.bases)
+    }
+    # Fixed-point propagation for intra-file subclasses of TestCase base classes
+    changed = True
+    while changed:
+        changed = False
+        for cname, cnode in class_defs.items():
+            if cname in unittest_classes:
+                continue
+            for b in cnode.bases:
+                if isinstance(b, ast.Name) and b.id in unittest_classes:
+                    unittest_classes.add(cname)
+                    changed = True
+                    break
+
+    pytest_classes: Set[str] = set()
+    pytest_methods: Set[Tuple[str, str]] = set()
+    for cname, cnode in class_defs.items():
+        has_test_methods = any(
+            isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name.startswith("test_")
+            for item in cnode.body
+        )
+        if cname not in unittest_classes and (cname.startswith("Test") or has_test_methods):
+            pytest_classes.add(cname)
+        for item in cnode.body:
+            if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name.startswith("test_"):
+                if cname not in unittest_classes or _method_requires_pytest(item):
+                    pytest_methods.add((cname, item.name))
+
+    info: Dict[str, Any] = {
+        "unittest_classes": unittest_classes,
+        "pytest_classes": pytest_classes,
+        "top_level_funcs": top_level_funcs,
+        "top_level_test_funcs": top_level_test_funcs,
+        "pytest_methods": pytest_methods,
+        "has_unittest_cases": bool(unittest_classes),
+        "has_pytest_style": bool(top_level_test_funcs or pytest_classes or pytest_methods),
+    }
+    ast_cache[rel_posix] = info
+    return info
+
+
+def _target_requires_pytest(
+    root: Path,
+    file_rel: str,
+    node_parts: Tuple[str, ...],
+    ast_cache: Dict[str, Dict[str, Any]],
+) -> bool:
+    """Return True if executing `(file_rel, node_parts)` requires pytest instead of `python -m unittest`."""
+    info = _inspect_test_file_ast(root, file_rel, ast_cache)
+    if not node_parts:
+        return bool(info["has_pytest_style"])
+    if len(node_parts) == 1:
+        sym = node_parts[0]
+        if sym in info["top_level_funcs"]:
+            return True
+        if sym in info["unittest_classes"]:
+            return any(cls_n == sym for cls_n, _m in info["pytest_methods"])
+        return True
+    cls_name, meth_name = node_parts[0], node_parts[1]
+    if cls_name not in info["unittest_classes"]:
+        return True
+    return (cls_name, meth_name) in info["pytest_methods"]
+
+
+def _test_ref_to_target_spec(root: Path, raw_ref: str) -> Optional[Tuple[str, Tuple[str, ...], str, str]]:
+    """Convert a plugin test reference into `(file_rel_posix, node_parts, unittest_cli_arg, pytest_cli_arg)`."""
     file_part, node_parts = _parse_test_node_ref(raw_ref)
     if not file_part:
         return None
@@ -698,11 +844,71 @@ def _test_ref_to_unittest_target(root: Path, raw_ref: str) -> Optional[Tuple[str
     if not fp.is_file():
         return None
     if not node_parts:
-        return rel_posix, rel_posix
+        return rel_posix, (), rel_posix, rel_posix
+    pytest_arg = f"{rel_posix}::{'::'.join(node_parts)}"
     mod_segments = [seg for seg in rel_posix[:-3].split("/") if seg]
     if all(seg.isidentifier() for seg in mod_segments):
-        return rel_posix, ".".join([*mod_segments, *node_parts])
-    return rel_posix, rel_posix
+        unittest_arg = ".".join([*mod_segments, *node_parts])
+    else:
+        unittest_arg = rel_posix
+    return rel_posix, node_parts, unittest_arg, pytest_arg
+
+
+def _test_ref_to_unittest_target(root: Path, raw_ref: str) -> Optional[Tuple[str, str]]:
+    """Convert a plugin test reference into `(file_rel_posix, unittest_cli_arg)`."""
+    spec_tuple = _test_ref_to_target_spec(root, raw_ref)
+    if spec_tuple is None:
+        return None
+    return spec_tuple[0], spec_tuple[2]
+
+
+def _collect_spec_linked_target_specs(
+    root: Path,
+    cfg: ProjectConfig,
+    *,
+    rel_posix: str,
+    merge_base: str,
+    reachable_mod_names: Set[str],
+    test_imports_cache: Dict[str, Set[str]],
+) -> List[Tuple[str, Tuple[str, ...], str, str]]:
+    """Collect `(file_rel, node_parts, unittest_target, pytest_target)` from `Rule0Plugin.on_discover_mutation_tests`."""
+    try:
+        plugin_refs = run_plugin_mutation_tests(root, cfg, [rel_posix])
+    except PluginLoadError:
+        return []
+    if not plugin_refs:
+        return []
+
+    resolved_targets: List[Tuple[str, Tuple[str, ...], str, str]] = []
+    seen_targets: Set[str] = set()
+    mod_stem = Path(rel_posix).stem
+
+    for ref in plugin_refs:
+        conv = _test_ref_to_target_spec(root, ref)
+        if conv is None or conv[3] in seen_targets:
+            continue
+        t_rel, _nparts, _u_arg, p_arg = conv
+        if t_rel not in test_imports_cache:
+            try:
+                t_src = (root / t_rel).read_text(encoding="utf-8-sig", errors="replace")
+            except OSError:
+                continue
+            test_imports_cache[t_rel] = _extract_imported_modules_from_source(t_src, t_rel)
+            if mod_stem in t_src:
+                test_imports_cache[t_rel].add(f"__mention__:{mod_stem}")
+        t_imps = test_imports_cache[t_rel]
+        if _file_imports_any_target(t_imps, reachable_mod_names) or f"__mention__:{mod_stem}" in t_imps:
+            seen_targets.add(p_arg)
+            resolved_targets.append(conv)
+
+    if not resolved_targets:
+        for ref in plugin_refs:
+            conv = _test_ref_to_target_spec(root, ref)
+            if conv is not None and conv[3] not in seen_targets:
+                seen_targets.add(conv[3])
+                resolved_targets.append(conv)
+
+    return resolved_targets
 
 
 def _collect_spec_linked_targets(
@@ -715,43 +921,63 @@ def _collect_spec_linked_targets(
     test_imports_cache: Dict[str, Set[str]],
 ) -> List[Tuple[str, str]]:
     """Collect `(file_rel, unittest_target)` from registered `Rule0Plugin.on_discover_mutation_tests` hooks."""
-    try:
-        plugin_refs = run_plugin_mutation_tests(root, cfg, [rel_posix])
-    except PluginLoadError:
-        return []
-    if not plugin_refs:
-        return []
+    specs = _collect_spec_linked_target_specs(
+        root,
+        cfg,
+        rel_posix=rel_posix,
+        merge_base=merge_base,
+        reachable_mod_names=reachable_mod_names,
+        test_imports_cache=test_imports_cache,
+    )
+    return [(t_rel, u_arg) for t_rel, _nparts, u_arg, _p_arg in specs]
 
-    resolved_targets: List[Tuple[str, str]] = []
-    seen_targets: Set[str] = set()
-    mod_stem = Path(rel_posix).stem
 
-    for ref in plugin_refs:
-        conv = _test_ref_to_unittest_target(root, ref)
-        if conv is None or conv[1] in seen_targets:
-            continue
-        t_rel, u_arg = conv
-        if t_rel not in test_imports_cache:
-            try:
-                t_src = (root / t_rel).read_text(encoding="utf-8-sig", errors="replace")
-            except OSError:
-                continue
-            test_imports_cache[t_rel] = _extract_imported_modules_from_source(t_src, t_rel)
-            if mod_stem in t_src:
-                test_imports_cache[t_rel].add(f"__mention__:{mod_stem}")
-        t_imps = test_imports_cache[t_rel]
-        if _file_imports_any_target(t_imps, reachable_mod_names) or f"__mention__:{mod_stem}" in t_imps:
-            seen_targets.add(u_arg)
-            resolved_targets.append(conv)
+def _build_runner_command(
+    root: Path,
+    *,
+    runner_pref: str,
+    target_specs: Sequence[Tuple[str, Tuple[str, ...], str, str]],
+    ast_cache: Dict[str, Dict[str, Any]],
+) -> List[str]:
+    """Build either `python -B -m pytest -q ...` or `python -B -m unittest ...` fail-closed (`#270`)."""
+    pref = str(runner_pref or "auto").strip().lower()
+    pytest_only = [
+        p_arg
+        for t_rel, nparts, _u_arg, p_arg in target_specs
+        if _target_requires_pytest(root, t_rel, nparts, ast_cache)
+    ]
+    unittest_args = [u_arg for _t_rel, _nparts, u_arg, _p_arg in target_specs]
+    pytest_args = [p_arg for _t_rel, _nparts, _u_arg, p_arg in target_specs]
 
-    if not resolved_targets:
-        for ref in plugin_refs:
-            conv = _test_ref_to_unittest_target(root, ref)
-            if conv is not None and conv[1] not in seen_targets:
-                seen_targets.add(conv[1])
-                resolved_targets.append(conv)
+    if pref == "pytest":
+        if not _is_pytest_available():
+            raise RuntimeError(
+                f"test_audit.runner='pytest' is configured, but 'pytest' is not installed in {sys.executable}. "
+                "Install pytest or pass --mutation-test-cmd."
+            )
+        return [sys.executable, "-B", "-m", "pytest", "-q", *pytest_args]
 
-    return resolved_targets
+    if pref == "unittest":
+        if pytest_only:
+            sample = ", ".join(pytest_only[:3])
+            raise ValueError(
+                f"Pytest-style mutation target(s) ({sample}) cannot run under test_audit.runner='unittest' "
+                "(bare pytest functions crash unittest with TypeError or execute 0 tests). "
+                "Set test_audit.runner='auto' or 'pytest', install pytest, or pass --mutation-test-cmd."
+            )
+        return [sys.executable, "-B", "-m", "unittest", *unittest_args]
+
+    # Default `auto`: choose pytest whenever any selected target uses pytest functions/classes/fixtures
+    if pytest_only:
+        if not _is_pytest_available():
+            sample = ", ".join(pytest_only[:3])
+            raise RuntimeError(
+                f"Pytest-style mutation test target(s) detected ({sample}), but 'pytest' is not installed in "
+                f"{sys.executable}. Install pytest, configure test_audit.runner, or pass --mutation-test-cmd."
+            )
+        return [sys.executable, "-B", "-m", "pytest", "-q", *pytest_args]
+
+    return [sys.executable, "-B", "-m", "unittest", *unittest_args]
 
 
 def select_mutation_test_command(
@@ -778,6 +1004,9 @@ def select_mutation_test_command(
     if not existing_test_dirs:
         raise FileNotFoundError(f"No configured test directory exists under {root}: {list(test_dirs)}")
 
+    runner_pref = cfg.test_audit.runner
+    ast_cache: Dict[str, Dict[str, Any]] = {}
+
     if explicit_pattern is not None:
         matched_pattern_files: List[str] = []
         for td in existing_test_dirs:
@@ -791,7 +1020,8 @@ def select_mutation_test_command(
                         if not fp.is_symlink():
                             matched_pattern_files.append(fp.relative_to(root).as_posix())
         if matched_pattern_files:
-            return [sys.executable, "-B", "-m", "unittest", *sorted(set(matched_pattern_files))], "explicit_pattern"
+            pattern_specs = [(fp, (), fp, fp) for fp in sorted(set(matched_pattern_files))]
+            return _build_runner_command(root, runner_pref=runner_pref, target_specs=pattern_specs, ast_cache=ast_cache), "explicit_pattern"
         return [
             sys.executable,
             "-B",
@@ -902,7 +1132,7 @@ def select_mutation_test_command(
             if t_rel in diff_changed_tests:
                 diff_import_files.add(t_rel)
 
-    spec_pairs = _collect_spec_linked_targets(
+    spec_specs = _collect_spec_linked_target_specs(
         root,
         cfg,
         rel_posix=rel_posix,
@@ -918,21 +1148,31 @@ def select_mutation_test_command(
     elif stem.startswith("_") and direct_import_files:
         whole_files.update(direct_import_files)
 
-    if not whole_files and not spec_pairs and transitive_import_files:
+    if not whole_files and not spec_specs and transitive_import_files:
         whole_files.update(transitive_import_files)
 
-    final_targets: List[str] = sorted(whole_files)
-    for s_file_rel, s_unit_arg in spec_pairs:
+    final_specs: List[Tuple[str, Tuple[str, ...], str, str]] = [(fp, (), fp, fp) for fp in sorted(whole_files)]
+    seen_pytest_args: Set[str] = set(whole_files)
+    for s_file_rel, s_nparts, s_unit_arg, s_pytest_arg in spec_specs:
         if s_file_rel in whole_files:
             continue
-        if s_unit_arg == s_file_rel:
+        if not s_nparts:
             whole_files.add(s_file_rel)
-        if s_unit_arg not in final_targets:
-            final_targets.append(s_unit_arg)
+        if s_pytest_arg not in seen_pytest_args:
+            seen_pytest_args.add(s_pytest_arg)
+            final_specs.append((s_file_rel, s_nparts, s_unit_arg, s_pytest_arg))
 
-    if final_targets:
-        sel_source = "spec_and_convention" if spec_pairs else "convention"
-        return [sys.executable, "-B", "-m", "unittest", *final_targets], sel_source
+    if final_specs:
+        sel_source = "spec_and_convention" if spec_specs else "convention"
+        cmd = _build_runner_command(root, runner_pref=runner_pref, target_specs=final_specs, ast_cache=ast_cache)
+        return cmd, sel_source
+
+    if all_test_files:
+        all_specs = [(fp, (), fp, fp) for fp in all_test_files]
+        any_pytest = any(_target_requires_pytest(root, fp, (), ast_cache) for fp in all_test_files)
+        if str(runner_pref or "auto").strip().lower() == "pytest" or any_pytest:
+            cmd = _build_runner_command(root, runner_pref=runner_pref, target_specs=all_specs, ast_cache=ast_cache)
+            return cmd, "pytest_discover" if "-m" in cmd and "pytest" in cmd else "unittest_discover"
 
     if len(existing_test_dirs) == 1:
         return [
@@ -1265,11 +1505,16 @@ def audit_diff_mutations(
             except (OSError, subprocess.SubprocessError) as exc:
                 raise ValueError(f"Failed running baseline test command {' '.join(cmd_key)}: {exc}") from exc
             base_elapsed = max(0.0, time.perf_counter() - t0)
+            snippet_err = ((base_proc.stderr or "") + "\n" + (base_proc.stdout or "")).strip()
             if base_proc.returncode != 0:
-                snippet_err = ((base_proc.stderr or "") + "\n" + (base_proc.stdout or "")).strip()
                 tail_line = snippet_err.splitlines()[-1][:200] if snippet_err else f"exit code {base_proc.returncode}"
                 raise ValueError(
                     f"Unmutated baseline tests failed before mutation run ({' '.join(cmd_key)}): {tail_line}"
+                )
+            if "unittest" in cmd_key and re.search(r"\bRan 0 tests\b", snippet_err):
+                raise ValueError(
+                    f"Unmutated baseline ran 0 tests under unittest ({' '.join(cmd_key)}); "
+                    "if these are pytest-style tests, set test_audit.runner='pytest' or install pytest."
                 )
             eff_mut_timeout = (
                 float(mutant_timeout_s)
