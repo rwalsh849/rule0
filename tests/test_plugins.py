@@ -408,6 +408,7 @@ class TestPluginConfigAndDiscovery(unittest.TestCase):
 
     def test_plugin_external_contracts_receipt_schema_verify_and_spec_config_hint(self) -> None:
         import subprocess
+        from unittest.mock import patch
 
         from rule0._review_render import (
             compute_receipt_sha256,
@@ -447,7 +448,7 @@ class TestPluginConfigAndDiscovery(unittest.TestCase):
             (root / "scripts" / "ext_plugin.py").write_text(
                 "from rule0.plugins import Rule0Plugin\n\n"
                 "class _ExtPlugin(Rule0Plugin):\n"
-                "    name = 'ext-contracts-ci'\n"
+                "    name = 'z-ext-contracts-ci'\n"
                 "    def on_review_pack(self, repo_root, config, context):\n"
                 "        return {\n"
                 "            'pillar_design': {\n"
@@ -486,25 +487,26 @@ class TestPluginConfigAndDiscovery(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True, timeout=15)
             subprocess.run(["git", "commit", "-m", "change"], cwd=root, env=env, check=True, capture_output=True, timeout=15)
 
-            rec = build_review_receipt(root, base_ref="main")
-            self.assertEqual(validate_review_receipt_schema(rec), [])
-            self.assertEqual(validate_review_receipt_schema(rec, schema=canonical_schema), [])
-            md = render_review_receipt_markdown(rec)
-            self.assertIn("external_contracts=`OK` (1 lock(s))", md)
+            with patch("rule0.plugins._iter_entry_points", return_value=()):
+                rec = build_review_receipt(root, base_ref="main")
+                self.assertEqual(validate_review_receipt_schema(rec), [])
+                self.assertEqual(validate_review_receipt_schema(rec, schema=canonical_schema), [])
+                md = render_review_receipt_markdown(rec)
+                self.assertIn("external_contracts=`OK` (1 lock(s))", md)
 
-            md_path = out_dir / "receipt.md"
-            md_path.write_text(md, encoding="utf-8")
-            ver = verify_review_receipt(root, receipt_path=md_path)
-            self.assertTrue(ver["ok"], ver["errors"])
+                md_path = out_dir / "receipt.md"
+                md_path.write_text(md, encoding="utf-8")
+                ver = verify_review_receipt(root, receipt_path=md_path)
+                self.assertTrue(ver["ok"], ver["errors"])
 
-            tampered = json.loads(json.dumps(rec))
-            tampered["pillar_design"]["external_contracts"]["verified_contracts"] = 5
-            tampered["receipt_sha256"] = compute_receipt_sha256(tampered)
-            t_path = out_dir / "tampered.json"
-            t_path.write_text(json.dumps(tampered), encoding="utf-8")
-            ver_bad = verify_review_receipt(root, receipt_path=t_path)
-            self.assertFalse(ver_bad["ok"])
-            self.assertTrue(any("pillar_design.external_contracts" in e for e in ver_bad["errors"]))
+                tampered = json.loads(json.dumps(rec))
+                tampered["pillar_design"]["external_contracts"]["verified_contracts"] = 5
+                tampered["receipt_sha256"] = compute_receipt_sha256(tampered)
+                t_path = out_dir / "tampered.json"
+                t_path.write_text(json.dumps(tampered), encoding="utf-8")
+                ver_bad = verify_review_receipt(root, receipt_path=t_path)
+                self.assertFalse(ver_bad["ok"])
+                self.assertTrue(any("pillar_design.external_contracts" in e for e in ver_bad["errors"]))
 
             # Negative schema checks
             bad_rec = json.loads(json.dumps(rec))
