@@ -74,7 +74,55 @@ _SILENT_PASS_RE = re.compile(r"except[^\n]*:\s*\n\s*(?:pass|\.\.\.)\b", re.M)
 _SEMVER_TAG_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
 _GH_REMOTE_RE = re.compile(r"github\.com[:/]([^/\s]+/[^/\s]+?)(?:\.git)?$", re.I)
 _PR_NUM_RE = re.compile(r"(?:Merge pull request #|Merge PR #|\(#)(\d+)")
-_GOVERNANCE_WORKFLOW_TOKENS: Tuple[str, ...] = ("rule0", "review-pack", "review_pack", "lifecycle", "resolve-main", "sdid")
+_GOVERNANCE_WORKFLOW_TOKENS: Tuple[str, ...] = (
+    "rule0",
+    "rule 0",
+    "review-pack",
+    "review_pack",
+    "review pack",
+    "pr-gate",
+    "pr_gate",
+    "pr gate",
+    "lifecycle",
+    "resolve-main",
+    "sdid",
+    "scorecard",
+)
+_GOVERNANCE_JOB_TOKENS: Tuple[str, ...] = (
+    "rule0",
+    "rule 0",
+    "review-pack",
+    "review_pack",
+    "review pack",
+    "issue-lifecycle",
+    "issue_lifecycle",
+    "stale-labels",
+    "sdid",
+    "scorecard",
+)
+_MAX_JOB_ENRICH_RUNS: int = 25
+
+
+def _is_governance_name(name: str, *, job_level: bool = False) -> bool:
+    low = str(name or "").strip().lower()
+    tokens = _GOVERNANCE_JOB_TOKENS if job_level else _GOVERNANCE_WORKFLOW_TOKENS
+    return any(tok in low for tok in tokens)
+
+
+def _fetch_run_jobs(slug: str, run_id: int) -> Optional[List[Dict[str, Any]]]:
+    rc, raw, _err = _run_cmd(
+        ["gh", "api", f"repos/{slug}/actions/runs/{run_id}/jobs?per_page=50"],
+        timeout=10.0,
+    )
+    if rc != 0:
+        return None
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        sys.stderr.write(f"WARNING: malformed gh jobs JSON for run {run_id}: {exc}\n")
+        return None
+    jobs = parsed.get("jobs") if isinstance(parsed, dict) else None
+    return list(jobs) if isinstance(jobs, list) else None
 
 
 def _median(values: Sequence[float]) -> Optional[float]:
@@ -572,10 +620,14 @@ def _collect_github_enrichment(
         cur_open += delta
         peak_open = max(peak_open, cur_open)
 
-    # Disaggregated CI + S2 catches (failed PR CI runs)
+    # Disaggregated CI + S2 catches (job-level classification for recent runs so combined workflows split accurately)
     app_ok = app_n = r0_ok = r0_n = s2_pr_failures = 0
     branch_runs: Counter[str] = Counter()
+    failing_jobs: Counter[str] = Counter()
     ci_durations_min: List[float] = []
+    job_api_calls = 0
+    used_job_granularity = False
+
     for r in runs:
         conc = r.get("conclusion")
         if conc not in ("success", "failure"):
@@ -584,16 +636,50 @@ def _collect_github_enrichment(
         up_ts = _parse_iso_ts(r.get("updated_at"))
         if cr_ts is None or not (window_start_ts <= cr_ts <= as_of_ts):
             continue
-        name = str(r.get("name") or "").lower()
-        is_r0 = any(tok in name for tok in _GOVERNANCE_WORKFLOW_TOKENS)
-        if is_r0:
-            r0_n += 1
-            if conc == "success":
-                r0_ok += 1
-        else:
-            app_n += 1
-            if conc == "success":
-                app_ok += 1
+        wf_name = str(r.get("name") or "")
+        run_id = r.get("id")
+        jobs: Optional[List[Dict[str, Any]]] = None
+        if isinstance(run_id, int) and job_api_calls < _MAX_JOB_ENRICH_RUNS:
+            job_api_calls += 1
+            jobs = _fetch_run_jobs(slug, run_id)
+
+        counted_jobs = False
+        if jobs:
+            for job in jobs:
+                j_conc = job.get("conclusion")
+                if j_conc not in ("success", "failure"):
+                    continue
+                counted_jobs = True
+                used_job_granularity = True
+                j_name = str(job.get("name") or "")
+                is_r0_job = _is_governance_name(j_name, job_level=True) or (
+                    _is_governance_name(wf_name, job_level=False) and "quality" not in j_name.lower() and "test" not in j_name.lower() and "build" not in j_name.lower()
+                )
+                if is_r0_job:
+                    r0_n += 1
+                    if j_conc == "success":
+                        r0_ok += 1
+                else:
+                    app_n += 1
+                    if j_conc == "success":
+                        app_ok += 1
+                if j_conc == "failure":
+                    label = f"{wf_name} :: {j_name}" if wf_name else j_name
+                    failing_jobs[label] += 1
+
+        if not counted_jobs:
+            is_r0 = _is_governance_name(wf_name, job_level=False)
+            if is_r0:
+                r0_n += 1
+                if conc == "success":
+                    r0_ok += 1
+            else:
+                app_n += 1
+                if conc == "success":
+                    app_ok += 1
+            if conc == "failure" and wf_name:
+                failing_jobs[wf_name] += 1
+
         if r.get("event") == "pull_request":
             br = str(r.get("head_branch") or "")
             if br:
@@ -625,10 +711,12 @@ def _collect_github_enrichment(
         "prod_escape_issues": prod_escape_issues,
         "pr_title_by_num": pr_title_by_num,
         "disaggregated_ci": {
+            "granularity": "job" if used_job_granularity else "workflow",
             "app_ci_pass_pct": _pct(app_ok, app_n),
             "app_ci_runs": app_n,
             "rule0_ci_pass_pct": _pct(r0_ok, r0_n),
             "rule0_ci_runs": r0_n,
+            "top_failing_jobs": [{"job": k, "failures": v} for k, v in failing_jobs.most_common(5)],
         },
     }
 
@@ -1029,10 +1117,15 @@ def render_scorecard_markdown(report: Mapping[str, Any]) -> str:
     )
     if isinstance(sh.get("disaggregated_ci"), Mapping):
         dci = sh["disaggregated_ci"]
+        gran = dci.get("granularity") or "workflow"
         lines.append(
-            f"- **Disaggregated CI:** app_CI=`{_fmt_opt(dci['app_ci_pass_pct'], '%')}` (n=`{dci['app_ci_runs']}`) | "
+            f"- **Disaggregated CI ({gran}-level):** app_CI=`{_fmt_opt(dci['app_ci_pass_pct'], '%')}` (n=`{dci['app_ci_runs']}`) | "
             f"rule0_CI=`{_fmt_opt(dci['rule0_ci_pass_pct'], '%')}` (n=`{dci['rule0_ci_runs']}`)"
         )
+        top_fail = dci.get("top_failing_jobs") or []
+        if top_fail:
+            summary = ", ".join(f"`{item['job']}` ({item['failures']})" for item in top_fail[:5])
+            lines.append(f"- **Top Failing CI Jobs:** {summary}")
 
     strat = cd["within_window_stratification"]
     lines.extend(
