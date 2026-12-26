@@ -18,6 +18,7 @@ from __future__ import annotations
 import ast
 from dataclasses import dataclass, field
 import difflib
+import fnmatch
 import io
 import os
 from pathlib import Path
@@ -32,7 +33,7 @@ from rule0._guard_ast import (
     COMBINED_LINTER_RULE0_OK_RE as _COMBINED_LINTER_RULE0_OK_RE,
     DIRECTIVE_RULE0_OK_RE as _DIRECTIVE_RULE0_OK_RE,
 )
-from rule0.config import DEFAULT_SKIP_DIRS
+from rule0.config import DEFAULT_SKIP_DIRS, ProjectConfig
 _LEADING_RULE_TAG_RE = re.compile(r"^\[([A-Za-z][A-Za-z0-9_]+)\]")
 
 _EXTERNAL_HELPER_NAME_RE = re.compile(r"^(?:_?assert[A-Za-z0-9_]*|_?check_[A-Za-z0-9_]+|_?verify_[A-Za-z0-9_]+)$")
@@ -1953,3 +1954,196 @@ def audit_test_diff(
             "attention_hotspots": attention_hotspots,
         },
     }
+
+
+_CODE_DIFF_TEST_EXTS: frozenset[str] = frozenset(
+    {
+        ".py",
+        ".ts",
+        ".tsx",
+        ".js",
+        ".jsx",
+        ".mjs",
+        ".cjs",
+        ".rs",
+        ".go",
+        ".java",
+        ".kt",
+        ".cs",
+        ".cpp",
+        ".cc",
+        ".c",
+        ".h",
+        ".hpp",
+        ".rb",
+        ".swift",
+        ".sh",
+    }
+)
+_TEST_FILENAME_RE = re.compile(
+    r"(?:^|/)tests?/|test_[^/]+\.py$|_test\.(?:py|ts|tsx|js|rs|go)$|\.(?:test|spec)\.(?:ts|tsx|js|jsx)$",
+    re.IGNORECASE,
+)
+_CODE_DIFF_RULE0_OK_RE = re.compile(r"(?:#|//)\s*rule0-ok\s*:\s*\S+", re.IGNORECASE)
+
+
+def _match_exempt_glob(rel_posix: str, pattern: str) -> bool:
+    norm_rel = rel_posix.replace("\\", "/").lstrip("./")
+    norm_pat = str(pattern or "").strip().replace("\\", "/").lstrip("./")
+    if not norm_pat:
+        return False
+    if fnmatch.fnmatchcase(norm_rel, norm_pat):
+        return True
+    if norm_pat.startswith("**/") and fnmatch.fnmatchcase(norm_rel, norm_pat[3:]):
+        return True
+    if norm_pat.endswith("/**"):
+        pref = norm_pat[:-3].rstrip("/")
+        if norm_rel == pref or norm_rel.startswith(pref + "/"):
+            return True
+    return False
+
+
+def _is_under_dir_list(rel_posix: str, dirs: Sequence[str]) -> bool:
+    norm_rel = rel_posix.replace("\\", "/").lstrip("./")
+    for raw_d in dirs:
+        clean = str(raw_d or "").replace("\\", "/").strip("/")
+        if not clean:
+            continue
+        if clean == "." or norm_rel == clean or norm_rel.startswith(clean + "/"):
+            return True
+    return False
+
+
+def _file_has_code_diff_rule0_ok(
+    root: Path,
+    rel_posix: str,
+    *,
+    base_ref: Optional[str],
+    staged: bool,
+) -> bool:
+    """Return True if a modified/added code file carries an explicit `# rule0-ok: <reason>` or `// rule0-ok: <reason>`."""
+    if staged:
+        diff_args = ["diff", "--cached", "-U0", "--", rel_posix]
+    elif base_ref:
+        diff_args = ["diff", "-U0", base_ref, "--", rel_posix]
+    else:
+        diff_args = ["diff", "-U0", "HEAD", "--", rel_posix]
+    proc = run_git(root, diff_args)
+    if proc.returncode == 0 and proc.stdout:
+        for line in proc.stdout.splitlines():
+            if line.startswith("+") and not line.startswith("+++"):
+                if _CODE_DIFF_RULE0_OK_RE.search(line[1:]):
+                    return True
+    # Also check top 5 lines of the file (covers newly created / untracked files or file-level refactor notes)
+    fp = (root / rel_posix).resolve()
+    if fp.is_file() and not fp.is_symlink():
+        try:
+            head_lines = fp.read_text(encoding="utf-8", errors="replace").splitlines()[:5]
+        except OSError:
+            head_lines = []
+        if any(_CODE_DIFF_RULE0_OK_RE.search(ln) for ln in head_lines):
+            return True
+    return False
+
+
+def find_untested_code_diff_files(
+    repo_root: Path,
+    cfg: ProjectConfig,
+    *,
+    base_ref: Optional[str] = None,
+    staged: bool = False,
+    diff_entries: Optional[Sequence[Tuple[str, Optional[str], str]]] = None,
+) -> Tuple[List[str], List[str]]:
+    """Return `(untested_code_files, diff_test_files)` for governed code changes lacking test updates."""
+    root = Path(repo_root).resolve()
+    skip_dirs = set(cfg.rule0.skip_dirs)
+    test_dirs = cfg.test_audit.test_dirs
+    code_dirs = tuple(dict.fromkeys([*cfg.rule0.scan_dirs, *cfg.rule0.strict_src_dirs]))
+    exempt_globs = cfg.test_audit.code_diff_test_exempt_globs
+    spec_dir_clean = str(cfg.spec.spec_dir or "spec").replace("\\", "/").strip("/")
+
+    touched_paths: List[str] = []
+    if diff_entries is not None:
+        for status, _old_p, new_p in diff_entries:
+            if str(status or "").upper().startswith("D"):
+                continue
+            rel = str(new_p or "").strip().replace("\\", "/").lstrip("./")
+            if rel:
+                touched_paths.append(rel)
+    else:
+        if staged:
+            cmd = ["diff", "--cached", "--name-only", "--diff-filter=ACMR"]
+        elif base_ref:
+            cmd = ["diff", "--name-only", "--diff-filter=ACMR", base_ref]
+        else:
+            cmd = ["diff", "--name-only", "--diff-filter=ACMR", "HEAD"]
+        proc = run_git(root, cmd)
+        if proc.returncode == 0:
+            for ln in proc.stdout.splitlines():
+                rel = ln.strip().replace("\\", "/").lstrip("./")
+                if rel:
+                    touched_paths.append(rel)
+        if not staged:
+            untr = run_git(root, ["ls-files", "--others", "--exclude-standard"])
+            if untr.returncode == 0:
+                for ln in untr.stdout.splitlines():
+                    rel = ln.strip().replace("\\", "/").lstrip("./")
+                    if rel:
+                        touched_paths.append(rel)
+
+    dedup_paths = sorted(set(touched_paths))
+    diff_test_files: List[str] = []
+    governed_code_files: List[str] = []
+
+    for rel in dedup_paths:
+        parts = Path(rel).parts
+        if any(part in skip_dirs for part in parts[:-1]):
+            continue
+        is_test = _is_under_dir_list(rel, test_dirs) or bool(_TEST_FILENAME_RE.search(rel))
+        if is_test:
+            diff_test_files.append(rel)
+            continue
+        if spec_dir_clean and (rel == spec_dir_clean or rel.startswith(spec_dir_clean + "/")):
+            continue
+        if Path(rel).suffix.lower() not in _CODE_DIFF_TEST_EXTS:
+            continue
+        if not _is_under_dir_list(rel, code_dirs):
+            continue
+        if any(_match_exempt_glob(rel, pat) for pat in exempt_globs):
+            continue
+        if _file_has_code_diff_rule0_ok(root, rel, base_ref=base_ref, staged=staged):
+            continue
+        governed_code_files.append(rel)
+
+    if diff_test_files:
+        return [], diff_test_files
+    return governed_code_files, []
+
+
+def audit_code_diff_requires_tests(
+    repo_root: Path,
+    cfg: ProjectConfig,
+    *,
+    base_ref: Optional[str] = None,
+    staged: bool = False,
+    diff_entries: Optional[Sequence[Tuple[str, Optional[str], str]]] = None,
+) -> List[str]:
+    """Fail closed when `test_audit.code_diff_test_policy == 'enforce'` and code diffs lack test updates."""
+    if cfg.test_audit.code_diff_test_policy != "enforce":
+        return []
+    untested, _tests = find_untested_code_diff_files(
+        repo_root,
+        cfg,
+        base_ref=base_ref,
+        staged=staged,
+        diff_entries=diff_entries,
+    )
+    if not untested:
+        return []
+    listed = ", ".join(untested[:5])
+    suffix = f" (+{len(untested) - 5} more)" if len(untested) > 5 else ""
+    return [
+        f"[Diff MissingTests] Governed code file(s) changed without accompanying test updates ({listed}{suffix}) — "
+        "add/update a fast unit/smoke/invariant test (or annotate a pure formatting/constant refactor with "
+        "'# rule0-ok: <reason>' / '// rule0-ok: <reason>')."
+    ]

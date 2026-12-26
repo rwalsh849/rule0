@@ -387,6 +387,7 @@ class SpecConfig:
 
 
 VALID_TEST_RUNNERS: Tuple[str, ...] = ("auto", "unittest", "pytest")
+VALID_CODE_DIFF_TEST_POLICIES: Tuple[str, ...] = ("off", "advise", "enforce")
 
 
 @dataclass(frozen=True)
@@ -396,6 +397,8 @@ class TestAuditConfig:
     test_dirs: Tuple[str, ...] = ("tests",)
     unittest_pattern: str = "test_*.py"
     runner: str = "auto"
+    code_diff_test_policy: str = "off"
+    code_diff_test_exempt_globs: Tuple[str, ...] = ()
     max_total_seconds: Optional[float] = None
     max_test_seconds: Optional[float] = None
     top_n: int = 10
@@ -590,6 +593,8 @@ _KNOWN_TEST_AUDIT_KEYS = frozenset(
         "test_dirs",
         "unittest_pattern",
         "runner",
+        "code_diff_test_policy",
+        "code_diff_test_exempt_globs",
         "max_total_seconds",
         "max_test_seconds",
         "top_n",
@@ -1707,6 +1712,15 @@ def _parse_test_audit_section(raw: Mapping[str, Any]) -> TestAuditConfig:
                 f"Config field 'test_audit.runner' must be one of {VALID_TEST_RUNNERS}, got {raw['runner']!r}"
             )
 
+    code_diff_test_policy = defaults.code_diff_test_policy
+    if "code_diff_test_policy" in raw:
+        code_diff_test_policy = _require_str(raw["code_diff_test_policy"], "test_audit.code_diff_test_policy").lower()
+        if code_diff_test_policy not in VALID_CODE_DIFF_TEST_POLICIES:
+            raise ConfigError(
+                f"Config field 'test_audit.code_diff_test_policy' must be one of "
+                f"{VALID_CODE_DIFF_TEST_POLICIES}, got {raw['code_diff_test_policy']!r}"
+            )
+
     return TestAuditConfig(
         test_dirs=_require_str_tuple(raw["test_dirs"], "test_audit.test_dirs")
         if "test_dirs" in raw
@@ -1715,6 +1729,12 @@ def _parse_test_audit_section(raw: Mapping[str, Any]) -> TestAuditConfig:
         if "unittest_pattern" in raw
         else defaults.unittest_pattern,
         runner=runner,
+        code_diff_test_policy=code_diff_test_policy,
+        code_diff_test_exempt_globs=_require_str_tuple(
+            raw["code_diff_test_exempt_globs"], "test_audit.code_diff_test_exempt_globs"
+        )
+        if "code_diff_test_exempt_globs" in raw
+        else defaults.code_diff_test_exempt_globs,
         max_total_seconds=_opt_pos_float("max_total_seconds"),
         max_test_seconds=_opt_pos_float("max_test_seconds"),
         top_n=_pos_int("top_n", defaults.top_n),
