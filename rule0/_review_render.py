@@ -143,6 +143,17 @@ FALLBACK_REVIEW_RECEIPT_SCHEMA: Dict[str, Any] = {
                         "violations": {"type": "array", "items": {"type": "string"}},
                     },
                 },
+                "external_contracts": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": ["ok", "lock_path", "verified_contracts", "violations"],
+                    "properties": {
+                        "ok": {"type": "boolean"},
+                        "lock_path": {"type": ["string", "null"]},
+                        "verified_contracts": {"type": "integer", "minimum": 0},
+                        "violations": {"type": "array", "items": {"type": "string"}},
+                    },
+                },
                 "violations": {"type": "array", "items": {"type": "string"}},
             },
         },
@@ -481,7 +492,14 @@ def render_review_receipt_markdown(receipt: Mapping[str, Any]) -> str:
                 f"mode=`{p1['workflow_mode']}`, boundaries=`{'OK' if p1['boundaries']['ok'] else 'FAIL'}`, "
                 f"api_drift=`{'OK' if p1['api_drift']['ok'] else 'FAIL'}` "
                 f"({len(p1['api_drift']['changed_symbols'])} symbol(s), {len(p1['api_drift']['changed_schemas'])} schema(s)), "
-                f"index_fresh=`{p1['index_hygiene']['index_fresh']}` |"
+                f"index_fresh=`{p1['index_hygiene']['index_fresh']}`"
+                + (
+                    f", external_contracts=`{'OK' if p1['external_contracts']['ok'] else 'FAIL'}` "
+                    f"({p1['external_contracts']['verified_contracts']} lock(s))"
+                    if isinstance(p1.get("external_contracts"), Mapping)
+                    else ""
+                )
+                + " |"
             ),
             (
                 f"| **2. Proof of Testing** | **{p2_status}** | "
@@ -542,6 +560,14 @@ def render_review_receipt_markdown(receipt: Mapping[str, Any]) -> str:
             )
     else:
         lines.append("_No governed module or SDID node lineage changes in diff._")
+    ext_contracts = p1.get("external_contracts")
+    if isinstance(ext_contracts, Mapping):
+        ec_status = "OK" if ext_contracts.get("ok") else "FAIL"
+        ec_lock = f" (`{_md_escape(ext_contracts['lock_path'])}`)" if ext_contracts.get("lock_path") else ""
+        lines.append(
+            f"- **External Contract Locks:** `{ec_status}` "
+            f"({int(ext_contracts.get('verified_contracts') or 0)} verified contract(s)){ec_lock}"
+        )
     lines.extend(_render_violations_block(p1["violations"]))
 
     # Pillar 2 section

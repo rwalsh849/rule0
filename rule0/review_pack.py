@@ -910,6 +910,8 @@ def verify_review_receipt(
                 errors.append("[ReceiptTampered] Recorded pillar_design.api_drift does not match live diff")
             if receipt["pillar_design"]["boundaries"] != live_design["boundaries"]:
                 errors.append("[ReceiptTampered] Recorded pillar_design.boundaries does not match live diff")
+            if receipt["pillar_design"].get("external_contracts") != live_design.get("external_contracts"):
+                errors.append("[ReceiptTampered] Recorded pillar_design.external_contracts does not match live diff")
             if receipt["attention_hotspots"] != live_hotspots:
                 errors.append(
                     f"[ReceiptTampered] Recorded attention_hotspots ({len(receipt['attention_hotspots'])}) "

@@ -1298,6 +1298,105 @@ class TestReviewPackMonorepoMutationEvalAndCli(unittest.TestCase):
             self.assertEqual(rc_req, 1)
             self.assertIn("[EvalRequired]", err_req)
 
+    def test_pillar_design_external_contracts_schema_render_verify_and_spec_hint(self) -> None:
+        import hashlib
+        from rule0.config import ConfigError, load_config
+
+        with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as out_td:
+            root = Path(td).resolve()
+            ext_dir = Path(out_td).resolve()
+            _setup_profile_a_repo(root)
+
+            # Add a real spec/external_contracts.lock.json so the real companion SdidPlugin
+            # emits pillar_design.external_contracts end-to-end (exact #265 cross-package path).
+            upstream_src = root / "spec" / "upstream_demo.json"
+            upstream_src.write_text('{"messages_or_schemas":{},"error_and_status_enums":{}}\n', encoding="utf-8")
+            src_sha = hashlib.sha256(upstream_src.read_bytes()).hexdigest()
+            lock_doc = {
+                "schema_version": "1.0",
+                "contracts": [
+                    {
+                        "contract_id": "EXT-DEMO",
+                        "upstream_source": "spec/upstream_demo.json",
+                        "pinned_version": "1.0.0",
+                        "extractor": "normalized_json",
+                        "source_sha256": src_sha,
+                        "messages_or_schemas": {},
+                        "error_and_status_enums": {},
+                        "dispositions": {},
+                    }
+                ],
+            }
+            (root / "spec" / "external_contracts.lock.json").write_text(
+                json.dumps(lock_doc, indent=2) + "\n", encoding="utf-8"
+            )
+            _commit_all(root, "docs(spec): add real external_contracts.lock.json baseline")
+            _git(root, "checkout", "-b", "feat/external-contracts-receipt")
+            (root / "src" / "service.py").write_text(
+                (root / "src" / "service.py").read_text(encoding="utf-8").replace(
+                    "val if val <= 100 else 100",
+                    "min(100, val)",
+                ),
+                encoding="utf-8",
+            )
+            _commit_all(root, "fix: clamp helper under external_contracts.lock.json")
+
+            rec = review_pack.build_review_receipt(root, base_ref="main")
+            self.assertEqual(review_pack.validate_review_receipt_schema(rec), [])
+            self.assertEqual(review_pack.validate_review_receipt_schema(rec, schema=CANONICAL_SCHEMA), [])
+            ext_payload = rec["pillar_design"]["external_contracts"]
+            self.assertTrue(ext_payload["ok"], ext_payload)
+            self.assertEqual(ext_payload["verified_contracts"], 1)
+            self.assertEqual(ext_payload["lock_path"], "spec/external_contracts.lock.json")
+
+            md = review_pack.render_review_receipt_markdown(rec)
+            self.assertIn("external_contracts=`OK` (1 lock(s))", md)
+            self.assertIn("External Contract Locks", md)
+
+            rec_path = ext_dir / "ext_receipt.md"
+            rec_path.write_text(md, encoding="utf-8")
+            ver_ok = review_pack.verify_review_receipt(root, receipt_path=rec_path)
+            self.assertTrue(ver_ok["ok"], ver_ok["errors"])
+
+            # Tampering external_contracts (even with recomputed receipt_sha256) fails closed
+            tampered = json.loads(json.dumps(rec))
+            tampered["pillar_design"]["external_contracts"]["verified_contracts"] = 99
+            tampered["receipt_sha256"] = review_pack.compute_receipt_sha256(tampered)
+            tampered_path = ext_dir / "tampered_ext.json"
+            tampered_path.write_text(json.dumps(tampered), encoding="utf-8")
+            ver_bad = review_pack.verify_review_receipt(root, receipt_path=tampered_path)
+            self.assertFalse(ver_bad["ok"])
+            self.assertTrue(
+                any("pillar_design.external_contracts" in err for err in ver_bad["errors"]),
+                ver_bad["errors"],
+            )
+
+            # Negative schema checks: extra key, negative count, bool-as-int, missing required key
+            for bad_ext in (
+                {**ext_payload, "extra_key": 1},
+                {**ext_payload, "verified_contracts": -1},
+                {**ext_payload, "verified_contracts": True},
+                {"ok": True, "lock_path": None, "violations": []},
+            ):
+                bad_rec = json.loads(json.dumps(rec))
+                bad_rec["pillar_design"]["external_contracts"] = bad_ext
+                self.assertTrue(review_pack.validate_review_receipt_schema(bad_rec), f"expected schema error for {bad_ext}")
+                self.assertTrue(
+                    review_pack.validate_review_receipt_schema(bad_rec, schema=CANONICAL_SCHEMA),
+                    f"expected canonical schema error for {bad_ext}",
+                )
+
+            # Option 1 DX check: unknown top-level spec/ledger keys fail closed with actionable plugins.sdid hint
+            for section, bad_key in (("spec", "external_contracts_lock"), ("ledger", "custom_sdid_flag")):
+                (root / ".agents" / "rule0.json").write_text(
+                    json.dumps({section: {bad_key: "x"}}),
+                    encoding="utf-8",
+                )
+                with self.assertRaises(ConfigError) as ctx:
+                    load_config(root, require_config=True)
+                self.assertIn(f"plugins.sdid.{section}", str(ctx.exception))
+                self.assertIn(".agents/sdid.json", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()
