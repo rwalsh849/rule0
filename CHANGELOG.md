@@ -2,6 +2,18 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
+## 1.5.2 (2026-12-25)
+
+- **Allow Optional `pillar_design.external_contracts` in PR Review Receipts & Add `plugins.sdid` Config Hint (`rule0/_review_render.py`, `spec/schemas/review_receipt.schema.json`, `rule0/review_pack.py`, `rule0/config.py`, `tests/test_plugins.py`, `tests/test_review_pack.py` — PR #266, closes #265):**
+  - Added optional `pillar_design.external_contracts` (`ok`, `lock_path`, `verified_contracts`, `violations`, `additionalProperties: false`) to `review_receipt.schema.json` and `rule0/_review_render.py` (with PR Review Card Markdown summary rendering) so `rule0 review-pack` accepts external contract lock verification payloads emitted by `rule0-sdid>=0.7.0`.
+  - Extended `verify_review_receipt()` to compare `pillar_design.external_contracts` against live diff evaluation, failing closed with `[ReceiptTampered]` if altered or dropped.
+  - Added an explicit `ConfigError` placement hint on unknown top-level `spec` / `ledger` keys directing plugin-owned SDID settings to `plugins.sdid.spec` / `plugins.sdid.ledger` in `.agents/rule0.json` or `.agents/sdid.json`.
+
+### Upgrade Notes
+- **Drop-in patch release (`1.5.1` → `1.5.2`):** Zero breaking config, CLI, or schema changes.
+- Upgrade via `pip install -U "rule0==1.5.2" && rule0 sync --repo-root . --show-upgrade-notes` (or `pip install -U "rule0[sdid]==1.5.2" "rule0-sdid>=0.7.1"`, or `git -C .rule0 checkout v1.5.2`).
+- **Plugin-owned SDID settings:** Place `rule0-sdid`-specific config keys (such as `external_contracts_lock`, `enforce_logic_first_decisions`, `raw_ingest_modules`, `authoritative_domain_layers`, `probe_dirs`, `boundary_schemas`) under `"plugins": {"sdid": {"spec": {...}}}` in `.agents/rule0.json` or in `.agents/sdid.json`.
+
 ## 1.5.1 (2026-12-25)
 
 - **Node 24-Native GitHub Actions Workflows & Reusable Templates (`.github/workflows/{ci,release,rule0-ci}.yml`, `action.yml`, `enforcement/github-actions/{rule0-ci,rule0-issue-lifecycle,rule0-resolve-main,rule0-review-pack}.yml`, `docs/DISTRIBUTION.md`, `tests/test_packaging.py` — PR #263):**
