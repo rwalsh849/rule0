@@ -546,6 +546,7 @@
       "id": "CAP-009",
       "negative_verification_tests": [
         "tests/test_pre_merge_cold_audit.py::TestPreMergeColdAuditDualProfile::test_profile_b_unsafe_path_lstrip_ast_guard_and_config_validation",
+        "tests/test_pre_merge_cold_audit.py::TestPreMergeColdAuditDualProfile::test_receipt_marker_line_anchoring_standalone_attestation_and_comment_size_guard",
         "tests/test_review_pack.py::TestReviewPackMonorepoMutationEvalAndCli::test_pillar_evaluation_ledger_match_vs_env_drift_and_require_eval",
         "tests/test_review_pack.py::TestReviewPackRoutingAndSchema::test_tier2_escalation_on_accepted_spec_amendment_antispec_and_hazard_touch",
         "tests/test_review_pack.py::TestReviewPackRoutingAndSchema::test_tier2_escalation_on_rule0_ok_exemption_in_src",
@@ -562,7 +563,9 @@
         "147",
         "213",
         "289",
-        "295"
+        "295",
+        "300",
+        "303"
       ],
       "source_prs": [],
       "status": "active",
@@ -570,6 +573,7 @@
       "title": "Commit-Bound 3-Pillar PR Review Receipt & Risk-Tiered Review Routing",
       "verification_tests": [
         "tests/test_pre_merge_cold_audit.py::TestPreMergeColdAuditDualProfile::test_profile_a_risk_triggers_advise_enforce_attestation_and_staleness",
+        "tests/test_pre_merge_cold_audit.py::TestPreMergeColdAuditDualProfile::test_receipt_marker_line_anchoring_standalone_attestation_and_comment_size_guard",
         "tests/test_review_pack.py::TestReviewPackMonorepoMutationEvalAndCli::test_pillar_evaluation_ledger_match_vs_env_drift_and_require_eval",
         "tests/test_review_pack.py::TestReviewPackMonorepoMutationEvalAndCli::test_profile_b_monorepo_with_mutation_and_cli_aliases",
         "tests/test_review_pack.py::TestReviewPackRoutingAndSchema::test_profile_a_tier0_fast_track_and_exact_schema_conformance",
@@ -586,7 +590,7 @@
     "spec/contracts/CONTRACT-005-sdid-frontmatter-and-defrag.md"
   ],
   "coverage": {
-    "issue_count": 39,
+    "issue_count": 41,
     "issues": {
       "124": {
         "capabilities": [
@@ -821,6 +825,18 @@
         ],
         "decisions": []
       },
+      "300": {
+        "capabilities": [
+          "CAP-009"
+        ],
+        "decisions": []
+      },
+      "303": {
+        "capabilities": [
+          "CAP-009"
+        ],
+        "decisions": []
+      },
       "35": {
         "capabilities": [
           "CAP-002"
@@ -992,6 +1008,8 @@
       "288",
       "289",
       "295",
+      "300",
+      "303",
       "35",
       "38",
       "39",
