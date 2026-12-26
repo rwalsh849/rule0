@@ -22,8 +22,13 @@ from rule0._guard_hooks import extract_issue_create_targets
 from rule0.cli import main as cli_main
 from rule0.config import ConfigError, load_config
 from rule0.guard import handle_hook_payload
-from rule0.queue import create_issue, main as queue_main, resolve_pre_create_sdid_context
-from rule0.tracker import LocalJsonlTrackerBackend, WorkQueueError
+try:
+    from poweruser.queue import create_issue, main as queue_main, resolve_pre_create_sdid_context
+    from poweruser.tracker import LocalJsonlTrackerBackend, WorkQueueError
+except ImportError as _exc:
+    raise unittest.SkipTest(
+        f"Optional companion `rule0-poweruser` package (https://github.com/rwalsh849/rule0-poweruser) not installed: {_exc}"
+    ) from _exc
 from tests._sdid_test_helper import ensure_sdid_plugin_registered
 
 if not ensure_sdid_plugin_registered():

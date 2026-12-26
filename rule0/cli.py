@@ -96,6 +96,10 @@ LEVEL_ASSETS: Dict[int, Dict[str, Tuple[str, ...]]] = {
 
 _EXTRACTED_SDID_SUBCOMMANDS: frozenset[str] = frozenset({"spec", "ledger", "split-audit"})
 _SDID_REPO_URL = "https://github.com/rwalsh849/rule0-sdid"
+_EXTRACTED_POWERUSER_SUBCOMMANDS: frozenset[str] = frozenset(
+    {"queue", "train", "worktree", "bootstrap", "quota-audit"}
+)
+_POWERUSER_REPO_URL = "https://github.com/rwalsh849/rule0-poweruser"
 
 _DELEGATED_DESCRIPTIONS: Tuple[Tuple[str, str], ...] = (
     ("guard", "Run Rule 0 AST/diff guard, baseline report, advise, or lifecycle hooks"),
@@ -105,11 +109,6 @@ _DELEGATED_DESCRIPTIONS: Tuple[Tuple[str, str], ...] = (
     ("test-audit", "Audit unit-test timing budgets, JUnit XML reports, and static anti-patterns"),
     ("review-pack", "Assemble or verify commit-bound PR review receipts (DEC-012)"),
     ("pr-receipt", "Alias for `rule0 review-pack` (commit-bound PR review receipt & risk routing)"),
-    ("queue", "Coordinate multi-worker issue queue with file-overlap and DAG locking"),
-    ("train", "Run rolling `--no-ff` integration train sweeps and promotion gates"),
-    ("worktree", "Audit and safely clean merged Git worktrees"),
-    ("bootstrap", "Run `SessionStart` worktree status and opt-in safe sync"),
-    ("quota-audit", "Audit Antigravity transcript token quota, context size, and prompt-cache efficiency"),
 )
 _DELEGATED_NAMES: frozenset[str] = frozenset(name for name, _ in _DELEGATED_DESCRIPTIONS)
 
@@ -1320,38 +1319,6 @@ def _dispatch_delegated(command: str, rest: Sequence[str]) -> int:
         from rule0 import review_pack
 
         return review_pack.main(argv_list)
-    if command == "queue":
-        from rule0 import queue
-
-        return queue.main(argv_list)
-    if command == "train":
-        from rule0 import train
-
-        return train.main(argv_list)
-    if command == "worktree":
-        from rule0 import worktree
-
-        return worktree.main(argv_list)
-    if command == "bootstrap":
-        from rule0 import bootstrap
-
-        return bootstrap.main(argv_list)
-    if command == "quota-audit":
-        try:
-            script_path = _resolve_quota_audit_path()
-            mod_name = "rule0_antigravity_quota_audit"
-            mod = sys.modules.get(mod_name)
-            if mod is None or getattr(mod, "__file__", None) != str(script_path):
-                spec_obj = importlib.util.spec_from_file_location(mod_name, script_path)
-                if spec_obj is None or spec_obj.loader is None:
-                    raise ImportError(f"Unable to load quota_audit module from {script_path}")
-                mod = importlib.util.module_from_spec(spec_obj)
-                sys.modules[mod_name] = mod
-                spec_obj.loader.exec_module(mod)
-        except (FileNotFoundError, ImportError, OSError) as exc:
-            print(f"ERROR: {exc}", file=sys.stderr)
-            return 1
-        return int(mod.main(argv_list))
     raise ValueError(f"Unknown delegated subcommand: {command!r}")
 
 
@@ -1512,6 +1479,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             'Install `rule0-sdid` (`pip install "rule0[sdid]"` or `pip install rule0-sdid`, or attach `.sdid` submodule with '
             f'`rule0.plugin_modules: [".sdid/sdid/rule0_plugin.py"]`) and run `sdid {moved_cmd} ...` instead.\n'
             "See CHANGELOG.md (`## 1.0.0` -> `### Upgrade Notes`) for complete migration instructions.",
+            file=sys.stderr,
+        )
+        return 2
+    if raw_argv[0] in _EXTRACTED_POWERUSER_SUBCOMMANDS:
+        moved_cmd = raw_argv[0]
+        print(
+            f"ERROR: `rule0 {moved_cmd}` moved to the standalone `rule0-poweruser` package ({_POWERUSER_REPO_URL}).\n"
+            'Install `rule0-poweruser` (`pip install "rule0[poweruser]"` or `pip install rule0-poweruser`) '
+            f"and run `poweruser {moved_cmd} ...` instead.",
             file=sys.stderr,
         )
         return 2

@@ -1,8 +1,8 @@
 """Minimal setuptools build hook bundling Option A assets into the wheel without duplicating files in Git.
 
-Copies `standards/`, `skills/`, `enforcement/git-hooks/`, `examples/`, `CHANGELOG.md`, and
-`adapters/antigravity/quota_audit.py` into `rule0/_bundled_assets/` inside `build_lib` during
-wheel/package builds. Source distributions include the same paths via `MANIFEST.in`.
+Copies `standards/`, `skills/`, `enforcement/git-hooks/`, `examples/`, and `CHANGELOG.md`
+into `rule0/_bundled_assets/` inside `build_lib` during wheel/package builds. Source
+distributions include the same paths via `MANIFEST.in`.
 """
 
 from __future__ import annotations
@@ -24,7 +24,6 @@ BUNDLED_ASSET_DIRS: Tuple[str, ...] = (
 )
 BUNDLED_ASSET_FILES: Tuple[str, ...] = (
     "CHANGELOG.md",
-    "adapters/antigravity/quota_audit.py",
 )
 _SKIP_DIR_NAMES = frozenset({"__pycache__", ".git", ".pytest_cache", ".mypy_cache"})
 _SKIP_FILE_NAMES = frozenset({".DS_Store"})

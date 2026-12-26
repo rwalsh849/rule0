@@ -22,7 +22,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import unittest
 from unittest.mock import patch
 
-from rule0 import cli, guard, queue
+from rule0 import cli, guard
 from rule0._guard_issue_claim import (
     ZERO_SHA,
     audit_pre_push_stdin,
@@ -32,14 +32,21 @@ from rule0._guard_issue_claim import (
     extract_commit_issue_numbers,
     fetch_github_issue_via_gh,
 )
-from rule0._queue_lifecycle import (
-    cleanup_push_issue_labels,
-    extract_closing_issue_numbers,
-    extract_pr_referenced_issues,
-    sync_pr_issue_lifecycle,
-)
 from rule0.config import ConfigError, ProjectConfig, QueueConfig, load_config
-from rule0.tracker import WorkQueueError
+
+try:
+    from poweruser import queue
+    from poweruser._queue_lifecycle import (
+        cleanup_push_issue_labels,
+        extract_closing_issue_numbers,
+        extract_pr_referenced_issues,
+        sync_pr_issue_lifecycle,
+    )
+    from poweruser.tracker import WorkQueueError
+except ImportError as _exc:
+    raise unittest.SkipTest(
+        f"Optional companion `rule0-poweruser` package (https://github.com/rwalsh849/rule0-poweruser) not installed: {_exc}"
+    ) from _exc
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LIFECYCLE_WORKFLOW_PATH = REPO_ROOT / "enforcement" / "github-actions" / "rule0-issue-lifecycle.yml"

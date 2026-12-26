@@ -48,14 +48,11 @@ Changelog = "https://github.com/rwalsh849/rule0/blob/main/CHANGELOG.md"
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
 sdid = ["rule0-sdid>=0.1.1"]
+poweruser = ["rule0-poweruser>=0.1.0"]
 
 [project.scripts]
 rule0 = "rule0.cli:main"
 rule0-guard = "rule0.guard:main"
-rule0-queue = "rule0.queue:main"
-rule0-train = "rule0.train:main"
-rule0-worktree = "rule0.worktree:main"
-rule0-bootstrap = "rule0.bootstrap:main"
 rule0-test-audit = "rule0.test_audit:main"
 rule0-review-pack = "rule0.review_pack:main"
 rule0-scorecard = "rule0.scorecard:main"
