@@ -58,6 +58,7 @@ rule0-worktree = "rule0.worktree:main"
 rule0-bootstrap = "rule0.bootstrap:main"
 rule0-test-audit = "rule0.test_audit:main"
 rule0-review-pack = "rule0.review_pack:main"
+rule0-scorecard = "rule0.scorecard:main"
 
 [tool.setuptools.packages.find]
 include = ["rule0*"]

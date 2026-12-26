@@ -49,6 +49,7 @@ Any single CLI (`guard.py`, `test_audit.py`, `review_pack.py`, `queue.py`) also 
 | **Level 1** | `guard.py` | AST/diff Rule 0 guard, air-gap, brownfield ratchets, `--baseline-report`, `--advise`, lifecycle hooks |
 | **Level 1** | `test_audit.py` | Unit-test timing budgets, JUnit XML ingestion, baseline ratchet, diff-affected selection, micro-mutation, static anti-patterns |
 | **Level 2** | `review_pack.py` | Commit-bound PR review receipt (`review-pack` / `pr-receipt`, `--verify-receipt`), Pillar 2 testing/hotspots & Tier 0/1/2 risk routing (plugins contribute Pillar 1/3) |
+| **Level 2** | `scorecard.py` | Read-only single-repo engineering goodness scorecard (`rule0 scorecard`: Fault Slippage S0–S5, 3d/7d/14d hunk code survival, effort/leverage, Design-to-Prod lead time, gated vs. ungated canaries, Governance ROI; plugins contribute SDID Design Survival via `on_scorecard`) |
 | **Level 3** | `tracker.py` | Normalized `IssueRecord` & `IssueTrackerBackend` protocol (`github`, `local`, `custom`) |
 | **Level 3** | `queue.py` | Multi-worker issue queue, file-overlap locking, `blocked_by` DAG enforcement |
 | **Level 3** | `train.py` | Rolling `--no-ff` PR/MR integration train sweep with drift cap & rollback |
@@ -142,7 +143,7 @@ See [`HARNESS_INTEGRATION.md`](https://github.com/rwalsh849/rule0/blob/v1.5.2/HA
 
 ## Layout
 
-- `rule0/` — Pure-stdlib Python `>= 3.12` package (`cli.py`, `config.py`, `plugins.py`, `hook_python.py`, `guard.py`, `test_audit.py`, `review_pack.py`, `tracker.py`, `queue.py`, `train.py`, `worktree.py`, `bootstrap.py`).
+- `rule0/` — Pure-stdlib Python `>= 3.12` package (`cli.py`, `config.py`, `plugins.py`, `hook_python.py`, `guard.py`, `test_audit.py`, `review_pack.py`, `scorecard.py`, `tracker.py`, `queue.py`, `train.py`, `worktree.py`, `bootstrap.py`).
 - `spec/` — `rule0`'s own clean-room specification dogfooded via companion [`rwalsh849/rule0-sdid`](https://github.com/rwalsh849/rule0-sdid) (`architecture/system_graph.json`, `schemas/`, `capabilities/`, `decisions/`, `contracts/`, and compiled `SPEC_INDEX.md` / `spec_graph.json`).
 - `standards/` — Harness-agnostic engineering policies (`RULE0.md`, `GITHUB_WORKFLOW.md`, `LOOKING_FOR_TROUBLE.md`, `WORK_QUEUE_AND_TRAIN.md`, `RELEASE_AND_DEPLOY.md`, `LONG_JOB_MONITORING.md`). *(SDID, Experiment Ledger, ML Hill-Climbing, and Eval standards moved to [`rwalsh849/rule0-sdid`](https://github.com/rwalsh849/rule0-sdid).)*
 - `skills/` — Open Agent Skills (`SKILL.md` with YAML frontmatter, written in capability terms for any harness, including `adopt-rule0`, `upgrade-rule0`, `looking-for-trouble`, `process-drift-audit`, `rule0-diff-audit`, `session-shutdown-check`, `close-the-worktree`, `pr-integration-train`, `work-queue`, and `presentation-prep`).
