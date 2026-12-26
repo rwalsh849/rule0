@@ -24,10 +24,10 @@ from rule0._guard_ast import (
     DIRECTIVE_RULE0_OK_RE,
     scan_python_file,
 )
-from rule0.config import DEFAULT_SKIP_DIRS, ProjectConfig, load_config
+from rule0.config import DEFAULT_SKIP_DIRS, VALID_RATCHET_CATEGORIES, ProjectConfig, load_config
 from rule0.plugins import PluginLoadError, run_plugin_advise
 
-_AST_CACHE_VERSION = 6
+_AST_CACHE_VERSION = 7
 _AUX_SCAN_DIRS: frozenset[str] = frozenset({"tests", "test", "docs", "doc", "examples", "benchmarks"})
 _BASELINE_INFRA_SKIP_DIRS: frozenset[str] = frozenset(
     {".git", "__pycache__", "node_modules", ".venv", "venv", ".local_env", ".pytest_cache", ".mypy_cache", ".next", "build", "dist"}
@@ -318,10 +318,11 @@ def collect_ast_category_findings(
                 )
         if r0.check_unsafe_path_strip:
             for item in res.get("unsafe_path_strips", ()):
+                method_name = item.get("method", "lstrip")
                 by_category["unsafe_path_strip"].append(
                     (
                         rel,
-                        f"[UnsafePathLstrip] {item['file']}:{item['line']} `.lstrip({item['chars']!r})` strips character sets and corrupts dot-directories; use `.removeprefix('./')` or `PurePosixPath`",
+                        f"[UnsafePathLstrip] {item['file']}:{item['line']} `.{method_name}({item['chars']!r})` strips character sets and corrupts dot-directories; use `.removeprefix('./')` or `PurePosixPath`",
                     )
                 )
 
@@ -473,7 +474,9 @@ def build_brownfield_baseline_report(
         key for key, flist in dir_files.items() if all(f not in dirty_files for f in flist)
     )
 
-    suggested_caps = {cat: cnt for cat, cnt in counts_by_category.items() if cnt > 0}
+    suggested_caps = {
+        cat: cnt for cat, cnt in counts_by_category.items() if cnt > 0 and cat in VALID_RATCHET_CATEGORIES
+    }
     tighten_opportunities = {
         cat: {"configured_cap": cap, "actual_count": counts_by_category.get(cat, 0)}
         for cat, cap in r0.ratchet_caps.items()

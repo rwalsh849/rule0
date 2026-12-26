@@ -89,7 +89,8 @@
             "private_import": { "type": "integer", "minimum": 0 },
             "hardcoded_path": { "type": "integer", "minimum": 0 },
             "runtime_airgap": { "type": "integer", "minimum": 0 },
-            "subprocess_timeout": { "type": "integer", "minimum": 0 }
+            "subprocess_timeout": { "type": "integer", "minimum": 0 },
+            "unsafe_path_strip": { "type": "integer", "minimum": 0 }
           },
           "default": {}
         },

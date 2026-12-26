@@ -899,7 +899,10 @@ def _find_cross_repo_leak_matches(
     raw_dirs: List[str] = []
     seen_dirs: Set[str] = set()
     for raw_d in (*cfg.rule0.strict_src_dirs, *cfg.rule0.scan_dirs):
-        norm_d = raw_d.strip().replace("\\", "/").lstrip("./").rstrip("/")
+        norm_d = raw_d.strip().replace("\\", "/")
+        while norm_d.startswith("./"):
+            norm_d = norm_d[2:]
+        norm_d = norm_d.lstrip("/").rstrip("/")
         if norm_d and norm_d != "." and norm_d not in seen_dirs:
             seen_dirs.add(norm_d)
             raw_dirs.append(norm_d)

@@ -23,10 +23,12 @@ from rule0.cli import main as cli_main
 from rule0.config import ConfigError, load_config
 from rule0.guard import handle_hook_payload
 try:
+    from poweruser.config import load_config as load_poweruser_config
     from poweruser.queue import create_issue, main as queue_main, resolve_pre_create_sdid_context
     from poweruser.tracker import LocalJsonlTrackerBackend, WorkQueueError
     _POWERUSER_AVAILABLE = True
 except ImportError:
+    load_poweruser_config = None  # type: ignore[assignment]
     create_issue = None  # type: ignore[assignment]
     queue_main = None  # type: ignore[assignment]
     resolve_pre_create_sdid_context = None  # type: ignore[assignment]
@@ -640,7 +642,7 @@ class TestDec020QueueCreateContextInjection(unittest.TestCase):
             with self.subTest(profile=profile), tempfile.TemporaryDirectory() as td:
                 root = Path(td).resolve()
                 mapped_file, unmapped_file = _setup_dual_profile_spec_repo(root, profile=profile)
-                cfg = load_config(root, require_config=True)
+                cfg = load_poweruser_config(root, require_config=True)
                 tr = LocalJsonlTrackerBackend(root, ".agents/local_queue.jsonl")
 
                 # 1. Bugfix issue in spec_first mode does NOT require a new CAP-* spec, yet surfaces SDID context

@@ -2,6 +2,39 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
+## 2.1.0 (2026-12-26)
+
+Opt-in risk-triggered pre-merge Diff-Scoped Cold Audit with commit-bound attestations (`#289`), 0-token `[UnsafePathLstrip]` AST guard, thinned plugin-owned Level-3 config (`#286`), trimmed `< 8 KB` Level-1 `README.md` front door (`#285`), and Pre-Release Zero-Context Cold-Audit hardening.
+
+### Added
+- **Risk-Triggered Pre-Merge Diff-Scoped Cold Audit & Commit-Bound Attestations (`rule0/_review_cold_audit.py`, `rule0/review_pack.py`, `rule0/_review_render.py`, `rule0/plugins.py`, `rule0/config.py`, `spec/schemas/review_receipt.schema.json`, `skills/looking-for-trouble/SKILL.md`, `standards/RELEASE_AND_DEPLOY.md` §7 — PR #292, closes #289):**
+  - Added opt-in `rule0.cold_audit_policy` (`"off"` | `"advise"` | `"enforce"`, default `"off"`), `rule0.cold_audit_min_prod_loc` (`int >= 1`, default `200`), `rule0.cold_audit_trigger_globs`, and `Rule0Plugin.on_cold_audit_triggers` / `run_plugin_cold_audit_triggers()` so `rule0 review-pack` deterministically detects high-risk PR diffs (large production LOC, new production modules, high-risk globs including deletions, new `# rule0-ok:` exemptions, and boundary/security/CI/hazard hotspots).
+  - Added `--record-cold-audit <path>`, `--cold-audit-attestation <path>`, `--p0-findings <N>`, `--p1-findings <N>`, and `--auditor-notes <text>` on `rule0 review-pack`, sealing commit- and diff-SHA-256-bound attestations that fail closed on tampering, open `P0`/`P1` findings, base-ref mismatch, or any subsequent commit.
+  - Added Mode B (Diff-Scoped Cold Audit) to `skills/looking-for-trouble/SKILL.md` and documented the 3-tier cold-audit cadence in `standards/RELEASE_AND_DEPLOY.md` §7.
+- **0-Token `[UnsafePathLstrip]` AST Guard (`rule0/_guard_ast.py`, `rule0/_guard_advise.py`, `rule0/guard.py`, `rule0/config.py` — PR #292, closes #289):**
+  - Added opt-in `rule0.check_unsafe_path_strip` (default `false`; dogfooded `true` in `rule0` itself) flagging `.lstrip(...)` and `.strip(...)` calls with character sets combining `.` and `/` or `\\` that silently corrupt dot-directories (`.github/`, `.agents/`), plus `"unsafe_path_strip"` support in `VALID_RATCHET_CATEGORIES` for brownfield ratchets.
+
+### Changed
+- **Thinned `QueueConfig` / `TrainConfig` / `WorktreeConfig` into Plugin-Owned Config (`rule0/config.py`, `spec/schemas/rule0_config.schema.json`, `rule0/cli.py`, `tests/test_config.py`, `tests/test_conformance.py` — PR #291, closes #286):**
+  - Narrowed `QueueConfig`, `TrainConfig`, and `WorktreeConfig` dataclasses to core hook/gate fields (`integration_branch`, `tracker_backend`, `enforce_issue_claim_on_push`, `base_branch`, `worker_verify_mode`, `protected_branches`, `default_branch`) while keeping `plugins.poweruser.{queue,train,worktree}` overlay precedence and backwards-compatible `.extra` / read-only attribute access for deprecated Level-3 keys throughout `v2.x`.
+  - Updated `rule0 init --level 3` to emit Level-3-only knobs under `plugins.poweruser`.
+- **Lean `< 8 KB` Root `README.md` & Extracted `docs/REFERENCE.md` (PR #290, closes #285):**
+  - Trimmed root `README.md` from `19.9 KB` to `~5.4 KB` as a crisp Level-1 front door and extracted extended CLI/submodule/onboarding documentation into `docs/REFERENCE.md`.
+
+### Fixed (Pre-Release Zero-Context Cold-Audit Hardening)
+- **Live `cold_audit` Tamper Verification & Fail-Closed Hardening (`rule0/review_pack.py`, `rule0/_review_cold_audit.py`, `spec/schemas/review_receipt.schema.json`):**
+  - Extended `verify_review_receipt()` to recompute and compare every `cold_audit` field (`policy`, `triggered`, `triggers`, `added_prod_loc`, `new_prod_modules`, `status`, `ok`) against live evaluation and fail closed on missing/tampered blocks.
+  - Hardened `_count_added_prod_lines()` via `run_git_review` (`-c core.quotepath=false`, fail-closed on non-zero exit/timeout), ensured missing/corrupt attestations and plugin load errors fail closed across `"advise"` and `"enforce"`, triggered on deleted high-risk glob files, refused git-tracked attestation paths (`[ColdAuditTrackedPath]`), forwarded `cold_audit` violations into friction telemetry, and tightened `cold_audit.attestation` JSON Schema.
+- **Brownfield Ratchet & Dot-Directory Cleanup (`rule0/config.py`, `rule0/_guard_advise.py`, `rule0/guard.py`, `rule0/_guard_context.py`, `rule0/_guard_gh_leak.py`, `rule0/_guard_test_mutation.py`):**
+  - Added `"unsafe_path_strip"` to `VALID_RATCHET_CATEGORIES` so `build_brownfield_baseline_report()` and `rule0 init` round-trip cleanly through `load_config()`.
+  - Replaced all 10 internal `.lstrip("./")` calls in `rule0/` with dot-directory-safe `./` prefix stripping and enabled `check_unsafe_path_strip: true` in `.agents/rule0.json`.
+
+### Upgrade Notes
+- **100% backwards-compatible minor release (`2.0.0` → `2.1.0`):** All new checks (`rule0.cold_audit_policy`, `rule0.check_unsafe_path_strip`) are opt-in and default off (`"off"` / `false`).
+- **Existing `.agents/rule0.json` configs:** Legacy top-level `queue`/`train`/`worktree` Level-3 keys continue working seamlessly; when both top-level and `plugins.poweruser.<section>` define a key, `plugins.poweruser.<section>` now takes precedence (matching `rule0-poweruser` and `rule0-sdid`).
+- **Companion packages:** Pair with `rule0-sdid==0.9.0` (BM25F `sdid spec --search` & compact `SPEC_INDEX.md`) and `rule0-poweruser==0.2.0` (dogfooded SDID self-spec & SDID causal ablation mode).
+- Upgrade via `pip install -U "rule0==2.1.0" && rule0 sync --repo-root . --show-upgrade-notes` (or `git -C .rule0 fetch --tags && git -C .rule0 checkout v2.1.0`).
+
 ## 2.0.0 (2026-12-26)
 
 Lean Level-1/Level-2 core release extracting Level-3 multi-worker SDLC (`queue`, `train`, `worktree`, `bootstrap`, `tracker`) and Antigravity `quota-audit` into companion repository **[`rwalsh849/rule0-poweruser`](https://github.com/rwalsh849/rule0-poweruser)** (`v0.1.0`), hardened by a Pre-Release Zero-Context Cold Audit.

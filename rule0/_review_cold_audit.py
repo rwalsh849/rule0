@@ -21,7 +21,7 @@ from pathlib import Path
 import subprocess
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from rule0._review_pillars import SHA40_RE, is_under_any_dir_prefix, matches_module_glob
+from rule0._review_pillars import SHA40_RE, is_under_any_dir_prefix, matches_module_glob, run_git_review
 from rule0.config import ProjectConfig
 from rule0.plugins import PluginLoadError, run_plugin_cold_audit_triggers
 
@@ -93,6 +93,7 @@ def validate_cold_audit_attestation(
     expected_head_sha: str,
     expected_merge_base_sha: str,
     expected_diff_sha256: str,
+    expected_base_ref: Optional[str] = None,
 ) -> List[str]:
     """Validate a Cold-Audit attestation fail-closed against live committed HEAD and diff digest."""
     errors: List[str] = []
@@ -118,6 +119,21 @@ def validate_cold_audit_attestation(
         errors.append(
             f"[ColdAuditAttestationInvalid] Unsupported schema_version {attestation.get('schema_version')!r}; expected '1.0'"
         )
+
+    rec_base_ref = attestation.get("base_ref")
+    if not isinstance(rec_base_ref, str) or not rec_base_ref.strip():
+        errors.append("[ColdAuditAttestationInvalid] base_ref must be a non-empty string")
+    elif expected_base_ref is not None and rec_base_ref.strip() != expected_base_ref.strip():
+        errors.append(
+            f"[ColdAuditStale] Attestation base_ref ({rec_base_ref!r}) does not match live base_ref ({expected_base_ref!r})"
+        )
+
+    rec_mode = attestation.get("auditor_mode")
+    if not isinstance(rec_mode, str) or not rec_mode.strip():
+        errors.append("[ColdAuditAttestationInvalid] auditor_mode must be a non-empty string")
+
+    if "notes" in attestation and not isinstance(attestation.get("notes"), str):
+        errors.append("[ColdAuditAttestationInvalid] notes must be a string")
 
     rec_sha = attestation.get("attestation_sha256")
     if not isinstance(rec_sha, str) or len(rec_sha) != 64:
@@ -183,17 +199,17 @@ def _count_added_prod_lines(
     test_dirs: Sequence[str],
     exclude_relpaths: Sequence[str] = (),
 ) -> int:
-    proc = subprocess.run(
-        ["git", "-C", str(root), "diff", "--numstat", "--no-renames", f"{merge_base_sha}..{git_head_sha}"],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=False,
-        timeout=15.0,
-    )
+    try:
+        proc = run_git_review(
+            root,
+            ["diff", "--numstat", "--no-renames", f"{merge_base_sha}..{git_head_sha}"],
+            timeout=15.0,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError(f"[ColdAuditGitError] git diff --numstat timed out after {exc.timeout}s") from exc
     if proc.returncode != 0:
-        return 0
+        detail = (proc.stderr or proc.stdout or "").strip()
+        raise ValueError(f"[ColdAuditGitError] git diff --numstat failed ({proc.returncode}): {detail}")
     excl = {p.replace("\\", "/") for p in exclude_relpaths}
     total = 0
     for line in proc.stdout.splitlines():
@@ -222,6 +238,7 @@ def evaluate_cold_audit_gate(
     attestation: Optional[Mapping[str, Any]] = None,
     attestation_error: Optional[str] = None,
     exclude_relpaths: Sequence[str] = (),
+    expected_base_ref: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Evaluate Tier-1 risk-triggered Diff-Scoped Cold Audit triggers and optional attestation."""
     policy = cfg.rule0.cold_audit_policy
@@ -247,8 +264,8 @@ def evaluate_cold_audit_gate(
     )
     matched_glob_files = sorted(
         new_p
-        for status, _old_p, new_p in diff_entries
-        if status != "D" and any(matches_module_glob(new_p, pat) for pat in trigger_globs)
+        for _status, _old_p, new_p in diff_entries
+        if any(matches_module_glob(new_p, pat) for pat in trigger_globs)
     )
     boundary_kinds = sorted(
         {
@@ -280,8 +297,7 @@ def evaluate_cold_audit_gate(
     try:
         plugin_triggers = run_plugin_cold_audit_triggers(root, cfg, plugin_ctx)
     except PluginLoadError as exc:
-        plugin_triggers = []
-        if policy == "enforce":
+        if policy != "off":
             return {
                 "policy": policy,
                 "triggered": True,
@@ -290,9 +306,10 @@ def evaluate_cold_audit_gate(
                 "new_prod_modules": new_prod_modules,
                 "attestation": dict(attestation) if isinstance(attestation, Mapping) else None,
                 "ok": False,
-                "status": "INVALID_ATTESTATION",
+                "status": "PLUGIN_ERROR",
                 "violations": [f"[ColdAuditPluginError] {exc}"],
             }
+        plugin_triggers = []
     for pt in plugin_triggers:
         if pt not in triggers:
             triggers.append(pt)
@@ -310,7 +327,7 @@ def evaluate_cold_audit_gate(
             "added_prod_loc": added_prod_loc,
             "new_prod_modules": new_prod_modules,
             "attestation": None,
-            "ok": False if policy == "enforce" else True,
+            "ok": False,
             "status": "INVALID_ATTESTATION",
             "violations": violations,
         }
@@ -321,6 +338,7 @@ def evaluate_cold_audit_gate(
             expected_head_sha=git_head_sha,
             expected_merge_base_sha=merge_base_sha,
             expected_diff_sha256=diff_sha256,
+            expected_base_ref=expected_base_ref,
         )
         if att_errors:
             violations.extend(att_errors)
@@ -330,7 +348,7 @@ def evaluate_cold_audit_gate(
                 "triggers": triggers,
                 "added_prod_loc": added_prod_loc,
                 "new_prod_modules": new_prod_modules,
-                "attestation": dict(attestation),
+                "attestation": None,
                 "ok": False,
                 "status": "INVALID_ATTESTATION",
                 "violations": violations,

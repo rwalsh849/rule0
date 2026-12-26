@@ -281,10 +281,17 @@ def _load_extra_checks_plugin(repo_root: Path, rel_module_path: str) -> Any:
 
 
 
+def _strip_dot_slash_prefix(path_str: str) -> str:
+    norm = path_str.replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    return norm.lstrip("/")
+
+
 def _is_under_locked_clean_path(rel_posix: str, locked_prefixes: Sequence[str]) -> bool:
-    norm = rel_posix.replace("\\", "/").lstrip("./")
+    norm = _strip_dot_slash_prefix(rel_posix)
     for raw in locked_prefixes:
-        pref = raw.replace("\\", "/").strip().lstrip("./").rstrip("/")
+        pref = _strip_dot_slash_prefix(raw.strip()).rstrip("/")
         if not pref:
             continue
         if norm == pref or norm.startswith(pref + "/"):

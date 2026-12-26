@@ -316,18 +316,30 @@ class TestPreMergeColdAuditDualProfile(unittest.TestCase):
             (root / "backend" / "paths.py").write_text(
                 "def bad_norm(p: str) -> str:\n"
                 "    a = p.lstrip('./')\n"
+                "    c = p.strip('./')\n"
                 "    b = p.lstrip('.\\\\/')  # rule0-ok: intentional legacy char trim\n"
-                "    return a or b\n",
+                "    return a or c or b\n",
                 encoding="utf-8",
             )
             _commit_all(root, "introduce unsafe lstrip")
 
             viols_struct = audit_repo_rule0_invariants(root, use_cache=False)
-            self.assertEqual(len([v for v in viols_struct if "[UnsafePathLstrip]" in v]), 1, viols_struct)
+            self.assertEqual(len([v for v in viols_struct if "[UnsafePathLstrip]" in v]), 2, viols_struct)
             self.assertTrue(any("backend/paths.py:2" in v for v in viols_struct))
+            self.assertTrue(any("backend/paths.py:3" in v for v in viols_struct))
 
             viols_diff = audit_diff_rule0_invariants(root, base_ref="main", use_cache=False)
-            self.assertEqual(len([v for v in viols_diff if "[Diff UnsafePathLstrip]" in v]), 1, viols_diff)
+            self.assertEqual(len([v for v in viols_diff if "[Diff UnsafePathLstrip]" in v]), 2, viols_diff)
+
+            # Brownfield baseline suggested_ratchet_caps round-trips cleanly through load_config()
+            from rule0._guard_advise import build_brownfield_baseline_report
+
+            rep = build_brownfield_baseline_report(root)
+            self.assertEqual(rep["suggested_ratchet_caps"].get("unsafe_path_strip"), 2)
+            cfg_with_cap = json.loads((root / ".agents" / "rule0.json").read_text(encoding="utf-8"))
+            cfg_with_cap["rule0"]["ratchet_caps"] = rep["suggested_ratchet_caps"]
+            (root / ".agents" / "rule0.json").write_text(json.dumps(cfg_with_cap) + "\n", encoding="utf-8")
+            self.assertEqual(load_config(root, require_config=True).rule0.ratchet_caps["unsafe_path_strip"], 2)
 
             # Negative fail-closed config validation
             for bad in (
@@ -339,6 +351,80 @@ class TestPreMergeColdAuditDualProfile(unittest.TestCase):
                 (root / ".agents" / "rule0.json").write_text(json.dumps(bad) + "\n", encoding="utf-8")
                 with self.assertRaises(ConfigError, msg=f"Expected ConfigError for {bad!r}"):
                     load_config(root, require_config=True)
+
+    def test_cold_audit_tamper_verification_missing_att_and_tracked_path_fail_closed(self) -> None:
+        from rule0._review_render import compute_receipt_sha256
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            (root / ".agents").mkdir()
+            (root / "src").mkdir()
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "repo_name": "tamper-cold-audit",
+                        "rule0": {
+                            "scan_dirs": ["src"],
+                            "strict_src_dirs": ["src"],
+                            "cold_audit_policy": "advise",
+                            "cold_audit_min_prod_loc": 500,
+                            "cold_audit_trigger_globs": ["src/critical.py"],
+                        },
+                        "worktree": {"default_branch": "main"},
+                    },
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            (root / "src" / "critical.py").write_text("X = 1\n", encoding="utf-8")
+            _init_repo(root)
+            _commit_all(root, "base")
+            _git(root, "checkout", "-b", "feat/delete-critical")
+            (root / "src" / "critical.py").unlink()
+            _commit_all(root, "delete critical file")
+
+            # 1. Deleting a file matching cold_audit_trigger_globs triggers ADVISED
+            rec = build_review_receipt(root, base_ref="main")
+            self.assertTrue(rec["cold_audit"]["triggered"])
+            self.assertEqual(rec["cold_audit"]["status"], "ADVISED")
+            self.assertTrue(any("trigger_glob:src/critical.py" in t for t in rec["cold_audit"]["triggers"]))
+
+            # 2. Tampering cold_audit block to triggered=False and recomputing SHA fails verify_review_receipt
+            tampered = json.loads(json.dumps(rec))
+            tampered["cold_audit"]["triggered"] = False
+            tampered["cold_audit"]["triggers"] = []
+            tampered["cold_audit"]["status"] = "NOT_TRIGGERED"
+            tampered["receipt_sha256"] = compute_receipt_sha256(tampered)
+            rec_path = root / ".git" / "tampered_receipt.json"
+            rec_path.write_text(json.dumps(tampered) + "\n", encoding="utf-8")
+            ver = verify_review_receipt(root, rec_path, expected_base_ref="main")
+            self.assertFalse(ver["ok"])
+            self.assertTrue(any("[ReceiptTampered]" in e and "cold_audit" in e for e in ver["errors"]), ver["errors"])
+
+            # 3. Missing attestation file fails closed (ok=False) even under advise policy
+            rec_missing_att = build_review_receipt(
+                root,
+                base_ref="main",
+                cold_audit_attestation_path=root / ".git" / "does_not_exist.json",
+            )
+            self.assertFalse(rec_missing_att["cold_audit"]["ok"])
+            self.assertEqual(rec_missing_att["cold_audit"]["status"], "INVALID_ATTESTATION")
+
+            # 4. --record-cold-audit refuses to overwrite a git-tracked file
+            rc_tr, _out_tr, err_tr = _run_rp_cli(
+                [
+                    "--repo-root",
+                    str(root),
+                    "--base-ref",
+                    "main",
+                    "--record-cold-audit",
+                    str(root / ".agents" / "rule0.json"),
+                ]
+            )
+            self.assertEqual(rc_tr, 1)
+            self.assertIn("[ColdAuditTrackedPath]", err_tr)
 
 
 if __name__ == "__main__":
