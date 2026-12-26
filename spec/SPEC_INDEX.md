@@ -205,7 +205,7 @@
 | `issue` | `268` | CAP-001, CAP-008 | - |
 | `issue` | `270` | CAP-001, CAP-002 | - |
 | `issue` | `277` | CAP-001, CAP-002 | - |
-| `issue` | `289` | CAP-009 | - |
+| `issue` | `289` | CAP-001, CAP-009 | - |
 | `issue` | `35` | CAP-002 | - |
 | `issue` | `38` | CAP-002 | - |
 | `issue` | `39` | CAP-002 | - |
