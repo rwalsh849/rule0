@@ -817,7 +817,7 @@ class TestPrIntegrationPushGuard(unittest.TestCase):
                     self.assertIsNotNone(deny, msg=f"Expected deny for: {blocked_cmd}")
                     assert deny is not None
                     self.assertIn("[PR Integration Gate]", deny)
-                    self.assertIn("rule0/train.py --promote-main", deny)
+                    self.assertIn("poweruser train --promote-main", deny)
 
                 for allowed_cmd in (
                     "git push origin feat/my-feature",
@@ -827,8 +827,8 @@ class TestPrIntegrationPushGuard(unittest.TestCase):
                     "git push origin v0.19.0",
                     "git push origin --tags",
                     "git push origin --delete feat/stale",
-                    "python3 rule0/train.py --promote-main",
-                    "python3 rule0/train.py --promote-main --dry-run",
+                    "poweruser train --promote-main",
+                    "poweruser train --promote-main --dry-run",
                 ):
                     self.assertIsNone(
                         check_pr_integration_command_guard(allowed_cmd, root),
@@ -840,7 +840,7 @@ class TestPrIntegrationPushGuard(unittest.TestCase):
                     deny_bare = check_pr_integration_command_guard("git push", root)
                     self.assertIsNotNone(deny_bare)
                     assert deny_bare is not None
-                    self.assertIn("rule0/train.py --promote-main", deny_bare)
+                    self.assertIn("poweruser train --promote-main", deny_bare)
 
                 with patch("rule0._guard_hooks._resolve_git_upstream", return_value="origin/integrate/train"):
                     self.assertIsNone(check_pr_integration_command_guard("git push", root))
@@ -858,7 +858,7 @@ class TestPrIntegrationPushGuard(unittest.TestCase):
                 gh_deny = check_pr_integration_command_guard("gh pr merge integrate/train --squash", root)
                 self.assertIsNotNone(gh_deny)
                 assert gh_deny is not None
-                self.assertIn("rule0/train.py --promote-main", gh_deny)
+                self.assertIn("poweruser train --promote-main", gh_deny)
                 self.assertNotIn("git push origin HEAD:main", gh_deny)
 
     def test_custom_default_branch_and_train_branch_without_config(self) -> None:
@@ -874,7 +874,7 @@ class TestPrIntegrationPushGuard(unittest.TestCase):
                 self.assertIsNotNone(deny)
                 assert deny is not None
                 self.assertIn("develop", deny)
-                self.assertIn("rule0/train.py --promote-main", deny)
+                self.assertIn("poweruser train --promote-main", deny)
                 # Pushing to non-default branch passes
                 self.assertIsNone(
                     check_pr_integration_command_guard(
@@ -926,7 +926,7 @@ class TestPrIntegrationPushGuard(unittest.TestCase):
                         repo_root=root,
                     )
                     self.assertEqual(deny_res.get("decision"), "deny", deny_res)
-                    self.assertIn("rule0/train.py --promote-main", deny_res.get("reason", ""))
+                    self.assertIn("poweruser train --promote-main", deny_res.get("reason", ""))
 
                     # Feature & train pushes pass PreToolUse PR integration check cleanly
                     with patch("rule0.guard.audit_repo_rule0_invariants", return_value=[]), patch(

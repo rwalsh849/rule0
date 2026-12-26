@@ -270,6 +270,15 @@ def _check_changelog_upgrade_notes(root: Path, expected_ver: str, violations: Li
         )
 
 
+_COMPANION_PIN_RE = re.compile(
+    r"(?:rule0-(?:poweruser|sdid)(?:\.git)?@|(?i:poweruser_ref|sdid_ref)[^\n]*?)v\d+\.\d+\.\d+"
+)
+
+
+def _strip_companion_version_pins(line: str) -> str:
+    return _COMPANION_PIN_RE.sub("", line)
+
+
 def _check_doc_version_pins(
     root: Path,
     expected_tag: str,
@@ -286,8 +295,9 @@ def _check_doc_version_pins(
         except (OSError, UnicodeDecodeError) as exc:
             violations.append(f"[SelfCheckVersionPin] Failed reading {rel}: {exc}")
             continue
-        found = _SEMVER_PIN_RE.findall(text)
-        found_eq = _PYPI_EQ_PIN_RE.findall(text)
+        cleaned_text = "\n".join(_strip_companion_version_pins(ln) for ln in text.splitlines())
+        found = _SEMVER_PIN_RE.findall(cleaned_text)
+        found_eq = _PYPI_EQ_PIN_RE.findall(cleaned_text)
         if not found and not found_eq:
             violations.append(
                 f"[SelfCheckVersionPin] {rel} contains 0 vX.Y.Z release pins (expected {expected_tag})"
@@ -405,10 +415,11 @@ def _check_repo_wide_version_pins(
             for lineno, line in enumerate(text.splitlines(), start=1):
                 if VERSION_EXEMPT_MARKER in line:
                     continue
-                for ver in _SEMVER_PIN_RE.findall(line):
+                cleaned_line = _strip_companion_version_pins(line)
+                for ver in _SEMVER_PIN_RE.findall(cleaned_line):
                     if f"v{ver}" != expected_tag:
                         hits.append(f"L{lineno}:v{ver}")
-                for ver in _PYPI_EQ_PIN_RE.findall(line):
+                for ver in _PYPI_EQ_PIN_RE.findall(cleaned_line):
                     if ver != expected_ver:
                         hits.append(f"L{lineno}:rule0=={ver}")
             if hits:
@@ -1259,9 +1270,14 @@ def _check_advise_level_assets_parity(root: Path, violations: List[str]) -> None
 
 
 def _check_no_stale_extracted_cli_refs(root: Path, violations: List[str]) -> None:
-    """Catch stale ``rule0 spec|ledger|split-audit`` CLI invocations inside shipped skills and standards."""
-    stale_re = re.compile(r"`rule0\s+(spec|ledger|split-audit)\b[^`]*`")
-    for subdir in ("skills", "standards"):
+    """Catch stale extracted CLI invocations and broken relative Markdown links in shipped docs."""
+    sdid_re = re.compile(r"`rule0\s+(spec|ledger|split-audit)\b[^`]*`")
+    poweruser_re = re.compile(
+        r"`(?:(?:python3?\s+\S*rule0/(?:cli\.py|queue\.py|train\.py|worktree\.py|bootstrap\.py)\s*)|rule0\s+)"
+        r"(queue|train|worktree|bootstrap|quota-audit)\b[^`]*`"
+    )
+    rel_link_re = re.compile(r"\[[^\]]+\]\((?!https?://|mailto:|#|sidecar://)([^)]+)\)")
+    for subdir in ("skills", "standards", "adapters"):
         base = root / subdir
         if not base.is_dir():
             continue
@@ -1271,14 +1287,34 @@ def _check_no_stale_extracted_cli_refs(root: Path, violations: List[str]) -> Non
             except (OSError, UnicodeDecodeError):
                 continue
             rel = md.relative_to(root).as_posix()
+            in_fence = False
             for lineno, line in enumerate(lines, start=1):
-                if "sdid" in line.lower() or "moved" in line.lower() or "replaced" in line.lower():
-                    continue
-                m = stale_re.search(line)
-                if m:
-                    violations.append(
-                        f"[SelfCheckStaleCli] {rel}:L{lineno} references removed `{m.group(0)}` (use `sdid {m.group(1)}`)"
-                    )
+                stripped = line.strip()
+                if stripped.startswith(("```", "~~~")):
+                    in_fence = not in_fence
+                low = line.lower()
+                if "sdid" not in low and "moved" not in low and "replaced" not in low:
+                    m_sdid = sdid_re.search(line)
+                    if m_sdid:
+                        violations.append(
+                            f"[SelfCheckStaleCli] {rel}:L{lineno} references removed `{m_sdid.group(0)}` (use `sdid {m_sdid.group(1)}`)"
+                        )
+                if "poweruser" not in low and "moved" not in low and "replaced" not in low and "legacy" not in low:
+                    m_pu = poweruser_re.search(line)
+                    if m_pu:
+                        violations.append(
+                            f"[SelfCheckStaleCli] {rel}:L{lineno} references removed `{m_pu.group(0)}` (use `poweruser {m_pu.group(1)}`)"
+                        )
+                if not in_fence:
+                    for lm in rel_link_re.finditer(line):
+                        target = lm.group(1).split("#", 1)[0].strip()
+                        if not target or target.startswith(("<", "$")):
+                            continue
+                        resolved = (md.parent / target).resolve()
+                        if not resolved.exists():
+                            violations.append(
+                                f"[SelfCheckBrokenLink] {rel}:L{lineno} broken relative link `{target}`"
+                            )
 
 
 def _check_readme_upgrade_anchor(root: Path, version_str: str, violations: List[str]) -> None:

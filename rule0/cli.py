@@ -4,8 +4,9 @@ Provides:
   - `rule0 --help` / `rule0 --version`
   - `rule0 verify` single-command token-lean Level 1/2/3 verification (`VERIFY [OK]` / `VERIFY [FAIL]`)
   - `rule0 upgrade-notes` and `rule0 sync --show-upgrade-notes` surgical `### Upgrade Notes` extraction
-  - Zero-duplication subcommand dispatch to all `rule0` CLIs (`guard`/`check`, `stats`, `assurance-brief`,
-    `test-audit`, `review-pack`/`pr-receipt`, `queue`, `train`, `worktree`, `bootstrap`, `quota-audit`)
+  - Zero-duplication subcommand dispatch to core `rule0` CLIs (`guard`/`check`, `stats`,
+    `scorecard`, `test-audit`, `review-pack`/`pr-receipt`) with clear migration errors for
+    companion CLIs moved to `rule0-sdid` and `rule0-poweruser`
   - `rule0 init --level 1|2|3` and `rule0 sync` implementing Option A materialized,
     version-stamped `.agents/rule0/` assets loaded via `importlib.resources.files("rule0")`
     (falling back cleanly to a source/submodule checkout).
@@ -461,7 +462,7 @@ def _render_cursor_rule_mdc(level: int) -> str:
         )
     if level >= 3:
         lines.append(
-            "- For parallel multi-worker work, follow `.agents/rule0/standards/WORK_QUEUE_AND_TRAIN.md`."
+            "- For Level-3 multi-worker queue/train orchestration, install companion `rule0-poweruser` (`pip install \"rule0[poweruser]\"`, https://github.com/rwalsh849/rule0-poweruser)."
         )
     lines.append("- Never merge to `main`, cut release tags, or deploy without explicit human approval.")
     return "\n".join(lines) + "\n"
@@ -489,7 +490,7 @@ def _render_codex_agents_md(repo_name: str, level: int) -> str:
         lines.append("| Pre-close shutdown check | `.agents/rule0/skills/session-shutdown-check/SKILL.md` |")
     if level >= 3:
         lines.append("| Upgrading `rule0` | `.agents/rule0/skills/upgrade-rule0/SKILL.md` |")
-        lines.append("| Multi-worker queue & train | `.agents/rule0/standards/WORK_QUEUE_AND_TRAIN.md` |")
+        lines.append("| Multi-worker queue & train | Companion `rule0-poweruser` (`pip install \"rule0[poweruser]\"`, https://github.com/rwalsh849/rule0-poweruser) |")
     lines.extend(
         [
             "",
@@ -519,7 +520,7 @@ def _render_antigravity_rule_md(level: int) -> str:
         )
     if level >= 3:
         lines.append(
-            "4. **Parallel Queue & Train:** Follow `.agents/rule0/standards/WORK_QUEUE_AND_TRAIN.md`."
+            "4. **Parallel Queue & Train:** Install companion `rule0-poweruser` (`pip install \"rule0[poweruser]\"`, https://github.com/rwalsh849/rule0-poweruser)."
         )
     lines.append("- **Human Gate:** Never merge to `main`, cut release tags, or deploy without explicit approval.")
     return "\n".join(lines) + "\n"
@@ -1278,19 +1279,6 @@ def _run_sync(args: argparse.Namespace) -> int:
     return 0
 
 
-def _resolve_quota_audit_path() -> Path:
-    rel = Path("adapters") / "antigravity" / "quota_audit.py"
-    pkg_cand = importlib.resources.files("rule0").joinpath("_bundled_assets", *rel.parts)
-    if pkg_cand.is_file():
-        return Path(str(pkg_cand)).resolve()
-    checkout_cand = Path(__file__).resolve().parent.parent / rel
-    if checkout_cand.is_file():
-        return checkout_cand.resolve()
-    raise FileNotFoundError(
-        "Antigravity quota_audit.py not found in packaged _bundled_assets or source checkout."
-    )
-
-
 def _dispatch_delegated(command: str, rest: Sequence[str]) -> int:
     argv_list = list(rest)
     if command == "guard":
@@ -1345,7 +1333,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         choices=(1, 2, 3),
         default=1,
-        help="Incremental adoption level to materialize (1, 2, or 3; default: 1)",
+        help="Incremental adoption level to materialize (1, 2, or 3; Level 3 pairs with companion `rule0-poweruser`; default: 1)",
     )
     init_parser.add_argument(
         "--harness",

@@ -95,7 +95,7 @@ def _normalize_bead(raw: Mapping[str, Any]) -> Dict[str, Any]:
 
 
 class BeadsTrackerBackend:
-    """Beads (`bd`) CLI adapter implementing `rule0.tracker.IssueTrackerBackend`."""
+    """Beads (`bd`) CLI adapter implementing `poweruser.tracker.IssueTrackerBackend`."""
 
     backend_name = "beads"
     supports_prs = False
@@ -219,6 +219,6 @@ class BeadsTrackerBackend:
 
 
 def create_tracker(repo_root: Path, config: Any) -> BeadsTrackerBackend:
-    """Plugin factory required by `rule0.tracker.load_tracker_plugin()`."""
+    """Plugin factory required by `poweruser.tracker.load_tracker_plugin()`."""
     _ = config
     return BeadsTrackerBackend(repo_root)

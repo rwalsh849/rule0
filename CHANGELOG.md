@@ -2,6 +2,37 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
+## 2.0.0 (2026-12-26)
+
+Lean Level-1/Level-2 core release extracting Level-3 multi-worker SDLC (`queue`, `train`, `worktree`, `bootstrap`, `tracker`) and Antigravity `quota-audit` into companion repository **[`rwalsh849/rule0-poweruser`](https://github.com/rwalsh849/rule0-poweruser)** (`v0.1.0`), hardened by a Pre-Release Zero-Context Cold Audit.
+
+### Changed (Breaking for Level-3 CLI Users)
+- **Extracted Level-3 Multi-Worker SDLC & Antigravity `quota-audit` to [`rwalsh849/rule0-poweruser`](https://github.com/rwalsh849/rule0-poweruser) (PR #281):**
+  - Removed `rule0/{tracker,queue,_queue_lifecycle,_queue_spec_first,train,worktree,bootstrap}.py`, `adapters/antigravity/quota_audit.py`, `standards/{WORK_QUEUE_AND_TRAIN,LONG_JOB_MONITORING}.md`, `skills/{work-queue,pr-integration-train,close-the-worktree}/`, and their console scripts (`rule0-queue`, `rule0-train`, `rule0-worktree`, `rule0-bootstrap`) from core `rule0` (`~14.6k` lines moved to `rwalsh849/rule0-poweruser`).
+  - Core `rule0` remains strictly focused on Level-1/Level-2 pure-stdlib mechanical guardrails (`guard`, `test-audit`, `review-pack`, `scorecard`, `verify`, `init`, `sync`, `upgrade-notes`, `stats`, and the `Rule0Plugin` extension seam).
+  - Invoking removed subcommands via `rule0 queue|train|worktree|bootstrap|quota-audit` fails closed (exit `2`) with explicit migration guidance pointing to `rwalsh849/rule0-poweruser`.
+  - Added optional `poweruser = ["rule0-poweruser>=0.1.0"]` extra to `pyproject.toml`; `rule0-poweruser` registers automatically via `rule0.plugins`.
+
+### Fixed (Pre-Release Zero-Context Cold-Audit Hardening)
+- **Release Wheel Smoke & Reusable Level-3 CI Templates (`.github/workflows/release.yml`, `enforcement/github-actions/{rule0-issue-lifecycle,rule0-resolve-main}.yml`):**
+  - Replaced removed `rule0 quota-audit --json` in the isolated wheel smoke gate with `rule0 scorecard --offline --json`.
+  - Updated `rule0-issue-lifecycle.yml` and `rule0-resolve-main.yml` to resolve `.poweruser/poweruser/queue.py` or install `rule0-poweruser@v0.1.0` (`poweruser-queue` / `poweruser.train.discover_promotion_issue_references`) while retaining legacy `rule0_path`/`rule0_ref` `workflow_call` inputs for backwards compatibility.
+- **`DEC-020` `PreToolUse` & Hook Remediation Parity (`rule0/_guard_hooks.py`, `rule0/_guard_issue_claim.py`, `rule0/cli.py`):**
+  - Extended `_parse_queue_create_targets()` to recognize `poweruser queue create`, `poweruser-queue create`, `python -m poweruser.queue`, `python -m poweruser.cli queue`, and `poweruser/queue.py` so migrating to `poweruser` never bypasses `DEC-020` `[SpecPreEditContext]` / `[SpecUnmappedTarget]` gating.
+  - Updated `[PR Integration Gate]` and `[IssueClaimGate]` remediation instructions to `poweruser train --promote-main` and `poweruser queue claim ...`.
+  - Updated `rule0 init --level 3` harness renderers (`cursor`, `codex`, `antigravity`) to point to companion `rwalsh849/rule0-poweruser` instead of removed `.agents/rule0/standards/WORK_QUEUE_AND_TRAIN.md`, and removed dead `_resolve_quota_audit_path()`.
+- **CI Test Coverage & Self-Check Defense Loop (`tests/test_issue_lifecycle.py`, `tests/test_spec_dec_020.py`, `scripts/rule0_self_checks.py`):**
+  - Scoped optional `rule0-poweruser` skip decorators strictly to `poweruser`-dependent test classes so core `rule0/_guard_issue_claim.py` and `DEC-020` `PreToolUse` tests always run in CI even without `rule0-poweruser` installed.
+  - Expanded `scripts/rule0_self_checks.py` (`_check_no_stale_extracted_cli_refs`) to catch stale extracted `rule0-poweruser` CLI invocations and broken relative Markdown links across `skills/`, `standards/`, and `adapters/`.
+
+### Upgrade Notes
+- **Level-1 & Level-2 consumers (guard, test-audit, review-pack, scorecard, optional `rule0-sdid`):** Zero breaking changes — upgrade cleanly with `pip install -U "rule0==2.0.0" && rule0 sync --repo-root . --show-upgrade-notes` (or `git -C .rule0 checkout v2.0.0`).
+- **Level-3 consumers using `queue`, `train`, `worktree`, `bootstrap`, or `quota-audit`:**
+  1. Install companion [`rwalsh849/rule0-poweruser`](https://github.com/rwalsh849/rule0-poweruser) (`pip install "rule0[poweruser]==2.0.0"` once published on PyPI, or `pip install "git+https://github.com/rwalsh849/rule0-poweruser.git@v0.1.0"`).
+  2. Replace `rule0 queue` / `rule0 train` / `rule0 worktree` / `rule0 bootstrap` / `rule0 quota-audit` (and `rule0-queue` / `rule0-train` / `rule0-worktree` / `rule0-bootstrap`) with `poweruser queue` / `poweruser train` / `poweruser worktree` / `poweruser bootstrap` / `poweruser quota-audit`.
+  3. Existing `.agents/rule0.json` `queue`, `train`, and `worktree` sections continue working seamlessly with zero config edits.
+  4. If you copy `enforcement/github-actions/rule0-issue-lifecycle.yml` or `rule0-resolve-main.yml`, refresh them from `v2.0.0` (defaults to `poweruser_ref: "v0.1.0"`).
+
 ## 1.6.1 (2026-12-26)
 
 Drop-in patch release fixing `IssueClaimGate` false positives on rebased branch force-pushes and accelerating diff micro-mutation testing with fail-fast runners, closest-test ordering, and a worker pool.
