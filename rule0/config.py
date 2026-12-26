@@ -12,8 +12,6 @@ import math
 import os
 from pathlib import Path
 import re
-import shlex
-import string
 import subprocess
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
@@ -287,57 +285,30 @@ class Rule0Config:
 
 @dataclass(frozen=True)
 class QueueConfig:
-    """Declarative GitHub Issues queue / subsystem isolation metadata."""
+    """Core issue-claim & integration-branch subset (`#286`); full Level-3 queue config lives in `rule0-poweruser`."""
 
-    area_labels: Dict[str, Tuple[str, ...]] = field(default_factory=dict)
-    seam_files: Tuple[str, ...] = ()
-    needed_context_choices: Tuple[str, ...] = ("local_data", "gpu", "cloud_infra", "decision")
-    bootstrap_commands: Dict[str, str] = field(default_factory=dict)
     integration_branch: str = "integrate/train"
-    drift_cap_prs: int = 15
     tracker_backend: str = "github"
-    local_queue_relpath: str = ".agents/local_queue.jsonl"
-    tracker_module: Optional[str] = None
     enforce_issue_claim_on_push: bool = False
+    extra: Dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
 class TrainConfig:
-    """Declarative rolling integration train (`poweruser train`, companion `rwalsh849/rule0-poweruser`) settings."""
+    """Core integration-train branch & worker verify mode (`#286`); full Level-3 train config lives in `rule0-poweruser`."""
 
     base_branch: str = "integrate/train"
-    drift_cap_prs: int = 15
-    compileall_targets: Tuple[str, ...] = ("src", "scripts")
-    pytest_extra_args: Tuple[str, ...] = ()
-    pytest_env: Dict[str, str] = field(default_factory=dict)
-    xdist_workers: int = 0
-    guard_script: Optional[str] = None
-    queue_script: Optional[str] = None
-    test_command: Optional[Tuple[str, ...]] = None
-    extra_validation_commands: Tuple[Tuple[str, ...], ...] = ()
-    pr_refspec_template: str = "pull/{pr}/head"
     worker_verify_mode: str = "full"
+    extra: Dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
 class WorktreeConfig:
-    """Declarative worktree teardown & session bootstrap settings."""
+    """Core protected/default branch settings (`#286`); full Level-3 worktree config lives in `rule0-poweruser`."""
 
     protected_branches: Tuple[str, ...] = ("main",)
-    safe_sandbox_entries: Tuple[str, ...] = ("data", ".pytest_cache", ".env.local", "__pycache__")
-    sandbox_marker_paths: Tuple[str, ...] = (".env.local", "data/dev")
-    reparse_unlink_relpaths: Tuple[str, ...] = ()
-    build_purge_relpaths: Tuple[str, ...] = ()
-    pre_clean_command: Optional[Tuple[str, ...]] = None
-    extra_orphan_roots: Tuple[str, ...] = ()
-    harness_state_dir: Optional[str] = None
-    env_summary_keys: Tuple[str, ...] = ()
-    bootstrap_hint_posix: str = ""
-    bootstrap_hint_windows: str = ""
-    remote_sandbox_env_marker: Optional[str] = None
-    remote_sandbox_escalation_note: str = ""
-    auto_sync_fresh_worktree: bool = False
     default_branch: Optional[str] = None
+    extra: Dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -498,23 +469,23 @@ _KNOWN_RULE0_KEYS = frozenset(
         "layer_gravity",
     }
 )
-_KNOWN_QUEUE_KEYS = frozenset(
+_CORE_QUEUE_KEYS = frozenset({"integration_branch", "tracker_backend", "enforce_issue_claim_on_push"})
+_DEPRECATED_QUEUE_KEYS = frozenset(
     {
         "area_labels",
         "seam_files",
         "needed_context_choices",
         "bootstrap_commands",
-        "integration_branch",
         "drift_cap_prs",
-        "tracker_backend",
         "local_queue_relpath",
         "tracker_module",
-        "enforce_issue_claim_on_push",
     }
 )
-_KNOWN_TRAIN_KEYS = frozenset(
+_KNOWN_QUEUE_KEYS = _CORE_QUEUE_KEYS | _DEPRECATED_QUEUE_KEYS
+
+_CORE_TRAIN_KEYS = frozenset({"base_branch", "worker_verify_mode"})
+_DEPRECATED_TRAIN_KEYS = frozenset(
     {
-        "base_branch",
         "drift_cap_prs",
         "compileall_targets",
         "pytest_extra_args",
@@ -525,12 +496,13 @@ _KNOWN_TRAIN_KEYS = frozenset(
         "test_command",
         "extra_validation_commands",
         "pr_refspec_template",
-        "worker_verify_mode",
     }
 )
-_KNOWN_WORKTREE_KEYS = frozenset(
+_KNOWN_TRAIN_KEYS = _CORE_TRAIN_KEYS | _DEPRECATED_TRAIN_KEYS
+
+_CORE_WORKTREE_KEYS = frozenset({"protected_branches", "default_branch"})
+_DEPRECATED_WORKTREE_KEYS = frozenset(
     {
-        "protected_branches",
         "safe_sandbox_entries",
         "sandbox_marker_paths",
         "reparse_unlink_relpaths",
@@ -544,9 +516,9 @@ _KNOWN_WORKTREE_KEYS = frozenset(
         "remote_sandbox_env_marker",
         "remote_sandbox_escalation_note",
         "auto_sync_fresh_worktree",
-        "default_branch",
     }
 )
+_KNOWN_WORKTREE_KEYS = _CORE_WORKTREE_KEYS | _DEPRECATED_WORKTREE_KEYS
 _KNOWN_LEDGER_KEYS = frozenset(
     {
         "default_ledger_relpath",
@@ -1196,19 +1168,6 @@ def _parse_rule0_section(raw: Mapping[str, Any]) -> Rule0Config:
 def _parse_queue_section(raw: Mapping[str, Any]) -> QueueConfig:
     _reject_unknown_keys(raw, _KNOWN_QUEUE_KEYS, "queue")
     defaults = QueueConfig()
-    area_labels: Dict[str, Tuple[str, ...]] = {}
-    if "area_labels" in raw:
-        raw_areas = _require_mapping(raw["area_labels"], "queue.area_labels")
-        for label, globs in raw_areas.items():
-            label_s = _require_str(label, "queue.area_labels key")
-            area_labels[label_s] = _require_str_tuple(globs, f"queue.area_labels[{label_s!r}]")
-    bootstrap_commands: Dict[str, str] = {}
-    if "bootstrap_commands" in raw:
-        raw_boot = _require_mapping(raw["bootstrap_commands"], "queue.bootstrap_commands")
-        for k, v in raw_boot.items():
-            bootstrap_commands[_require_str(k, "queue.bootstrap_commands key")] = _require_str(
-                v, f"queue.bootstrap_commands[{k!r}]"
-            )
     tracker_backend = (
         _require_str(raw["tracker_backend"], "queue.tracker_backend")
         if "tracker_backend" in raw
@@ -1218,136 +1177,24 @@ def _parse_queue_section(raw: Mapping[str, Any]) -> QueueConfig:
         raise ConfigError(
             f"Config field 'queue.tracker_backend' must be one of {VALID_TRACKER_BACKENDS}, got {tracker_backend!r}"
         )
-    local_queue_relpath = (
-        _require_str(raw["local_queue_relpath"], "queue.local_queue_relpath")
-        if "local_queue_relpath" in raw
-        else defaults.local_queue_relpath
-    )
-    tracker_module = raw.get("tracker_module")
-    if tracker_module is not None:
-        tracker_module = _require_str(tracker_module, "queue.tracker_module")
-    if tracker_backend == "custom" and not tracker_module:
-        raise ConfigError(
-            "Config field 'queue.tracker_backend' == 'custom' requires non-empty 'queue.tracker_module'"
-        )
+    extra = {k: raw[k] for k in sorted(raw) if k in _DEPRECATED_QUEUE_KEYS}
     return QueueConfig(
-        area_labels=area_labels,
-        seam_files=_require_str_tuple(raw["seam_files"], "queue.seam_files")
-        if "seam_files" in raw
-        else defaults.seam_files,
-        needed_context_choices=_require_str_tuple(raw["needed_context_choices"], "queue.needed_context_choices")
-        if "needed_context_choices" in raw
-        else defaults.needed_context_choices,
-        bootstrap_commands=bootstrap_commands,
         integration_branch=_require_str(raw["integration_branch"], "queue.integration_branch")
         if "integration_branch" in raw
         else defaults.integration_branch,
-        drift_cap_prs=_require_int(raw["drift_cap_prs"], "queue.drift_cap_prs", minimum=1)
-        if "drift_cap_prs" in raw
-        else defaults.drift_cap_prs,
         tracker_backend=tracker_backend,
-        local_queue_relpath=local_queue_relpath,
-        tracker_module=tracker_module,
         enforce_issue_claim_on_push=_require_bool(
             raw["enforce_issue_claim_on_push"], "queue.enforce_issue_claim_on_push"
         )
         if "enforce_issue_claim_on_push" in raw
         else defaults.enforce_issue_claim_on_push,
+        extra=extra,
     )
-
-
-def _parse_extra_validation_commands(raw: Any) -> Tuple[Tuple[str, ...], ...]:
-    if not isinstance(raw, list):
-        raise ConfigError(
-            f"Config field 'train.extra_validation_commands' must be a list of argv arrays or strings, "
-            f"got {type(raw).__name__}"
-        )
-    out: List[Tuple[str, ...]] = []
-    for idx, entry in enumerate(raw):
-        if isinstance(entry, list):
-            if not entry or not all(isinstance(tok, str) and tok.strip() for tok in entry):
-                raise ConfigError(
-                    f"Config field 'train.extra_validation_commands[{idx}]' must be a non-empty list of non-empty strings"
-                )
-            out.append(tuple(tok.strip() for tok in entry))
-        elif isinstance(entry, str):
-            try:
-                tokens = shlex.split(entry)
-            except ValueError as exc:
-                raise ConfigError(
-                    f"Config field 'train.extra_validation_commands[{idx}]' could not be tokenized: {exc}"
-                ) from exc
-            if not tokens:
-                raise ConfigError(
-                    f"Config field 'train.extra_validation_commands[{idx}]' must not be empty"
-                )
-            out.append(tuple(tokens))
-        else:
-            raise ConfigError(
-                f"Config field 'train.extra_validation_commands[{idx}]' must be a list of strings or a string, "
-                f"got {type(entry).__name__}"
-            )
-    return tuple(out)
-
-
-def _parse_pr_refspec_template(raw: Any) -> str:
-    val = _require_str(raw, "train.pr_refspec_template")
-    if "{pr}" not in val:
-        raise ConfigError(
-            f"Config field 'train.pr_refspec_template' must contain '{{pr}}' placeholder, got {val!r}"
-        )
-    if (
-        any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in val)
-        or ".." in val
-        or ":" in val
-        or val.startswith("/")
-        or val.endswith("/")
-    ):
-        raise ConfigError(
-            f"Config field 'train.pr_refspec_template' contains invalid ref characters: {val!r}"
-        )
-    try:
-        parsed_fields = list(string.Formatter().parse(val))
-    except ValueError as exc:
-        raise ConfigError(f"Config field 'train.pr_refspec_template' has invalid format syntax: {exc}") from exc
-    saw_pr = False
-    for _lit, field_name, format_spec, conversion in parsed_fields:
-        if field_name is None:
-            continue
-        if field_name != "pr" or format_spec or conversion:
-            raise ConfigError(
-                f"Config field 'train.pr_refspec_template' may only use plain '{{pr}}' placeholder, got {val!r}"
-            )
-        saw_pr = True
-    if not saw_pr:
-        raise ConfigError(
-            f"Config field 'train.pr_refspec_template' must contain '{{pr}}' placeholder, got {val!r}"
-        )
-    return val
 
 
 def _parse_train_section(raw: Mapping[str, Any]) -> TrainConfig:
     _reject_unknown_keys(raw, _KNOWN_TRAIN_KEYS, "train")
     defaults = TrainConfig()
-    pytest_env: Dict[str, str] = {}
-    if "pytest_env" in raw:
-        raw_env = _require_mapping(raw["pytest_env"], "train.pytest_env")
-        for k, v in raw_env.items():
-            pytest_env[_require_str(k, "train.pytest_env key")] = _require_str(
-                v, f"train.pytest_env[{k!r}]", allow_empty=True
-            )
-    guard_script = raw.get("guard_script")
-    if guard_script is not None:
-        guard_script = _require_str(guard_script, "train.guard_script")
-    queue_script = raw.get("queue_script")
-    if queue_script is not None:
-        queue_script = _require_str(queue_script, "train.queue_script")
-    test_command: Optional[Tuple[str, ...]] = None
-    if raw.get("test_command") is not None:
-        parsed_tc = _require_str_tuple(raw["test_command"], "train.test_command")
-        if not parsed_tc:
-            raise ConfigError("Config field 'train.test_command' must be non-empty when set")
-        test_command = parsed_tc
     worker_verify_mode = (
         _require_str(raw["worker_verify_mode"], "train.worker_verify_mode")
         if "worker_verify_mode" in raw
@@ -1357,48 +1204,19 @@ def _parse_train_section(raw: Mapping[str, Any]) -> TrainConfig:
         raise ConfigError(
             f"Config field 'train.worker_verify_mode' must be one of {VALID_WORKER_VERIFY_MODES}, got {worker_verify_mode!r}"
         )
+    extra = {k: raw[k] for k in sorted(raw) if k in _DEPRECATED_TRAIN_KEYS}
     return TrainConfig(
         base_branch=_require_str(raw["base_branch"], "train.base_branch")
         if "base_branch" in raw
         else defaults.base_branch,
-        drift_cap_prs=_require_int(raw["drift_cap_prs"], "train.drift_cap_prs", minimum=1)
-        if "drift_cap_prs" in raw
-        else defaults.drift_cap_prs,
-        compileall_targets=_require_str_tuple(raw["compileall_targets"], "train.compileall_targets")
-        if "compileall_targets" in raw
-        else defaults.compileall_targets,
-        pytest_extra_args=_require_str_tuple(raw["pytest_extra_args"], "train.pytest_extra_args")
-        if "pytest_extra_args" in raw
-        else defaults.pytest_extra_args,
-        pytest_env=pytest_env,
-        xdist_workers=_require_int(raw["xdist_workers"], "train.xdist_workers", minimum=0)
-        if "xdist_workers" in raw
-        else defaults.xdist_workers,
-        guard_script=guard_script,
-        queue_script=queue_script,
-        test_command=test_command,
-        extra_validation_commands=_parse_extra_validation_commands(raw["extra_validation_commands"])
-        if "extra_validation_commands" in raw
-        else defaults.extra_validation_commands,
-        pr_refspec_template=_parse_pr_refspec_template(raw["pr_refspec_template"])
-        if "pr_refspec_template" in raw
-        else defaults.pr_refspec_template,
         worker_verify_mode=worker_verify_mode,
+        extra=extra,
     )
 
 
 def _parse_worktree_section(raw: Mapping[str, Any]) -> WorktreeConfig:
     _reject_unknown_keys(raw, _KNOWN_WORKTREE_KEYS, "worktree")
     defaults = WorktreeConfig()
-    pre_clean = raw.get("pre_clean_command")
-    if pre_clean is not None:
-        pre_clean = _require_str_tuple(pre_clean, "worktree.pre_clean_command")
-    state_dir = raw.get("harness_state_dir")
-    if state_dir is not None:
-        state_dir = _require_str(state_dir, "worktree.harness_state_dir")
-    remote_marker = raw.get("remote_sandbox_env_marker")
-    if remote_marker is not None:
-        remote_marker = _require_str(remote_marker, "worktree.remote_sandbox_env_marker")
     default_branch: Optional[str] = None
     if raw.get("default_branch") is not None:
         raw_br = _require_str(raw["default_branch"], "worktree.default_branch")
@@ -1408,50 +1226,13 @@ def _parse_worktree_section(raw: Mapping[str, Any]) -> WorktreeConfig:
                 f"Config field 'worktree.default_branch' must contain a non-empty branch name, got {raw_br!r}"
             )
         default_branch = clean_br
+    extra = {k: raw[k] for k in sorted(raw) if k in _DEPRECATED_WORKTREE_KEYS}
     return WorktreeConfig(
         protected_branches=_require_str_tuple(raw["protected_branches"], "worktree.protected_branches")
         if "protected_branches" in raw
         else defaults.protected_branches,
-        safe_sandbox_entries=_require_str_tuple(raw["safe_sandbox_entries"], "worktree.safe_sandbox_entries")
-        if "safe_sandbox_entries" in raw
-        else defaults.safe_sandbox_entries,
-        sandbox_marker_paths=_require_str_tuple(raw["sandbox_marker_paths"], "worktree.sandbox_marker_paths")
-        if "sandbox_marker_paths" in raw
-        else defaults.sandbox_marker_paths,
-        reparse_unlink_relpaths=_require_str_tuple(
-            raw["reparse_unlink_relpaths"], "worktree.reparse_unlink_relpaths"
-        )
-        if "reparse_unlink_relpaths" in raw
-        else defaults.reparse_unlink_relpaths,
-        build_purge_relpaths=_require_str_tuple(raw["build_purge_relpaths"], "worktree.build_purge_relpaths")
-        if "build_purge_relpaths" in raw
-        else defaults.build_purge_relpaths,
-        pre_clean_command=pre_clean,
-        extra_orphan_roots=_require_str_tuple(raw["extra_orphan_roots"], "worktree.extra_orphan_roots")
-        if "extra_orphan_roots" in raw
-        else defaults.extra_orphan_roots,
-        harness_state_dir=state_dir,
-        env_summary_keys=_require_str_tuple(raw["env_summary_keys"], "worktree.env_summary_keys")
-        if "env_summary_keys" in raw
-        else defaults.env_summary_keys,
-        bootstrap_hint_posix=_require_str(raw["bootstrap_hint_posix"], "worktree.bootstrap_hint_posix", allow_empty=True)
-        if "bootstrap_hint_posix" in raw
-        else defaults.bootstrap_hint_posix,
-        bootstrap_hint_windows=_require_str(
-            raw["bootstrap_hint_windows"], "worktree.bootstrap_hint_windows", allow_empty=True
-        )
-        if "bootstrap_hint_windows" in raw
-        else defaults.bootstrap_hint_windows,
-        remote_sandbox_env_marker=remote_marker,
-        remote_sandbox_escalation_note=_require_str(
-            raw["remote_sandbox_escalation_note"], "worktree.remote_sandbox_escalation_note", allow_empty=True
-        )
-        if "remote_sandbox_escalation_note" in raw
-        else defaults.remote_sandbox_escalation_note,
-        auto_sync_fresh_worktree=_require_bool(raw["auto_sync_fresh_worktree"], "worktree.auto_sync_fresh_worktree")
-        if "auto_sync_fresh_worktree" in raw
-        else defaults.auto_sync_fresh_worktree,
         default_branch=default_branch,
+        extra=extra,
     )
 
 
@@ -1818,21 +1599,31 @@ def load_config(
         if "rule0" in doc
         else Rule0Config()
     )
-    queue_cfg = (
-        _parse_queue_section(_require_mapping(doc["queue"], "queue"))
-        if "queue" in doc
-        else QueueConfig()
+    plugins_cfg = (
+        _parse_plugins_section(_require_mapping(doc["plugins"], "plugins"))
+        if "plugins" in doc
+        else {}
     )
-    train_cfg = (
-        _parse_train_section(_require_mapping(doc["train"], "train"))
-        if "train" in doc
-        else TrainConfig()
-    )
-    worktree_cfg = (
-        _parse_worktree_section(_require_mapping(doc["worktree"], "worktree"))
-        if "worktree" in doc
-        else WorktreeConfig()
-    )
+    pu_overlay = plugins_cfg.get("poweruser") if isinstance(plugins_cfg.get("poweruser"), dict) else {}
+
+    def _merge_poweruser_section(sec_name: str, core_keys: frozenset[str]) -> Dict[str, Any]:
+        merged: Dict[str, Any] = {}
+        raw_sub = pu_overlay.get(sec_name)
+        if isinstance(raw_sub, Mapping):
+            for k, v in raw_sub.items():
+                if k in core_keys:
+                    merged[k] = v
+        if sec_name in doc:
+            merged.update(_require_mapping(doc[sec_name], sec_name))
+        return merged
+
+    queue_merged = _merge_poweruser_section("queue", _CORE_QUEUE_KEYS)
+    train_merged = _merge_poweruser_section("train", _CORE_TRAIN_KEYS)
+    worktree_merged = _merge_poweruser_section("worktree", _CORE_WORKTREE_KEYS)
+
+    queue_cfg = _parse_queue_section(queue_merged) if queue_merged else QueueConfig()
+    train_cfg = _parse_train_section(train_merged) if train_merged else TrainConfig()
+    worktree_cfg = _parse_worktree_section(worktree_merged) if worktree_merged else WorktreeConfig()
     ledger_cfg = (
         _parse_ledger_section(_require_mapping(doc["ledger"], "ledger"))
         if "ledger" in doc
@@ -1847,11 +1638,6 @@ def load_config(
         _parse_test_audit_section(_require_mapping(doc["test_audit"], "test_audit"))
         if "test_audit" in doc
         else TestAuditConfig()
-    )
-    plugins_cfg = (
-        _parse_plugins_section(_require_mapping(doc["plugins"], "plugins"))
-        if "plugins" in doc
-        else {}
     )
 
     return ProjectConfig(

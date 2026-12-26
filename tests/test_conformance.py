@@ -516,10 +516,10 @@ class TestConformanceFixtures(unittest.TestCase):
             ("min_python_version 3-tuple", {"rule0": {"min_python_version": [3, 12, 1]}}),
             ("extra_check_commands empty argv", {"rule0": {"extra_check_commands": [[]]}}),
             ("extra_check_commands blank token", {"rule0": {"extra_check_commands": [[""]]}}),
-            ("area_labels non-list value", {"queue": {"area_labels": {"area:core": "src/**"}}}),
-            ("bootstrap_commands non-string value", {"queue": {"bootstrap_commands": {"dev": ["echo"]}}}),
-            ("bootstrap_commands empty string", {"queue": {"bootstrap_commands": {"dev": ""}}}),
-            ("pytest_env non-string value", {"train": {"pytest_env": {"PORT": 8080}}}),
+            ("tracker_backend invalid enum", {"queue": {"tracker_backend": "jira"}}),
+            ("enforce_issue_claim_on_push non-bool", {"queue": {"enforce_issue_claim_on_push": "yes"}}),
+            ("worker_verify_mode invalid enum", {"train": {"worker_verify_mode": "invalid"}}),
+            ("protected_branches non-array", {"worktree": {"protected_branches": "main"}}),
         ):
             with self.subTest(invalid=label):
                 self.assertTrue(_validate_json_schema(bad_cfg, cfg_schema), f"Expected schema failure for {label}")

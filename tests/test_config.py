@@ -24,7 +24,7 @@ class TestConfig(unittest.TestCase):
         )
         self.assertEqual(minimal_cfg.repo_name, "my-service")
         self.assertFalse(minimal_cfg.rule0.enforce_dependabot_gate)
-        self.assertEqual(minimal_cfg.queue.area_labels, {})
+        self.assertEqual(minimal_cfg.queue.extra, {})
         self.assertFalse(minimal_cfg.spec.enforce_module_coverage)
 
         single_cfg = load_config(
@@ -43,7 +43,7 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(mono_cfg.github_repo, "acme/web-platform")
         self.assertTrue(mono_cfg.rule0.check_inline_vocab_in_diff)
         self.assertTrue(mono_cfg.rule0.enforce_dependabot_gate)
-        self.assertIn("area:api", mono_cfg.queue.area_labels)
+        self.assertIn("area:api", mono_cfg.queue.extra["area_labels"])
 
     def test_fail_closed_on_unknown_keys_and_bad_schema(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -240,8 +240,9 @@ class TestConfig(unittest.TestCase):
             self.assertEqual(default_cfg.rule0.extra_check_commands, ())
             self.assertEqual(default_cfg.spec.source_extensions, (".py",))
             self.assertEqual(default_cfg.queue.tracker_backend, "github")
-            self.assertEqual(default_cfg.queue.local_queue_relpath, ".agents/local_queue.jsonl")
-            self.assertIsNone(default_cfg.queue.tracker_module)
+            self.assertEqual(default_cfg.queue.integration_branch, "integrate/train")
+            self.assertFalse(default_cfg.queue.enforce_issue_claim_on_push)
+            self.assertEqual(default_cfg.queue.extra, {})
 
             # Valid custom values with normalization & deduplication
             cfg_path.write_text(
@@ -270,8 +271,8 @@ class TestConfig(unittest.TestCase):
             )
             self.assertEqual(cfg.spec.source_extensions, (".ts", ".tsx", ".go"))
             self.assertEqual(cfg.queue.tracker_backend, "custom")
-            self.assertEqual(cfg.queue.local_queue_relpath, ".agents/tasks.jsonl")
-            self.assertEqual(cfg.queue.tracker_module, "scripts/linear_tracker.py")
+            self.assertEqual(cfg.queue.extra["local_queue_relpath"], ".agents/tasks.jsonl")
+            self.assertEqual(cfg.queue.extra["tracker_module"], "scripts/linear_tracker.py")
 
             # Valid local backend without tracker_module
             cfg_path.write_text(
@@ -293,9 +294,7 @@ class TestConfig(unittest.TestCase):
                 {"schema_version": "1.0", "spec": {"source_extensions": [".t s"]}},
                 {"schema_version": "1.0", "spec": {"source_extensions": [123]}},
                 {"schema_version": "1.0", "queue": {"tracker_backend": "jira"}},
-                {"schema_version": "1.0", "queue": {"tracker_backend": "custom"}},
-                {"schema_version": "1.0", "queue": {"tracker_backend": "custom", "tracker_module": "  "}},
-                {"schema_version": "1.0", "queue": {"local_queue_relpath": ""}},
+                {"schema_version": "1.0", "queue": {"unknown_queue_typo": True}},
             ]
             for bad in bad_docs:
                 cfg_path.write_text(json.dumps(bad), encoding="utf-8")
@@ -324,17 +323,40 @@ class TestConfig(unittest.TestCase):
             )
             cfg = load_config(root, require_config=True)
             self.assertEqual(cfg.rule0.extra_check_command_timeout_seconds, 30)
-            self.assertEqual(cfg.train.test_command, ("npm", "test"))
-            self.assertEqual(cfg.train.extra_validation_commands, (("npm", "run", "lint"), ("echo", "ok")))
-            self.assertTrue(cfg.worktree.auto_sync_fresh_worktree)
+            self.assertEqual(cfg.train.extra["test_command"], ["npm", "test"])
+            self.assertEqual(cfg.train.extra["extra_validation_commands"], [["npm", "run", "lint"], "echo ok"])
+            self.assertTrue(cfg.worktree.extra["auto_sync_fresh_worktree"])
             self.assertEqual(cfg.worktree.default_branch, "master")
+
+            # plugins.poweruser overlay populates core queue/train/worktree fields when top-level omits them
+            cfg_path.write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "plugins": {
+                            "poweruser": {
+                                "queue": {"integration_branch": "integrate/next", "enforce_issue_claim_on_push": True},
+                                "train": {"base_branch": "integrate/next", "worker_verify_mode": "targeted"},
+                                "worktree": {"default_branch": "trunk", "protected_branches": ["trunk", "release"]},
+                            }
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            pu_cfg = load_config(root, require_config=True)
+            self.assertEqual(pu_cfg.queue.integration_branch, "integrate/next")
+            self.assertTrue(pu_cfg.queue.enforce_issue_claim_on_push)
+            self.assertEqual(pu_cfg.train.base_branch, "integrate/next")
+            self.assertEqual(pu_cfg.train.worker_verify_mode, "targeted")
+            self.assertEqual(pu_cfg.worktree.default_branch, "trunk")
+            self.assertEqual(pu_cfg.worktree.protected_branches, ("trunk", "release"))
 
             bad_docs = [
                 {"schema_version": "1.0", "rule0": {"extra_check_command_timeout_seconds": 0}},
-                {"schema_version": "1.0", "train": {"test_command": []}},
-                {"schema_version": "1.0", "train": {"extra_validation_commands": [""]}},
-                {"schema_version": "1.0", "train": {"extra_validation_commands": [[]]}},
-                {"schema_version": "1.0", "worktree": {"auto_sync_fresh_worktree": "yes"}},
+                {"schema_version": "1.0", "train": {"worker_verify_mode": "invalid"}},
+                {"schema_version": "1.0", "train": {"unknown_train_typo": 1}},
+                {"schema_version": "1.0", "worktree": {"unknown_worktree_typo": True}},
                 {"schema_version": "1.0", "worktree": {"default_branch": ""}},
                 {"schema_version": "1.0", "ledger": {"require_split_audit_for_promoted": "yes"}},
                 {"schema_version": "1.0", "ledger": {"check_prf1_consistency": "no"}},
@@ -455,18 +477,12 @@ class TestConfig(unittest.TestCase):
             cfg = load_config(root, require_config=True)
             self.assertTrue(cfg.rule0.check_subprocess_timeout)
             self.assertEqual(cfg.rule0.max_module_lines, 1500)
-            self.assertEqual(cfg.train.pr_refspec_template, "merge-requests/{pr}/head")
+            self.assertEqual(cfg.train.extra["pr_refspec_template"], "merge-requests/{pr}/head")
 
             for bad in (
                 {"schema_version": "1.0", "rule0": {"check_subprocess_timeout": "yes"}},
                 {"schema_version": "1.0", "rule0": {"max_module_lines": 10}},
                 {"schema_version": "1.0", "rule0": {"max_module_lines": True}},
-                {"schema_version": "1.0", "train": {"pr_refspec_template": "pull/head"}},
-                {"schema_version": "1.0", "train": {"pr_refspec_template": "pull/{pr}/head extra"}},
-                {"schema_version": "1.0", "train": {"pr_refspec_template": "pull/{pr}:bad"}},
-                {"schema_version": "1.0", "train": {"pr_refspec_template": "pull/../{pr}/head"}},
-                {"schema_version": "1.0", "train": {"pr_refspec_template": "pull/{pr}/head/{extra}"}},
-                {"schema_version": "1.0", "train": {"pr_refspec_template": ""}},
             ):
                 cfg_path.write_text(json.dumps(bad), encoding="utf-8")
                 with self.assertRaises(ConfigError, msg=f"Expected ConfigError for {bad!r}"):
