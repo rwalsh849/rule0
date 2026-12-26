@@ -580,7 +580,10 @@ def _count_changed_lines_against_base(repo_root: Path, cfg: ProjectConfig) -> Op
         ut = None
     if ut is not None and ut.returncode == 0:
         for raw_rel in ut.stdout.splitlines():
-            rel = raw_rel.strip().replace("\\", "/").lstrip("./")
+            rel = raw_rel.strip().replace("\\", "/")
+            while rel.startswith("./"):
+                rel = rel[2:]
+            rel = rel.lstrip("/")
             if not rel or any(part in skip_dirs for part in Path(rel).parts):
                 continue
             fp = repo_root / rel

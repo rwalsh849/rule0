@@ -36,6 +36,10 @@ from rule0.config import ConfigError, ProjectConfig, QueueConfig, load_config
 
 try:
     from poweruser import queue
+    from poweruser.config import (
+        ProjectConfig as PoweruserProjectConfig,
+        QueueConfig as PoweruserQueueConfig,
+    )
     from poweruser._queue_lifecycle import (
         cleanup_push_issue_labels,
         extract_closing_issue_numbers,
@@ -46,6 +50,8 @@ try:
     _POWERUSER_AVAILABLE = True
 except ImportError:
     queue = None  # type: ignore[assignment]
+    PoweruserProjectConfig = None  # type: ignore[assignment]
+    PoweruserQueueConfig = None  # type: ignore[assignment]
     cleanup_push_issue_labels = None  # type: ignore[assignment]
     extract_closing_issue_numbers = None  # type: ignore[assignment]
     extract_pr_referenced_issues = None  # type: ignore[assignment]
@@ -237,11 +243,11 @@ class TestAtomicClaimCreateWorktree(unittest.TestCase):
             raise unittest.SkipTest(
                 "Optional companion `rule0-poweruser` package (https://github.com/rwalsh849/rule0-poweruser) not installed"
             )
-    def _sample_cfg(self) -> ProjectConfig:
-        return ProjectConfig(
+    def _sample_cfg(self) -> Any:
+        return PoweruserProjectConfig(
             repo_name="demo",
             github_repo="acme/demo",
-            queue=QueueConfig(
+            queue=PoweruserQueueConfig(
                 area_labels={"area:core": ("src/core/**",), "area:api": ("backend/api/**",)},
                 integration_branch="integrate/train",
             ),

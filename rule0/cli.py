@@ -878,15 +878,21 @@ def _build_starter_config_dict(
     if level >= 3:
         cfg_dict["queue"] = {
             "integration_branch": "integrate/train",
-            "drift_cap_prs": 10,
         }
         cfg_dict["train"] = {
             "base_branch": "integrate/train",
-            "drift_cap_prs": 10,
-            "compileall_targets": list(scan_dirs),
         }
         cfg_dict["worktree"] = {
             "protected_branches": [_detect_repo_default_branch(repo_root)],
+        }
+        cfg_dict["plugins"] = {
+            "poweruser": {
+                "queue": {"drift_cap_prs": 10},
+                "train": {
+                    "drift_cap_prs": 10,
+                    "compileall_targets": list(scan_dirs),
+                },
+            }
         }
     return cfg_dict
 

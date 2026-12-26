@@ -57,6 +57,7 @@ from rule0._review_pillars import (
     resolve_head_sha,
     resolve_merge_base_sha,
     resolve_repo_confined_relpath,
+    run_git_review,
 )
 from rule0._review_render import (
     compute_receipt_sha256,
@@ -646,6 +647,7 @@ def build_review_receipt(
             attestation=loaded_attestation,
             attestation_error=attestation_err,
             exclude_relpaths=exclude_rels,
+            expected_base_ref=eff_base_ref,
         )
 
     receipt: Dict[str, Any] = {
@@ -978,6 +980,11 @@ def verify_review_receipt(
                 )
             rec_cold = receipt.get("cold_audit")
             if cfg.rule0.cold_audit_policy != "off" or isinstance(rec_cold, Mapping):
+                if cfg.rule0.cold_audit_policy != "off" and not isinstance(rec_cold, Mapping):
+                    errors.append(
+                        f"[ReceiptTampered] Receipt is missing cold_audit block while "
+                        f"rule0.cold_audit_policy={cfg.rule0.cold_audit_policy!r}"
+                    )
                 rec_att = rec_cold.get("attestation") if isinstance(rec_cold, Mapping) else None
                 live_cold = evaluate_cold_audit_gate(
                     root,
@@ -990,7 +997,23 @@ def verify_review_receipt(
                     added_rule0_ok_count=live_added_ok,
                     attestation=rec_att if isinstance(rec_att, Mapping) else None,
                     exclude_relpaths=exclude_rels,
+                    expected_base_ref=str(receipt.get("base_ref") or ""),
                 )
+                if isinstance(rec_cold, Mapping):
+                    for fld in (
+                        "policy",
+                        "triggered",
+                        "triggers",
+                        "added_prod_loc",
+                        "new_prod_modules",
+                        "status",
+                        "ok",
+                    ):
+                        if rec_cold.get(fld) != live_cold.get(fld):
+                            errors.append(
+                                f"[ReceiptTampered] Recorded cold_audit.{fld} ({rec_cold.get(fld)!r}) "
+                                f"does not match live evaluation ({live_cold.get(fld)!r})"
+                            )
                 if not live_cold["ok"]:
                     errors.extend(live_cold["violations"] or ["[ColdAuditRequired] Live pre-merge cold-audit gate failed"])
                 elif isinstance(rec_cold, Mapping) and not bool(rec_cold.get("ok")):
@@ -1208,6 +1231,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 else (root / args.record_cold_audit).resolve()
             )
             rel_att = resolve_repo_confined_relpath(root, att_out)
+            if rel_att is not None:
+                tracked_probe = run_git_review(root, ["ls-files", "--error-unmatch", "--", rel_att], timeout=10.0)
+                if tracked_probe.returncode == 0:
+                    raise ValueError(
+                        f"[ColdAuditTrackedPath] Refusing to write cold-audit attestation to git-tracked path "
+                        f"{rel_att!r}; write outside the tracked working tree (e.g. .git/cold_audit_attestation.json)"
+                    )
             dirty_entries = inspect_working_tree_dirty_entries(root, ignore_untracked_relpath=rel_att)
             if dirty_entries and not args.allow_dirty:
                 raise ValueError(
@@ -1223,7 +1253,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 root,
                 merge_base_sha.lower(),
                 git_head_sha,
-                exclude_relpaths=(rel_att,) if rel_att is not None else (),
             )
             att_payload = build_cold_audit_attestation(
                 git_head_sha=git_head_sha,
@@ -1339,10 +1368,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     print(rendered, end="" if rendered.endswith("\n") else "\n")
 
     pillars_ok = _all_pillars_ok(receipt)
+    cold_viols = (
+        receipt["cold_audit"].get("violations", ())
+        if isinstance(receipt.get("cold_audit"), Mapping)
+        else ()
+    )
     all_viols = [
         *receipt["pillar_design"]["violations"],
         *receipt["pillar_testing"]["violations"],
         *receipt["pillar_evaluation"]["violations"],
+        *cold_viols,
     ]
     record_friction_event(
         root,

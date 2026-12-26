@@ -893,15 +893,18 @@ def scan_python_file(
             r0.check_unsafe_path_strip
             and isinstance(node, ast.Call)
             and isinstance(node.func, ast.Attribute)
-            and node.func.attr == "lstrip"
+            and node.func.attr in ("lstrip", "strip")
             and len(node.args) == 1
+            and not node.keywords
             and isinstance(node.args[0], ast.Constant)
             and isinstance(node.args[0].value, str)
             and "." in node.args[0].value
             and ("/" in node.args[0].value or "\\" in node.args[0].value)
             and not has_rule0_ok(lines, node.lineno)
         ):
-            unsafe_path_strips.append({"file": rel_posix, "line": node.lineno, "chars": node.args[0].value})
+            unsafe_path_strips.append(
+                {"file": rel_posix, "line": node.lineno, "method": node.func.attr, "chars": node.args[0].value}
+            )
 
     if in_strict_src and r0.check_magic_numbers_in_diff:
         magic_numbers, unguarded_env_casts = _scan_magic_numbers_and_env_casts(

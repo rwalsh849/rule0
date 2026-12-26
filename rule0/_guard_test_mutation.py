@@ -139,9 +139,15 @@ def parse_unified_diff_added_lines(diff_text: str) -> Dict[str, Set[int]]:
             if target == "/dev/null":
                 current_file = None
             elif target.startswith("b/"):
-                current_file = target[2:].replace("\\", "/").lstrip("./")
+                current_file = target[2:].replace("\\", "/")
+                while current_file.startswith("./"):
+                    current_file = current_file[2:]
+                current_file = current_file.lstrip("/")
             else:
-                current_file = target.replace("\\", "/").lstrip("./")
+                current_file = target.replace("\\", "/")
+                while current_file.startswith("./"):
+                    current_file = current_file[2:]
+                current_file = current_file.lstrip("/")
             continue
 
         if current_file is None or not raw_line.startswith("@@ "):
@@ -161,9 +167,16 @@ def parse_unified_diff_added_lines(diff_text: str) -> Dict[str, Set[int]]:
     return added_by_file
 
 
+def _strip_rel_prefix(raw: str) -> str:
+    norm = raw.replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    return norm.lstrip("/")
+
+
 def _matches_rel_glob(rel_posix: str, pattern: str) -> bool:
-    norm_rel = rel_posix.replace("\\", "/").lstrip("./")
-    norm_pat = pattern.replace("\\", "/").lstrip("./")
+    norm_rel = _strip_rel_prefix(rel_posix)
+    norm_pat = _strip_rel_prefix(pattern)
     if not norm_pat:
         return False
     if fnmatch.fnmatchcase(norm_rel, norm_pat):
@@ -223,7 +236,7 @@ def collect_diff_changed_src_lines(
     )
     if untracked_proc.returncode == 0:
         for raw_rel in untracked_proc.stdout.splitlines():
-            rel = raw_rel.strip().replace("\\", "/").lstrip("./")
+            rel = _strip_rel_prefix(raw_rel.strip())
             if not rel or rel in raw_added:
                 continue
             fp = root / rel
@@ -830,7 +843,7 @@ def _test_ref_to_target_spec(root: Path, raw_ref: str) -> Optional[Tuple[str, Tu
     file_part, node_parts = _parse_test_node_ref(raw_ref)
     if not file_part:
         return None
-    rel_posix = file_part.replace("\\", "/").lstrip("./")
+    rel_posix = _strip_rel_prefix(file_part)
     fp = (root / rel_posix).resolve()
     try:
         fp.relative_to(root.resolve())

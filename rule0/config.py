@@ -89,6 +89,7 @@ VALID_RATCHET_CATEGORIES: Tuple[str, ...] = (
     "hardcoded_path",
     "runtime_airgap",
     "subprocess_timeout",
+    "unsafe_path_strip",
 )
 
 DEFAULT_MODULE_COVERAGE_IGNORE_GLOBS: Tuple[str, ...] = ("**/__init__.py",)
@@ -288,6 +289,44 @@ class Rule0Config:
     layer_gravity: Optional[LayerGravityConfig] = None
 
 
+_DEPRECATED_QUEUE_DEFAULTS: Dict[str, Any] = {
+    "area_labels": {},
+    "seam_files": (),
+    "needed_context_choices": ("local_data", "gpu", "cloud_infra", "decision"),
+    "bootstrap_commands": {},
+    "drift_cap_prs": 15,
+    "local_queue_relpath": ".agents/local_queue.jsonl",
+    "tracker_module": None,
+}
+_DEPRECATED_TRAIN_DEFAULTS: Dict[str, Any] = {
+    "drift_cap_prs": 15,
+    "compileall_targets": ("src", "scripts"),
+    "pytest_extra_args": (),
+    "pytest_env": {},
+    "xdist_workers": 0,
+    "guard_script": None,
+    "queue_script": None,
+    "test_command": None,
+    "extra_validation_commands": (),
+    "pr_refspec_template": "pull/{pr}/head",
+}
+_DEPRECATED_WORKTREE_DEFAULTS: Dict[str, Any] = {
+    "safe_sandbox_entries": ("data", ".pytest_cache", ".env.local", "__pycache__"),
+    "sandbox_marker_paths": (".env.local", "data/dev"),
+    "reparse_unlink_relpaths": (),
+    "build_purge_relpaths": (),
+    "pre_clean_command": None,
+    "extra_orphan_roots": (),
+    "harness_state_dir": None,
+    "env_summary_keys": (),
+    "bootstrap_hint_posix": "",
+    "bootstrap_hint_windows": "",
+    "remote_sandbox_env_marker": None,
+    "remote_sandbox_escalation_note": "",
+    "auto_sync_fresh_worktree": False,
+}
+
+
 @dataclass(frozen=True)
 class QueueConfig:
     """Core issue-claim & integration-branch subset (`#286`); full Level-3 queue config lives in `rule0-poweruser`."""
@@ -296,6 +335,14 @@ class QueueConfig:
     tracker_backend: str = "github"
     enforce_issue_claim_on_push: bool = False
     extra: Dict[str, Any] = field(default_factory=dict)
+
+    def __getattr__(self, name: str) -> Any:
+        if name in _DEPRECATED_QUEUE_DEFAULTS:
+            if name in self.extra:
+                return self.extra[name]
+            default = _DEPRECATED_QUEUE_DEFAULTS[name]
+            return dict(default) if isinstance(default, dict) else default
+        raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
 
 
 @dataclass(frozen=True)
@@ -306,6 +353,14 @@ class TrainConfig:
     worker_verify_mode: str = "full"
     extra: Dict[str, Any] = field(default_factory=dict)
 
+    def __getattr__(self, name: str) -> Any:
+        if name in _DEPRECATED_TRAIN_DEFAULTS:
+            if name in self.extra:
+                return self.extra[name]
+            default = _DEPRECATED_TRAIN_DEFAULTS[name]
+            return dict(default) if isinstance(default, dict) else default
+        raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
+
 
 @dataclass(frozen=True)
 class WorktreeConfig:
@@ -314,6 +369,14 @@ class WorktreeConfig:
     protected_branches: Tuple[str, ...] = ("main",)
     default_branch: Optional[str] = None
     extra: Dict[str, Any] = field(default_factory=dict)
+
+    def __getattr__(self, name: str) -> Any:
+        if name in _DEPRECATED_WORKTREE_DEFAULTS:
+            if name in self.extra:
+                return self.extra[name]
+            default = _DEPRECATED_WORKTREE_DEFAULTS[name]
+            return dict(default) if isinstance(default, dict) else default
+        raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
 
 
 @dataclass(frozen=True)
@@ -1640,20 +1703,20 @@ def load_config(
     )
     pu_overlay = plugins_cfg.get("poweruser") if isinstance(plugins_cfg.get("poweruser"), dict) else {}
 
-    def _merge_poweruser_section(sec_name: str, core_keys: frozenset[str]) -> Dict[str, Any]:
+    def _merge_poweruser_section(sec_name: str, known_keys: frozenset[str]) -> Dict[str, Any]:
         merged: Dict[str, Any] = {}
+        if sec_name in doc:
+            merged.update(_require_mapping(doc[sec_name], sec_name))
         raw_sub = pu_overlay.get(sec_name)
         if isinstance(raw_sub, Mapping):
             for k, v in raw_sub.items():
-                if k in core_keys:
+                if k in known_keys:
                     merged[k] = v
-        if sec_name in doc:
-            merged.update(_require_mapping(doc[sec_name], sec_name))
         return merged
 
-    queue_merged = _merge_poweruser_section("queue", _CORE_QUEUE_KEYS)
-    train_merged = _merge_poweruser_section("train", _CORE_TRAIN_KEYS)
-    worktree_merged = _merge_poweruser_section("worktree", _CORE_WORKTREE_KEYS)
+    queue_merged = _merge_poweruser_section("queue", _KNOWN_QUEUE_KEYS)
+    train_merged = _merge_poweruser_section("train", _KNOWN_TRAIN_KEYS)
+    worktree_merged = _merge_poweruser_section("worktree", _KNOWN_WORKTREE_KEYS)
 
     queue_cfg = _parse_queue_section(queue_merged) if queue_merged else QueueConfig()
     train_cfg = _parse_train_section(train_merged) if train_merged else TrainConfig()

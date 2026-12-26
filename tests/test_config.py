@@ -731,6 +731,47 @@ class TestConfig(unittest.TestCase):
                 with self.assertRaises(ConfigError, msg=f"Expected ConfigError for {bad_spec!r}"):
                     load_config(root, require_config=True)
 
+    def test_poweruser_overlay_precedence_and_deprecated_attr_compat(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / ".agents").mkdir()
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "queue": {
+                            "integration_branch": "legacy/branch",
+                            "local_queue_relpath": ".agents/legacy_q.jsonl",
+                            "drift_cap_prs": 5,
+                        },
+                        "plugins": {
+                            "poweruser": {
+                                "queue": {
+                                    "integration_branch": "new/branch",
+                                    "local_queue_relpath": ".agents/new_q.jsonl",
+                                }
+                            }
+                        },
+                        "rule0": {
+                            "ratchet_caps": {"unsafe_path_strip": 2},
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            cfg = load_config(root, require_config=True)
+            # plugins.poweruser takes precedence over legacy top-level section
+            self.assertEqual(cfg.queue.integration_branch, "new/branch")
+            self.assertEqual(cfg.queue.local_queue_relpath, ".agents/new_q.jsonl")
+            self.assertEqual(cfg.queue.drift_cap_prs, 5)
+            # Historical defaults remain accessible on thinned dataclasses
+            self.assertEqual(cfg.queue.seam_files, ())
+            self.assertEqual(cfg.train.pr_refspec_template, "pull/{pr}/head")
+            self.assertFalse(cfg.worktree.auto_sync_fresh_worktree)
+            self.assertEqual(cfg.rule0.ratchet_caps, {"unsafe_path_strip": 2})
+            with self.assertRaises(AttributeError):
+                _ = cfg.queue.nonexistent_field_xyz
+
 
 if __name__ == "__main__":
     unittest.main()
