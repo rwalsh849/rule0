@@ -45,3 +45,23 @@ Bucket every confirmed finding anchored to exact `file:line`, upstream trigger, 
 Include a concise **Defense-Loop Candidates** section proposing any newly discovered failure class to promote into `scripts/rule0_repo_checks.py`, `docs/agents/DOMAIN_PROBES.md`, or upstream `rule0` (and any already-automated probe ready to prune from `DOMAIN_PROBES.md`).
 
 Present numbered proposed actions and wait for explicit user approval before creating or commenting on GitHub issues or mutating probe files (unless explicitly pre-authorized).
+
+---
+
+## Mode B — Pre-Merge Diff-Scoped Cold Audit (Tier-1 High-Risk PRs, `#289`)
+
+Use Mode B **before merging** when `rule0 review-pack` reports `Cold-Audit: ADVISED` or `MISSING_ATTESTATION` (triggered by high added production LOC, new production modules, `cold_audit_trigger_globs`, new `# rule0-ok:` exemptions, security/CI/hazard hotspots, or plugin triggers):
+
+1. **Dispatch One Fresh Zero-Context Read-Only Subagent** with **strictly bounded inputs** (~10k–25k tokens instead of full-repo ~150k+):
+   - Only `git diff <base-ref>...HEAD` (the PR diff),
+   - The repository's `docs/agents/DOMAIN_PROBES.md` (if present),
+   - Surgical `sdid spec --context-for <touched_files>` invariants (when SDID is installed).
+   - Do **not** pass the implementing agent's chat transcript or rationalizations.
+2. **Adversarial Triage (`P0`/`P1` Only):** Hunt edge-case bugs, fail-open fallbacks, path/symlink/numeric/boundary hazards, and missing negative tests specifically introduced or exposed by the diff.
+3. **Fix Before Merge & Seal Commit-Bound Attestation:**
+   - Fix every confirmed `P0`/`P1` finding on the PR branch first, re-run `rule0 verify`, and then seal the commit-bound attestation:
+     ```bash
+     rule0 review-pack --repo-root . --base-ref <base> --record-cold-audit .agents/cold_audit_attestation.json --p0-findings 0 --p1-findings 0 --auditor-notes "Diff-scoped cold audit passed"
+     rule0 review-pack --repo-root . --base-ref <base> --cold-audit-attestation .agents/cold_audit_attestation.json --output <receipt.md>
+     ```
+   - Any subsequent commit automatically invalidates the attestation's `git_head_sha` and `diff_sha256` fail-closed.

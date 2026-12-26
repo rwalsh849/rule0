@@ -1,0 +1,404 @@
+"""Pure-stdlib risk-triggered pre-merge Diff-Scoped Cold Audit & commit-bound attestation (`#289`).
+
+Evaluates objective PR diff risk signals across `<merge_base_sha>..<git_head_sha>`:
+  1. Added production lines under `rule0.strict_src_dirs` >= `rule0.cold_audit_min_prod_loc`
+  2. Newly created production modules (`status == "A"`) under `rule0.strict_src_dirs`
+  3. Touched files matching `rule0.cold_audit_trigger_globs`
+  4. Newly added `# rule0-ok:` exemptions (`added_rule0_ok_count > 0`)
+  5. High-risk boundary / tamper hotspots (`security_or_hook_boundary`, `ci_or_release_workflow`,
+     `hazard_touch`, `accepted_spec_amendment`, `anti_spec_or_reopen_trigger_edit`)
+  6. Optional plugin-contributed triggers via `Rule0Plugin.on_cold_audit_triggers`
+
+Seals and verifies commit- and diff-SHA-256-bound Cold-Audit attestations fail-closed so any
+subsequent commit invalidates prior audit sign-off.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+
+from rule0._review_pillars import SHA40_RE, is_under_any_dir_prefix, matches_module_glob
+from rule0.config import ProjectConfig
+from rule0.plugins import PluginLoadError, run_plugin_cold_audit_triggers
+
+_COLD_AUDIT_HOTSPOT_KINDS: frozenset[str] = frozenset(
+    {
+        "security_or_hook_boundary",
+        "ci_or_release_workflow",
+        "hazard_touch",
+        "accepted_spec_amendment",
+        "anti_spec_or_reopen_trigger_edit",
+    }
+)
+
+
+def _reject_non_finite(const_str: str) -> Any:
+    raise ValueError(f"Non-finite JSON constant forbidden in cold-audit attestation: {const_str!r}")
+
+
+def compute_cold_audit_attestation_sha256(payload: Mapping[str, Any]) -> str:
+    """Compute canonical unkeyed SHA-256 over attestation fields excluding `attestation_sha256`."""
+    body = {k: v for k, v in payload.items() if k != "attestation_sha256"}
+    canonical = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def build_cold_audit_attestation(
+    *,
+    git_head_sha: str,
+    base_ref: str,
+    merge_base_sha: str,
+    diff_sha256: str,
+    findings_p0: int = 0,
+    findings_p1: int = 0,
+    auditor_mode: str = "diff_scoped_zero_context",
+    notes: str = "",
+) -> Dict[str, Any]:
+    """Create a commit- and diff-SHA-256-bound Cold-Audit attestation payload."""
+    for label, val in (("findings_p0", findings_p0), ("findings_p1", findings_p1)):
+        if isinstance(val, bool) or not isinstance(val, int) or val < 0:
+            raise ValueError(f"{label} must be an integer >= 0, got {val!r}")
+    mode_s = str(auditor_mode or "").strip()
+    if not mode_s:
+        raise ValueError("auditor_mode must be a non-empty string")
+    if not SHA40_RE.fullmatch(git_head_sha):
+        raise ValueError(f"Invalid git_head_sha: {git_head_sha!r}")
+    if not SHA40_RE.fullmatch(merge_base_sha):
+        raise ValueError(f"Invalid merge_base_sha: {merge_base_sha!r}")
+    if len(diff_sha256) != 64 or any(c not in "0123456789abcdef" for c in diff_sha256):
+        raise ValueError(f"Invalid diff_sha256: {diff_sha256!r}")
+
+    payload: Dict[str, Any] = {
+        "schema_version": "1.0",
+        "git_head_sha": git_head_sha.lower(),
+        "base_ref": str(base_ref).strip(),
+        "merge_base_sha": merge_base_sha.lower(),
+        "diff_sha256": diff_sha256.lower(),
+        "findings_p0": findings_p0,
+        "findings_p1": findings_p1,
+        "auditor_mode": mode_s,
+        "notes": str(notes or "").strip(),
+    }
+    payload["attestation_sha256"] = compute_cold_audit_attestation_sha256(payload)
+    return payload
+
+
+def validate_cold_audit_attestation(
+    attestation: Any,
+    *,
+    expected_head_sha: str,
+    expected_merge_base_sha: str,
+    expected_diff_sha256: str,
+) -> List[str]:
+    """Validate a Cold-Audit attestation fail-closed against live committed HEAD and diff digest."""
+    errors: List[str] = []
+    if not isinstance(attestation, Mapping):
+        return ["[ColdAuditAttestationInvalid] Cold-audit attestation must be a JSON object"]
+
+    required = (
+        "schema_version",
+        "git_head_sha",
+        "base_ref",
+        "merge_base_sha",
+        "diff_sha256",
+        "findings_p0",
+        "findings_p1",
+        "auditor_mode",
+        "attestation_sha256",
+    )
+    missing = [k for k in required if k not in attestation]
+    if missing:
+        return [f"[ColdAuditAttestationInvalid] Missing required field(s): {', '.join(missing)}"]
+
+    if attestation.get("schema_version") != "1.0":
+        errors.append(
+            f"[ColdAuditAttestationInvalid] Unsupported schema_version {attestation.get('schema_version')!r}; expected '1.0'"
+        )
+
+    rec_sha = attestation.get("attestation_sha256")
+    if not isinstance(rec_sha, str) or len(rec_sha) != 64:
+        errors.append("[ColdAuditAttestationInvalid] Invalid attestation_sha256 format")
+    else:
+        try:
+            computed = compute_cold_audit_attestation_sha256(attestation)
+        except (TypeError, ValueError) as exc:
+            errors.append(f"[ColdAuditAttestationInvalid] Failed hashing attestation: {exc}")
+        else:
+            if rec_sha != computed:
+                errors.append(
+                    f"[ColdAuditAttestationTampered] attestation_sha256 mismatch (recorded={rec_sha[:16]} vs computed={computed[:16]})"
+                )
+
+    if str(attestation.get("git_head_sha") or "").lower() != expected_head_sha.lower():
+        errors.append(
+            f"[ColdAuditStale] Attestation git_head_sha ({attestation.get('git_head_sha')}) "
+            f"does not match live HEAD ({expected_head_sha})"
+        )
+    if str(attestation.get("merge_base_sha") or "").lower() != expected_merge_base_sha.lower():
+        errors.append(
+            f"[ColdAuditStale] Attestation merge_base_sha ({attestation.get('merge_base_sha')}) "
+            f"does not match live merge-base ({expected_merge_base_sha})"
+        )
+    if str(attestation.get("diff_sha256") or "").lower() != expected_diff_sha256.lower():
+        errors.append(
+            f"[ColdAuditStale] Attestation diff_sha256 ({str(attestation.get('diff_sha256') or '')[:16]}) "
+            f"does not match live diff ({expected_diff_sha256[:16]})"
+        )
+
+    p0 = attestation.get("findings_p0")
+    p1 = attestation.get("findings_p1")
+    if isinstance(p0, bool) or not isinstance(p0, int) or p0 < 0:
+        errors.append(f"[ColdAuditAttestationInvalid] findings_p0 must be an integer >= 0, got {p0!r}")
+    elif p0 > 0:
+        errors.append(f"[ColdAuditFindingsOpen] Attestation reports {p0} unresolved P0 finding(s); fix before merge")
+
+    if isinstance(p1, bool) or not isinstance(p1, int) or p1 < 0:
+        errors.append(f"[ColdAuditAttestationInvalid] findings_p1 must be an integer >= 0, got {p1!r}")
+    elif p1 > 0:
+        errors.append(f"[ColdAuditFindingsOpen] Attestation reports {p1} unresolved P1 finding(s); fix before merge")
+
+    return errors
+
+
+def load_cold_audit_attestation_file(path: Path) -> Dict[str, Any]:
+    """Load a JSON Cold-Audit attestation file fail-closed."""
+    if not path.is_file():
+        raise FileNotFoundError(f"Cold-audit attestation file does not exist: {path}")
+    raw = path.read_text(encoding="utf-8")
+    doc = json.loads(raw, parse_constant=_reject_non_finite)
+    if not isinstance(doc, dict):
+        raise ValueError(f"Cold-audit attestation {path} must contain a JSON object")
+    return doc
+
+
+def _count_added_prod_lines(
+    root: Path,
+    merge_base_sha: str,
+    git_head_sha: str,
+    strict_src_dirs: Sequence[str],
+    test_dirs: Sequence[str],
+    exclude_relpaths: Sequence[str] = (),
+) -> int:
+    proc = subprocess.run(
+        ["git", "-C", str(root), "diff", "--numstat", "--no-renames", f"{merge_base_sha}..{git_head_sha}"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        timeout=15.0,
+    )
+    if proc.returncode != 0:
+        return 0
+    excl = {p.replace("\\", "/") for p in exclude_relpaths}
+    total = 0
+    for line in proc.stdout.splitlines():
+        parts = line.split("\t")
+        if len(parts) != 3 or not parts[0].isdigit():
+            continue
+        added = int(parts[0])
+        rel = parts[2].replace("\\", "/").strip()
+        if rel in excl or is_under_any_dir_prefix(rel, test_dirs):
+            continue
+        if is_under_any_dir_prefix(rel, strict_src_dirs):
+            total += added
+    return total
+
+
+def evaluate_cold_audit_gate(
+    root: Path,
+    cfg: ProjectConfig,
+    *,
+    merge_base_sha: str,
+    git_head_sha: str,
+    diff_sha256: str,
+    diff_entries: Sequence[Tuple[str, Optional[str], str]],
+    attention_hotspots: Sequence[Mapping[str, Any]],
+    added_rule0_ok_count: int,
+    attestation: Optional[Mapping[str, Any]] = None,
+    attestation_error: Optional[str] = None,
+    exclude_relpaths: Sequence[str] = (),
+) -> Dict[str, Any]:
+    """Evaluate Tier-1 risk-triggered Diff-Scoped Cold Audit triggers and optional attestation."""
+    policy = cfg.rule0.cold_audit_policy
+    min_loc = cfg.rule0.cold_audit_min_prod_loc
+    trigger_globs = cfg.rule0.cold_audit_trigger_globs
+    strict_dirs = cfg.rule0.strict_src_dirs
+    test_dirs = cfg.test_audit.test_dirs
+
+    added_prod_loc = _count_added_prod_lines(
+        root,
+        merge_base_sha,
+        git_head_sha,
+        strict_dirs,
+        test_dirs,
+        exclude_relpaths=exclude_relpaths,
+    )
+    new_prod_modules = sorted(
+        new_p
+        for status, _old_p, new_p in diff_entries
+        if status == "A"
+        and is_under_any_dir_prefix(new_p, strict_dirs)
+        and not is_under_any_dir_prefix(new_p, test_dirs)
+    )
+    matched_glob_files = sorted(
+        new_p
+        for status, _old_p, new_p in diff_entries
+        if status != "D" and any(matches_module_glob(new_p, pat) for pat in trigger_globs)
+    )
+    boundary_kinds = sorted(
+        {
+            str(h.get("kind"))
+            for h in attention_hotspots
+            if isinstance(h, Mapping) and str(h.get("kind") or "") in _COLD_AUDIT_HOTSPOT_KINDS
+        }
+    )
+
+    triggers: List[str] = []
+    if added_prod_loc >= min_loc:
+        triggers.append(f"prod_loc_threshold:{added_prod_loc}>={min_loc}")
+    if new_prod_modules:
+        triggers.append(f"new_prod_module:{','.join(new_prod_modules[:3])}")
+    if matched_glob_files:
+        triggers.append(f"trigger_glob:{','.join(matched_glob_files[:3])}")
+    if added_rule0_ok_count > 0:
+        triggers.append(f"rule0_ok_exemption:{added_rule0_ok_count}")
+    for bk in boundary_kinds:
+        triggers.append(f"hotspot:{bk}")
+
+    plugin_ctx = {
+        "merge_base_sha": merge_base_sha,
+        "git_head_sha": git_head_sha,
+        "diff_entries": list(diff_entries),
+        "changed_files": [new_p for _st, _old, new_p in diff_entries],
+        "attention_hotspots": [dict(h) for h in attention_hotspots],
+    }
+    try:
+        plugin_triggers = run_plugin_cold_audit_triggers(root, cfg, plugin_ctx)
+    except PluginLoadError as exc:
+        plugin_triggers = []
+        if policy == "enforce":
+            return {
+                "policy": policy,
+                "triggered": True,
+                "triggers": sorted(set(triggers)),
+                "added_prod_loc": added_prod_loc,
+                "new_prod_modules": new_prod_modules,
+                "attestation": dict(attestation) if isinstance(attestation, Mapping) else None,
+                "ok": False,
+                "status": "INVALID_ATTESTATION",
+                "violations": [f"[ColdAuditPluginError] {exc}"],
+            }
+    for pt in plugin_triggers:
+        if pt not in triggers:
+            triggers.append(pt)
+
+    triggers = sorted(set(triggers))
+    triggered = len(triggers) > 0
+    violations: List[str] = []
+
+    if attestation_error is not None:
+        violations.append(f"[ColdAuditAttestationInvalid] {attestation_error}")
+        return {
+            "policy": policy,
+            "triggered": triggered,
+            "triggers": triggers,
+            "added_prod_loc": added_prod_loc,
+            "new_prod_modules": new_prod_modules,
+            "attestation": None,
+            "ok": False if policy == "enforce" else True,
+            "status": "INVALID_ATTESTATION",
+            "violations": violations,
+        }
+
+    if attestation is not None:
+        att_errors = validate_cold_audit_attestation(
+            attestation,
+            expected_head_sha=git_head_sha,
+            expected_merge_base_sha=merge_base_sha,
+            expected_diff_sha256=diff_sha256,
+        )
+        if att_errors:
+            violations.extend(att_errors)
+            return {
+                "policy": policy,
+                "triggered": triggered,
+                "triggers": triggers,
+                "added_prod_loc": added_prod_loc,
+                "new_prod_modules": new_prod_modules,
+                "attestation": dict(attestation),
+                "ok": False,
+                "status": "INVALID_ATTESTATION",
+                "violations": violations,
+            }
+        return {
+            "policy": policy,
+            "triggered": triggered,
+            "triggers": triggers,
+            "added_prod_loc": added_prod_loc,
+            "new_prod_modules": new_prod_modules,
+            "attestation": dict(attestation),
+            "ok": True,
+            "status": "PASSED",
+            "violations": [],
+        }
+
+    if policy == "off":
+        return {
+            "policy": policy,
+            "triggered": triggered,
+            "triggers": triggers,
+            "added_prod_loc": added_prod_loc,
+            "new_prod_modules": new_prod_modules,
+            "attestation": None,
+            "ok": True,
+            "status": "NOT_APPLICABLE",
+            "violations": [],
+        }
+
+    if not triggered:
+        return {
+            "policy": policy,
+            "triggered": False,
+            "triggers": [],
+            "added_prod_loc": added_prod_loc,
+            "new_prod_modules": new_prod_modules,
+            "attestation": None,
+            "ok": True,
+            "status": "NOT_TRIGGERED",
+            "violations": [],
+        }
+
+    if policy == "advise":
+        return {
+            "policy": policy,
+            "triggered": True,
+            "triggers": triggers,
+            "added_prod_loc": added_prod_loc,
+            "new_prod_modules": new_prod_modules,
+            "attestation": None,
+            "ok": True,
+            "status": "ADVISED",
+            "violations": [],
+        }
+
+    # policy == "enforce" and triggered and no attestation supplied
+    violations.append(
+        f"[ColdAuditRequired] High-risk PR triggered pre-merge Diff-Scoped Cold Audit ({', '.join(triggers)}); "
+        "run Mode B in skills/looking-for-trouble/SKILL.md and pass --cold-audit-attestation <path>"
+    )
+    return {
+        "policy": policy,
+        "triggered": True,
+        "triggers": triggers,
+        "added_prod_loc": added_prod_loc,
+        "new_prod_modules": new_prod_modules,
+        "attestation": None,
+        "ok": False,
+        "status": "MISSING_ATTESTATION",
+        "violations": violations,
+    }

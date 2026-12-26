@@ -37,6 +37,12 @@ if __package__ in (None, ""):
         sys.path.insert(0, _THIS_ROOT)
 
 from rule0._guard_test_mutation import DEFAULT_MAX_MUTANTS
+from rule0._review_cold_audit import (
+    build_cold_audit_attestation,
+    evaluate_cold_audit_gate,
+    load_cold_audit_attestation_file,
+    validate_cold_audit_attestation,
+)
 from rule0._review_pillars import (
     SHA40_RE,
     collect_diff_name_status,
@@ -68,15 +74,18 @@ from rule0.config import (
 from rule0.plugins import PluginLoadError, run_plugin_review_pack
 
 __all__ = [
+    "build_cold_audit_attestation",
     "build_parser",
     "build_review_receipt",
     "compute_commit_range_diff_sha256",
     "compute_pillar_evaluation",
     "compute_receipt_sha256",
     "compute_risk_tier",
+    "evaluate_cold_audit_gate",
     "extract_receipt_payload_from_text",
     "main",
     "render_review_receipt_markdown",
+    "validate_cold_audit_attestation",
     "validate_review_receipt_schema",
     "verify_review_receipt",
 ]
@@ -489,6 +498,7 @@ def build_review_receipt(
     candidate_run_id: Optional[str] = None,
     ledger_path: Optional[str] = None,
     require_eval: bool = False,
+    cold_audit_attestation_path: Optional[Path | str] = None,
 ) -> Dict[str, Any]:
     """Assemble and schema-validate a commit-bound 3-Pillar PR Review Receipt (`DEC-012`)."""
     root = Path(repo_root).resolve()
@@ -497,7 +507,14 @@ def build_review_receipt(
     cfg = config if config is not None else load_config(root)
 
     rel_output = resolve_repo_confined_relpath(root, output_path)
-    dirty_entries = inspect_working_tree_dirty_entries(root, ignore_untracked_relpath=rel_output)
+    att_path_obj = (
+        (Path(cold_audit_attestation_path).resolve() if Path(cold_audit_attestation_path).is_absolute() else (root / cold_audit_attestation_path).resolve())
+        if cold_audit_attestation_path is not None
+        else None
+    )
+    rel_att = resolve_repo_confined_relpath(root, att_path_obj)
+    ignored_untracked = tuple(p for p in (rel_output, rel_att) if p is not None)
+    dirty_entries = inspect_working_tree_dirty_entries(root, ignore_untracked_relpaths=ignored_untracked)
     if dirty_entries and not allow_dirty:
         preview = ", ".join(dirty_entries[:5])
         raise ValueError(
@@ -605,6 +622,32 @@ def build_review_receipt(
         touched_any_spec=touched_any_spec,
     )
 
+    loaded_attestation: Optional[Dict[str, Any]] = None
+    attestation_err: Optional[str] = None
+    if cold_audit_attestation_path is not None:
+        att_p = Path(cold_audit_attestation_path)
+        att_resolved = att_p.resolve() if att_p.is_absolute() else (root / att_p).resolve()
+        try:
+            loaded_attestation = load_cold_audit_attestation_file(att_resolved)
+        except (FileNotFoundError, OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+            attestation_err = str(exc)
+
+    cold_audit_block: Optional[Dict[str, Any]] = None
+    if cfg.rule0.cold_audit_policy != "off" or cold_audit_attestation_path is not None:
+        cold_audit_block = evaluate_cold_audit_gate(
+            root,
+            cfg,
+            merge_base_sha=merge_base_sha,
+            git_head_sha=git_head_sha,
+            diff_sha256=diff_sha256,
+            diff_entries=diff_entries,
+            attention_hotspots=all_hotspots,
+            added_rule0_ok_count=int(pillar_testing["added_rule0_ok_count"]),
+            attestation=loaded_attestation,
+            attestation_error=attestation_err,
+            exclude_relpaths=exclude_rels,
+        )
+
     receipt: Dict[str, Any] = {
         "schema_version": "1.0",
         "git_head_sha": git_head_sha,
@@ -618,6 +661,8 @@ def build_review_receipt(
         "pillar_testing": pillar_testing,
         "pillar_evaluation": pillar_evaluation,
     }
+    if cold_audit_block is not None:
+        receipt["cold_audit"] = cold_audit_block
     receipt["receipt_sha256"] = compute_receipt_sha256(receipt)
 
     schema_errs = validate_review_receipt_schema(receipt)
@@ -931,6 +976,25 @@ def verify_review_receipt(
                     f"[ReceiptTampered] Receipt claims pillar_testing.ok=true, but live Pillar 2 failed "
                     f"({len(live_testing['violations'])} violation(s): {live_testing['violations'][0]})"
                 )
+            rec_cold = receipt.get("cold_audit")
+            if cfg.rule0.cold_audit_policy != "off" or isinstance(rec_cold, Mapping):
+                rec_att = rec_cold.get("attestation") if isinstance(rec_cold, Mapping) else None
+                live_cold = evaluate_cold_audit_gate(
+                    root,
+                    cfg,
+                    merge_base_sha=mb_lower,
+                    git_head_sha=live_head,
+                    diff_sha256=receipt["diff_sha256"],
+                    diff_entries=live_diff_entries,
+                    attention_hotspots=live_hotspots,
+                    added_rule0_ok_count=live_added_ok,
+                    attestation=rec_att if isinstance(rec_att, Mapping) else None,
+                    exclude_relpaths=exclude_rels,
+                )
+                if not live_cold["ok"]:
+                    errors.extend(live_cold["violations"] or ["[ColdAuditRequired] Live pre-merge cold-audit gate failed"])
+                elif isinstance(rec_cold, Mapping) and not bool(rec_cold.get("ok")):
+                    errors.append("[ReceiptPillarFailed] Pre-merge Cold Audit recorded ok=false")
         except ValueError as exc:
             errors.append(str(exc))
 
@@ -943,6 +1007,11 @@ def verify_review_receipt(
             f"[ReceiptPillarFailed] Pillar 3 (Proof of Evaluation) recorded ok=false "
             f"(status={receipt['pillar_evaluation']['status']})"
         )
+    rec_cold_top = receipt.get("cold_audit")
+    if isinstance(rec_cold_top, Mapping) and not bool(rec_cold_top.get("ok")) and not any(
+        "ColdAudit" in e or "Cold Audit" in e for e in errors
+    ):
+        errors.append("[ReceiptPillarFailed] Pre-merge Cold Audit recorded ok=false")
 
     return {
         "ok": len(errors) == 0,
@@ -961,7 +1030,9 @@ def _all_pillars_ok(receipt: Mapping[str, Any]) -> bool:
     p2_ok = bool(receipt["pillar_testing"]["ok"])
     p3 = receipt["pillar_evaluation"]
     p3_ok = True if not p3["applicable"] else bool(p3["ok"])
-    return p1_ok and p2_ok and p3_ok
+    cold = receipt.get("cold_audit")
+    cold_ok = True if not isinstance(cold, Mapping) else bool(cold.get("ok"))
+    return p1_ok and p2_ok and p3_ok and cold_ok
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1063,6 +1134,38 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Fail closed unless Pillar 3 evaluation comparison is supplied and passes cleanly",
     )
+    parser.add_argument(
+        "--cold-audit-attestation",
+        type=str,
+        default=None,
+        metavar="PATH",
+        help="Path to a commit-bound Diff-Scoped Cold-Audit attestation JSON to embed and verify (#289)",
+    )
+    parser.add_argument(
+        "--record-cold-audit",
+        type=str,
+        default=None,
+        metavar="PATH",
+        help="Write a commit- and diff-SHA-256-bound Diff-Scoped Cold-Audit attestation JSON to PATH and exit (#289)",
+    )
+    parser.add_argument(
+        "--p0-findings",
+        type=int,
+        default=0,
+        help="With --record-cold-audit, count of unresolved P0 findings (must be 0 to pass enforce gate)",
+    )
+    parser.add_argument(
+        "--p1-findings",
+        type=int,
+        default=0,
+        help="With --record-cold-audit, count of unresolved P1 findings (must be 0 to pass enforce gate)",
+    )
+    parser.add_argument(
+        "--auditor-notes",
+        type=str,
+        default="",
+        help="With --record-cold-audit, short summary note from the zero-context auditor",
+    )
     return parser
 
 
@@ -1095,6 +1198,60 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parser.parse_args(argv)
     emit_json = bool(args.json or args.format == "json")
     root = Path(args.repo_root).resolve()
+
+    if args.record_cold_audit is not None:
+        try:
+            cfg = load_config(root, config_path=Path(args.config) if args.config else None)
+            att_out = (
+                Path(args.record_cold_audit).resolve()
+                if Path(args.record_cold_audit).is_absolute()
+                else (root / args.record_cold_audit).resolve()
+            )
+            rel_att = resolve_repo_confined_relpath(root, att_out)
+            dirty_entries = inspect_working_tree_dirty_entries(root, ignore_untracked_relpath=rel_att)
+            if dirty_entries and not args.allow_dirty:
+                raise ValueError(
+                    f"[ColdAuditDirtyTree] Refusing to seal cold-audit attestation on dirty working tree "
+                    f"({', '.join(dirty_entries[:5])}); commit changes first"
+                )
+            git_head_sha = resolve_head_sha(root)
+            eff_base_ref = resolve_effective_base_ref(root, cfg, args.base_ref)
+            merge_base_sha, mb_err = resolve_merge_base_sha(root, eff_base_ref)
+            if mb_err is not None or merge_base_sha is None:
+                raise ValueError(f"[ColdAuditBaseRef] {mb_err or f'Unable to resolve merge-base for {eff_base_ref!r}'}")
+            diff_sha256 = compute_commit_range_diff_sha256(
+                root,
+                merge_base_sha.lower(),
+                git_head_sha,
+                exclude_relpaths=(rel_att,) if rel_att is not None else (),
+            )
+            att_payload = build_cold_audit_attestation(
+                git_head_sha=git_head_sha,
+                base_ref=eff_base_ref,
+                merge_base_sha=merge_base_sha.lower(),
+                diff_sha256=diff_sha256,
+                findings_p0=args.p0_findings,
+                findings_p1=args.p1_findings,
+                notes=args.auditor_notes,
+            )
+            _atomic_write_text(
+                att_out,
+                json.dumps(att_payload, indent=2, sort_keys=True, ensure_ascii=True, allow_nan=False) + "\n",
+            )
+        except (ConfigError, FileNotFoundError, ValueError, OSError) as exc:
+            if emit_json:
+                print(json.dumps({"ok": False, "error": str(exc)}, indent=2, allow_nan=False))
+            else:
+                print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
+        if emit_json:
+            print(json.dumps({"ok": True, "attestation_path": str(att_out), "attestation": att_payload}, indent=2, sort_keys=True, allow_nan=False))
+        else:
+            print(
+                f"OK: Sealed cold-audit attestation {att_out} "
+                f"(HEAD={att_payload['git_head_sha'][:12]}, p0={att_payload['findings_p0']}, p1={att_payload['findings_p1']})"
+            )
+        return 0 if (att_payload["findings_p0"] == 0 and att_payload["findings_p1"] == 0) else 1
 
     if args.verify_receipt is not None:
         try:
@@ -1163,6 +1320,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             candidate_run_id=cand_run,
             ledger_path=args.ledger_path,
             require_eval=bool(args.require_eval),
+            cold_audit_attestation_path=args.cold_audit_attestation,
         )
     except (ConfigError, FileNotFoundError, ValueError, OSError) as exc:
         if emit_json:

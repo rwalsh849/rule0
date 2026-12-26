@@ -1,0 +1,345 @@
+"""Dual-profile unit tests for Risk-Triggered Pre-Merge Diff-Scoped Cold Audit & AST graduation (`#289`)."""
+
+from __future__ import annotations
+
+from contextlib import redirect_stderr, redirect_stdout
+import io
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+from rule0.config import ConfigError, load_config
+from rule0.guard import audit_diff_rule0_invariants, audit_repo_rule0_invariants
+from rule0.plugins import Rule0Plugin, register_builtin_plugin_factory, unregister_builtin_plugin_factory
+from rule0.review_pack import (
+    build_parser,
+    build_review_receipt,
+    main as review_pack_main,
+    render_review_receipt_markdown,
+    verify_review_receipt,
+)
+
+
+def _git(root: Path, *args: str) -> str:
+    proc = subprocess.run(
+        ["git", "-C", str(root), *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+        timeout=15.0,
+    )
+    if proc.returncode != 0:
+        raise AssertionError(f"git {' '.join(args)} failed: {proc.stderr or proc.stdout}")
+    return proc.stdout
+
+
+def _init_repo(root: Path) -> None:
+    _git(root, "init", "-b", "main")
+    _git(root, "config", "user.email", "tester@example.com")
+    _git(root, "config", "user.name", "Rule0 Tester")
+
+
+def _commit_all(root: Path, msg: str) -> None:
+    _git(root, "add", "-A")
+    _git(root, "commit", "-m", msg)
+
+
+def _run_rp_cli(argv: list[str]) -> tuple[int, str, str]:
+    build_parser().parse_args(argv)
+    out_buf = io.StringIO()
+    err_buf = io.StringIO()
+    with redirect_stdout(out_buf), redirect_stderr(err_buf):
+        rc = review_pack_main(argv)
+    return rc, out_buf.getvalue(), err_buf.getvalue()
+
+
+class TestPreMergeColdAuditDualProfile(unittest.TestCase):
+    def test_profile_a_risk_triggers_advise_enforce_attestation_and_staleness(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            (root / ".agents").mkdir()
+            (root / "src").mkdir()
+            (root / "tests").mkdir()
+            (root / "docs").mkdir()
+
+            def _write_cfg(policy: str, *, min_loc: int = 200, globs: list[str] | None = None) -> None:
+                (root / ".agents" / "rule0.json").write_text(
+                    json.dumps(
+                        {
+                            "schema_version": "1.0",
+                            "repo_name": "profile-a-cold-audit",
+                            "rule0": {
+                                "scan_dirs": ["src"],
+                                "strict_src_dirs": ["src"],
+                                "cold_audit_policy": policy,
+                                "cold_audit_min_prod_loc": min_loc,
+                                "cold_audit_trigger_globs": globs or [],
+                            },
+                            "test_audit": {"test_dirs": ["tests"]},
+                            "worktree": {"default_branch": "main"},
+                        },
+                        indent=2,
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+
+            _write_cfg("enforce", min_loc=20, globs=["src/auth*.py"])
+            (root / "src" / "core.py").write_text("def ping() -> int:\n    return 1\n", encoding="utf-8")
+            (root / "tests" / "test_core.py").write_text(
+                "import unittest\nfrom src.core import ping\n"
+                "class TestCore(unittest.TestCase):\n"
+                "    def test_ping(self) -> None:\n"
+                "        self.assertEqual(ping(), 1)\n",
+                encoding="utf-8",
+            )
+            (root / "docs" / "notes.md").write_text("# Notes\n", encoding="utf-8")
+            _init_repo(root)
+            _commit_all(root, "initial baseline")
+
+            # 1. Tier-0 routine docs-only PR is NOT_TRIGGERED even under `enforce`
+            _git(root, "checkout", "-b", "docs/tiny-note")
+            (root / "docs" / "notes.md").write_text("# Notes\n\nClarified intro.\n", encoding="utf-8")
+            _commit_all(root, "docs update")
+            rec_doc = build_review_receipt(root, base_ref="main")
+            self.assertEqual(rec_doc["cold_audit"]["status"], "NOT_TRIGGERED")
+            self.assertFalse(rec_doc["cold_audit"]["triggered"])
+            self.assertTrue(rec_doc["cold_audit"]["ok"])
+
+            # 2. Tier-1 high-risk PR: new prod module + trigger glob + plugin trigger
+            _git(root, "checkout", "main")
+            _git(root, "checkout", "-b", "feat/auth-parser")
+            (root / "src" / "auth_parser.py").write_text(
+                "def parse_token(raw: str) -> str:\n"
+                "    if not raw.strip():\n"
+                "        raise ValueError('empty token')\n"
+                "    return raw.strip()\n",
+                encoding="utf-8",
+            )
+            (root / "tests" / "test_auth_parser.py").write_text(
+                "import unittest\nfrom src.auth_parser import parse_token\n"
+                "class TestAuth(unittest.TestCase):\n"
+                "    def test_parse(self) -> None:\n"
+                "        self.assertEqual(parse_token(' abc '), 'abc')\n"
+                "        with self.assertRaises(ValueError):\n"
+                "            parse_token('   ')\n",
+                encoding="utf-8",
+            )
+            _commit_all(root, "add auth parser")
+
+            class _StubHazardTriggerPlugin(Rule0Plugin):
+                name = "stub_cold_trigger_289"
+
+                def on_cold_audit_triggers(self, repo_root, config, context):
+                    if any("auth_parser.py" in f for f in (context.get("changed_files") or ())):
+                        return ["hazard_node:HAZ-001"]
+                    return []
+
+            register_builtin_plugin_factory("stub_cold_trigger_289", lambda _r, _c: _StubHazardTriggerPlugin())
+            try:
+                # 2a. Policy `off`: omits `cold_audit` completely for 100% backwards compatibility
+                cfg_off = load_config(root)
+                from dataclasses import replace
+
+                rec_off = build_review_receipt(
+                    root,
+                    base_ref="main",
+                    config=replace(cfg_off, rule0=replace(cfg_off.rule0, cold_audit_policy="off")),
+                )
+                self.assertNotIn("cold_audit", rec_off)
+
+                # 2b. Policy `advise`: reports triggers and Action Recommended, exits 0
+                rec_adv = build_review_receipt(
+                    root,
+                    base_ref="main",
+                    config=replace(cfg_off, rule0=replace(cfg_off.rule0, cold_audit_policy="advise")),
+                )
+                self.assertEqual(rec_adv["cold_audit"]["status"], "ADVISED")
+                self.assertTrue(rec_adv["cold_audit"]["ok"])
+                trigs = rec_adv["cold_audit"]["triggers"]
+                self.assertTrue(any(t.startswith("new_prod_module:") for t in trigs), trigs)
+                self.assertTrue(any(t.startswith("trigger_glob:") for t in trigs), trigs)
+                self.assertIn("plugin:stub_cold_trigger_289:hazard_node:HAZ-001", trigs)
+                md_adv = render_review_receipt_markdown(rec_adv)
+                self.assertIn("Pre-Merge Diff-Scoped Cold Audit", md_adv)
+                self.assertIn("Action Recommended", md_adv)
+
+                # 2c. Policy `enforce` WITHOUT attestation fails closed (exit 1)
+                rc_miss, out_miss, _err_m = _run_rp_cli(
+                    ["--repo-root", str(root), "--base-ref", "main", "--json"]
+                )
+                self.assertEqual(rc_miss, 1)
+                doc_miss = json.loads(out_miss)
+                self.assertEqual(doc_miss["cold_audit"]["status"], "MISSING_ATTESTATION")
+                self.assertFalse(doc_miss["cold_audit"]["ok"])
+                self.assertTrue(any("[ColdAuditRequired]" in v for v in doc_miss["cold_audit"]["violations"]))
+
+                # 2d. Seal attestation with open P1 fails closed (exit 1)
+                att_path = root / ".agents" / "cold_audit.json"
+                rc_open, _out_o, _err_o = _run_rp_cli(
+                    [
+                        "--repo-root",
+                        str(root),
+                        "--base-ref",
+                        "main",
+                        "--record-cold-audit",
+                        str(att_path),
+                        "--p0-findings",
+                        "0",
+                        "--p1-findings",
+                        "1",
+                    ]
+                )
+                self.assertEqual(rc_open, 1)
+                rc_enf_open, out_eo, _e = _run_rp_cli(
+                    [
+                        "--repo-root",
+                        str(root),
+                        "--base-ref",
+                        "main",
+                        "--cold-audit-attestation",
+                        str(att_path),
+                        "--allow-dirty",
+                        "--json",
+                    ]
+                )
+                self.assertEqual(rc_enf_open, 1)
+                self.assertTrue(
+                    any("[ColdAuditFindingsOpen]" in v for v in json.loads(out_eo)["cold_audit"]["violations"])
+                )
+
+                # 2e. Seal clean attestation (p0=0, p1=0) -> receipt passes & --verify-receipt passes!
+                att_path.unlink()
+                rc_seal, _out_s, err_s = _run_rp_cli(
+                    [
+                        "--repo-root",
+                        str(root),
+                        "--base-ref",
+                        "main",
+                        "--record-cold-audit",
+                        str(att_path),
+                        "--p0-findings",
+                        "0",
+                        "--p1-findings",
+                        "0",
+                        "--auditor-notes",
+                        "Zero P0/P1 findings on diff-scoped audit",
+                    ]
+                )
+                self.assertEqual(rc_seal, 0, err_s)
+
+                receipt_out = root / "pr_receipt.md"
+                rc_pass, _out_p, err_p = _run_rp_cli(
+                    [
+                        "--repo-root",
+                        str(root),
+                        "--base-ref",
+                        "main",
+                        "--cold-audit-attestation",
+                        str(att_path),
+                        "--output",
+                        str(receipt_out),
+                    ]
+                )
+                self.assertEqual(rc_pass, 0, err_p)
+
+                # Copy attestation outside repo before removing local untracked file for clean --verify-receipt
+                with tempfile.TemporaryDirectory() as ext_td:
+                    ext_att = Path(ext_td) / "sealed_att.json"
+                    ext_att.write_text(att_path.read_text(encoding="utf-8"), encoding="utf-8")
+                    att_path.unlink()
+
+                    ver_ok = verify_review_receipt(root, receipt_out, expected_base_ref="main")
+                    self.assertTrue(ver_ok["ok"], ver_ok["errors"])
+                    receipt_out.unlink()
+
+                    # 2f. Tampered attestation digest fails closed
+                    tampered_att = json.loads(ext_att.read_text(encoding="utf-8"))
+                    tampered_att["notes"] = "tampered after seal"
+                    ext_att.write_text(json.dumps(tampered_att), encoding="utf-8")
+                    rec_tamp = build_review_receipt(root, base_ref="main", cold_audit_attestation_path=ext_att)
+                    self.assertFalse(rec_tamp["cold_audit"]["ok"])
+                    self.assertTrue(
+                        any("[ColdAuditAttestationTampered]" in v for v in rec_tamp["cold_audit"]["violations"])
+                    )
+
+                    # 2g. New commit after attestation invalidates HEAD & diff_sha256 fail-closed!
+                    ext_att.write_text(
+                        json.dumps({**tampered_att, "notes": "Zero P0/P1 findings on diff-scoped audit"}),
+                        encoding="utf-8",
+                    )
+                    (root / "src" / "auth_parser.py").write_text(
+                        "def parse_token(raw: str) -> str:\n    return raw.strip()\n",
+                        encoding="utf-8",
+                    )
+                    _commit_all(root, "post-audit unverified tweak")
+                    rec_stale = build_review_receipt(root, base_ref="main", cold_audit_attestation_path=ext_att)
+                    self.assertFalse(rec_stale["cold_audit"]["ok"])
+                    self.assertTrue(any("[ColdAuditStale]" in v for v in rec_stale["cold_audit"]["violations"]))
+            finally:
+                unregister_builtin_plugin_factory("stub_cold_trigger_289")
+
+    def test_profile_b_unsafe_path_lstrip_ast_guard_and_config_validation(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            (root / ".agents").mkdir()
+            (root / "backend").mkdir()
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "repo_name": "profile-b-lstrip-guard",
+                        "rule0": {
+                            "scan_dirs": ["backend"],
+                            "strict_src_dirs": ["backend"],
+                            "check_unsafe_path_strip": True,
+                        },
+                        "worktree": {"default_branch": "main"},
+                    },
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            (root / "backend" / "paths.py").write_text(
+                "def safe_norm(p: str) -> str:\n"
+                "    return p.removeprefix('./')\n",
+                encoding="utf-8",
+            )
+            _init_repo(root)
+            _commit_all(root, "base safe path")
+            _git(root, "checkout", "-b", "feat/path-bug")
+
+            (root / "backend" / "paths.py").write_text(
+                "def bad_norm(p: str) -> str:\n"
+                "    a = p.lstrip('./')\n"
+                "    b = p.lstrip('.\\\\/')  # rule0-ok: intentional legacy char trim\n"
+                "    return a or b\n",
+                encoding="utf-8",
+            )
+            _commit_all(root, "introduce unsafe lstrip")
+
+            viols_struct = audit_repo_rule0_invariants(root, use_cache=False)
+            self.assertEqual(len([v for v in viols_struct if "[UnsafePathLstrip]" in v]), 1, viols_struct)
+            self.assertTrue(any("backend/paths.py:2" in v for v in viols_struct))
+
+            viols_diff = audit_diff_rule0_invariants(root, base_ref="main", use_cache=False)
+            self.assertEqual(len([v for v in viols_diff if "[Diff UnsafePathLstrip]" in v]), 1, viols_diff)
+
+            # Negative fail-closed config validation
+            for bad in (
+                {"schema_version": "1.0", "rule0": {"cold_audit_policy": "always"}},
+                {"schema_version": "1.0", "rule0": {"cold_audit_min_prod_loc": 0}},
+                {"schema_version": "1.0", "rule0": {"cold_audit_min_prod_loc": True}},
+                {"schema_version": "1.0", "rule0": {"check_unsafe_path_strip": "yes"}},
+            ):
+                (root / ".agents" / "rule0.json").write_text(json.dumps(bad) + "\n", encoding="utf-8")
+                with self.assertRaises(ConfigError, msg=f"Expected ConfigError for {bad!r}"):
+                    load_config(root, require_config=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

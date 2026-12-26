@@ -715,6 +715,7 @@ def scan_python_file(
     runtime_airgap: List[Dict[str, Any]] = []
     inline_vocabs: List[Dict[str, Any]] = []
     subprocess_timeouts: List[Dict[str, Any]] = []
+    unsafe_path_strips: List[Dict[str, Any]] = []
     magic_numbers: List[Dict[str, Any]] = []
     unguarded_env_casts: List[Dict[str, Any]] = []
 
@@ -888,6 +889,20 @@ def scan_python_file(
                 if not has_kwargs_unpack and missing_timeout and not has_rule0_ok(lines, node.lineno):
                     subprocess_timeouts.append({"file": rel_posix, "line": node.lineno, "call": call_label})
 
+        if (
+            r0.check_unsafe_path_strip
+            and isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "lstrip"
+            and len(node.args) == 1
+            and isinstance(node.args[0], ast.Constant)
+            and isinstance(node.args[0].value, str)
+            and "." in node.args[0].value
+            and ("/" in node.args[0].value or "\\" in node.args[0].value)
+            and not has_rule0_ok(lines, node.lineno)
+        ):
+            unsafe_path_strips.append({"file": rel_posix, "line": node.lineno, "chars": node.args[0].value})
+
     if in_strict_src and r0.check_magic_numbers_in_diff:
         magic_numbers, unguarded_env_casts = _scan_magic_numbers_and_env_casts(
             tree,
@@ -906,6 +921,7 @@ def scan_python_file(
         "runtime_airgap": runtime_airgap,
         "inline_vocabs": inline_vocabs,
         "subprocess_timeouts": subprocess_timeouts,
+        "unsafe_path_strips": unsafe_path_strips,
         "magic_numbers": magic_numbers,
         "unguarded_env_casts": unguarded_env_casts,
     }

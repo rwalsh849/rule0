@@ -57,13 +57,16 @@ Whenever production is degraded or an explicit human override activates **iterat
 
 ---
 
-## 7. Pre-Release Zero-Context Cold Audit (Public Libraries & Developer Toolkits)
+## 7. Tiered Zero-Context Cold Audits (Pre-Merge Tier 1 & Pre-Release Tier 2)
 
-For shared libraries, CLIs, and developer toolkits consumed by external repositories, maintainers accumulate blind spots across incremental PRs. Before cutting any **minor or major release tag** (or any public release with behavioral/surface changes):
+Maintainers and implementing agents share a single mental model across code and self-authored tests, causing edge-case defects to accumulate silently across incremental PRs. Use a **3-tier risk-calibrated cadence**:
 
-1. **Dispatch a Fresh Cold-Context Audit Before Tagging:** Run a zero-backstory read-only subagent using [`skills/looking-for-trouble/SKILL.md`](../skills/looking-for-trouble/SKILL.md) and the repository's `docs/agents/DOMAIN_PROBES.md` against the release candidate branch — **before** tagging, not after.
-2. **Triage Every `P0`/`P1` Finding:** Fix release-blocking bugs or self-contradictions before cutting the tag, and file tracked issues for deferred items so nothing silently slips through.
-3. **Climb the 4-Rung Defense Ladder:** Promote every newly discovered static failure class (schema drift, workflow script injection, missing CLI entrypoints, version parity) into deterministic checks (`scripts/rule0_repo_checks.py` / `scripts/rule0_self_checks.py`) and every semantic class into `docs/agents/DOMAIN_PROBES.md` so the cold audit never has to rediscover the same class twice.
+- **Tier 0 — Routine PRs (~85% of PRs):** Docs, test-only changes, and small low-risk diffs below `rule0.cold_audit_min_prod_loc` with no boundary hotspots run `0` subagents (`rule0 verify` + `--mutate-diff`).
+- **Tier 1 — Risk-Triggered Pre-Merge Diff-Scoped Cold Audit (`rule0.cold_audit_policy: "advise" | "enforce"`, `#289`):** When `rule0 review-pack` detects high-blast-radius signals (added prod LOC >= threshold, new prod module, `cold_audit_trigger_globs`, new `# rule0-ok:` exemption, security/CI/hazard hotspot, or plugin trigger), dispatch a fresh zero-context read-only subagent using **Mode B** in [`skills/looking-for-trouble/SKILL.md`](../skills/looking-for-trouble/SKILL.md) over **only** `git diff <base>...HEAD`, `docs/agents/DOMAIN_PROBES.md`, and `sdid spec --context-for`, fix `P0`/`P1` before merge, and seal a commit- and diff-SHA-256-bound attestation via `rule0 review-pack --record-cold-audit <path>`.
+- **Tier 2 — Full Cross-Subsystem Pre-Release Cold Audit (Minor/Major Tags):** Before cutting any **minor or major release tag** (or any public release with behavioral/surface changes):
+  1. **Dispatch a Fresh Cold-Context Audit Before Tagging:** Run a zero-backstory read-only subagent using [`skills/looking-for-trouble/SKILL.md`](../skills/looking-for-trouble/SKILL.md) and the repository's `docs/agents/DOMAIN_PROBES.md` against the release candidate branch — **before** tagging, not after — focusing on cross-PR interactions, systemic drift, and clean-room spec rebuildability.
+  2. **Triage Every `P0`/`P1` Finding:** Fix release-blocking bugs or self-contradictions before cutting the tag, and file tracked issues for deferred items so nothing silently slips through.
+  3. **Climb the 4-Rung Defense Ladder:** Promote every newly discovered static failure class (e.g. `str.lstrip("./")` path corruption -> `rule0.check_unsafe_path_strip`, schema drift, workflow script injection, missing CLI entrypoints, version parity) into deterministic 0-token checks (`rule0/guard.py`, `scripts/rule0_repo_checks.py`, `scripts/rule0_self_checks.py`) and every semantic class into `docs/agents/DOMAIN_PROBES.md` so the cold audit never has to rediscover the same class twice.
 
 ---
 

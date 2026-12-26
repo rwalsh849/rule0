@@ -306,6 +306,36 @@
       },
       "description": "Pillar 3 — Proof of Evaluation (`rule0 ledger --compare --strict-env-match`, split_audit, and dirty-tree verification when benchmarks apply)."
     },
+    "cold_audit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "policy",
+        "triggered",
+        "triggers",
+        "added_prod_loc",
+        "new_prod_modules",
+        "attestation",
+        "ok",
+        "status",
+        "violations"
+      ],
+      "properties": {
+        "policy": { "type": "string", "enum": ["off", "advise", "enforce"] },
+        "triggered": { "type": "boolean" },
+        "triggers": { "type": "array", "items": { "type": "string" } },
+        "added_prod_loc": { "type": "integer", "minimum": 0 },
+        "new_prod_modules": { "type": "array", "items": { "type": "string" } },
+        "attestation": { "type": ["object", "null"] },
+        "ok": { "type": "boolean" },
+        "status": {
+          "type": "string",
+          "enum": ["NOT_APPLICABLE", "NOT_TRIGGERED", "ADVISED", "PASSED", "MISSING_ATTESTATION", "INVALID_ATTESTATION"]
+        },
+        "violations": { "type": "array", "items": { "type": "string" } }
+      },
+      "description": "Optional Tier-1 Risk-Triggered Pre-Merge Diff-Scoped Cold Audit evaluation & commit-bound attestation (#289)."
+    },
     "receipt_sha256": {
       "type": "string",
       "pattern": "^[0-9a-f]{64}$",

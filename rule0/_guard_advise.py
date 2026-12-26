@@ -220,6 +220,7 @@ def collect_ast_category_findings(
         "hardcoded_path": [],
         "runtime_airgap": [],
         "subprocess_timeout": [],
+        "unsafe_path_strip": [],
     }
 
     cache_enabled = bool(use_cache and r0.use_ast_cache)
@@ -313,6 +314,14 @@ def collect_ast_category_findings(
                     (
                         rel,
                         f"[SubprocessNoTimeout] {item['file']}:{item['line']} `{item.get('call', 'subprocess.run')}()` must specify an explicit finite `timeout=`",
+                    )
+                )
+        if r0.check_unsafe_path_strip:
+            for item in res.get("unsafe_path_strips", ()):
+                by_category["unsafe_path_strip"].append(
+                    (
+                        rel,
+                        f"[UnsafePathLstrip] {item['file']}:{item['line']} `.lstrip({item['chars']!r})` strips character sets and corrupts dot-directories; use `.removeprefix('./')` or `PurePosixPath`",
                     )
                 )
 
