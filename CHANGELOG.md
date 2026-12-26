@@ -2,6 +2,22 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
+## 1.6.1 (2026-12-26)
+
+Drop-in patch release fixing `IssueClaimGate` false positives on rebased branch force-pushes and accelerating diff micro-mutation testing with fail-fast runners, closest-test ordering, and a worker pool.
+
+### Fixed
+- **Exclude Already-Merged Remote/Base Commits in `IssueClaimGate` on Rebased Force-Pushes (`rule0/_guard_issue_claim.py`, `tests/test_issue_lifecycle.py` — PR #282, closes #280):**
+  - Updated `collect_unpushed_commit_messages()` so both the `pre-push` existing-branch range (`clean_remote..clean_ref`) and the `PreToolUse` upstream-tracking range (`@{u}..HEAD`) exclude `--remotes` whenever remote-tracking refs exist (and verified distinct local default/integration base refs in remote-less repos), preventing already-merged `origin/main` or `origin/integrate/train` commits referencing unrelated open multi-phase issues (`Refs #<N>`) from falsely blocking rebased feature-branch force-pushes while continuing to fail closed on unclaimed issues unique to the rebased branch.
+
+### Performance
+- **Fail-Fast Diff Micro-Mutation Runners, Closest-Test Ordering & Worker Pool (`rule0/_guard_test_mutation.py`, `rule0/test_audit.py`, `rule0/config.py`, `spec/schemas/rule0_config.schema.json`, `tests/test_test_audit_mutation.py` — PR #278):**
+  - Added fail-fast mutant execution (`-x` / `--failfast`), closest-test prioritization, and parallel worker-pool execution (`test_audit.mutation_workers`) to cut diff micro-mutation wall time without weakening mutant detection.
+
+### Upgrade Notes
+- **Drop-in patch release (`1.6.0` → `1.6.1`):** Zero breaking config, CLI, or schema changes.
+- Upgrade via `pip install -U "rule0==1.6.1" && rule0 sync --repo-root . --show-upgrade-notes` (or `pip install -U "rule0[sdid]==1.6.1" "rule0-sdid>=0.8.0"`, or `git -C .rule0 checkout v1.6.1`).
+
 ## 1.6.0 (2026-12-25)
 
 Single-repo Engineering Goodness Scorecard (`rule0 scorecard` + `Rule0Plugin.on_scorecard()`), job-level CI disaggregation & weekly scorecard digest workflow template, AST-aware pytest mutation test runner (`test_audit.runner`), and opt-in code-diff test enforcement (`test_audit.code_diff_test_policy`).
