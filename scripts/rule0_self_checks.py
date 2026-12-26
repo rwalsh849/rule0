@@ -691,7 +691,7 @@ def _check_config_schema_parity(root: Path, violations: List[str]) -> None:
                 f"[SelfCheckConfigSchema] {CONFIG_SCHEMA_RELPATH} missing object properties for '{section_name}'"
             )
             continue
-        expected_keys = {f.name for f in dataclasses.fields(section_cls)}
+        expected_keys = {f.name for f in dataclasses.fields(section_cls) if f.name != "extra"}
         actual_keys = set(sec_schema["properties"].keys())
         if expected_keys != actual_keys:
             missing = sorted(expected_keys - actual_keys)
@@ -1059,6 +1059,9 @@ WORKTREE_LOCAL_GITDIR_MARKER = "rule0-worktree-local-gitdir"
 _GIT_DIR_FLAG_RE = re.compile(r"(?:^|\s)--git-dir(?:\s|=|$)")
 _CONFIG_SECTION_CLASSES: Tuple[str, ...] = (
     "Rule0Config",
+    "QueueConfig",
+    "TrainConfig",
+    "WorktreeConfig",
     "TestAuditConfig",
 )
 
@@ -1105,7 +1108,7 @@ def _check_config_fields_consumed(
             if not isinstance(stmt, ast.AnnAssign) or not isinstance(stmt.target, ast.Name):
                 continue
             fname = stmt.target.id
-            if fname.startswith("_") or (node.name, fname) in CONSUMER_SCRIPT_CONFIG_FIELDS:
+            if fname.startswith("_") or fname == "extra" or (node.name, fname) in CONSUMER_SCRIPT_CONFIG_FIELDS:
                 continue
             if fname not in referenced_attrs:
                 violations.append(

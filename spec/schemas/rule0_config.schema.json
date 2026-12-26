@@ -198,29 +198,11 @@
     },
     "queue": {
       "type": "object",
-      "additionalProperties": false,
-      "description": "Issue tracker backend, area_labels, seam_files, and integration branch settings.",
+      "additionalProperties": true,
+      "description": "Core issue-claim & integration-branch settings (#286). Level-3 queue keys are owned by companion rule0-poweruser (plugins.poweruser or .agents/poweruser.json); top-level Level-3 keys remain accepted during the deprecation window.",
       "properties": {
         "tracker_backend": { "type": "string", "enum": ["github", "local", "custom"], "default": "github" },
-        "local_queue_relpath": { "type": "string", "default": ".agents/local_queue.jsonl" },
-        "tracker_module": { "type": ["string", "null"], "default": null },
-        "area_labels": {
-          "type": "object",
-          "additionalProperties": {
-            "type": "array",
-            "items": { "type": "string", "minLength": 1 }
-          },
-          "default": {}
-        },
-        "seam_files": { "type": "array", "items": { "type": "string" }, "default": [] },
-        "needed_context_choices": { "type": "array", "items": { "type": "string" }, "default": ["local_data", "gpu", "cloud_infra", "decision"] },
-        "bootstrap_commands": {
-          "type": "object",
-          "additionalProperties": { "type": "string", "minLength": 1 },
-          "default": {}
-        },
         "integration_branch": { "type": "string", "default": "integrate/train" },
-        "drift_cap_prs": { "type": "integer", "minimum": 1, "default": 15 },
         "enforce_issue_claim_on_push": {
           "type": "boolean",
           "default": false,
@@ -230,46 +212,19 @@
     },
     "train": {
       "type": "object",
-      "additionalProperties": false,
-      "description": "Rolling integration train branch, drift cap, and validation settings.",
+      "additionalProperties": true,
+      "description": "Core integration-train branch & worker verify mode (#286). Level-3 train keys are owned by companion rule0-poweruser (plugins.poweruser or .agents/poweruser.json); top-level Level-3 keys remain accepted during the deprecation window.",
       "properties": {
         "base_branch": { "type": "string", "default": "integrate/train" },
-        "drift_cap_prs": { "type": "integer", "minimum": 1, "default": 15 },
-        "compileall_targets": { "type": "array", "items": { "type": "string" }, "default": ["src", "scripts"] },
-        "pytest_extra_args": { "type": "array", "items": { "type": "string" }, "default": [] },
-        "pytest_env": {
-          "type": "object",
-          "additionalProperties": { "type": "string" },
-          "default": {}
-        },
-        "xdist_workers": { "type": "integer", "minimum": 0, "default": 0 },
-        "guard_script": { "type": ["string", "null"], "default": null },
-        "queue_script": { "type": ["string", "null"], "default": null },
-        "test_command": { "type": ["array", "null"], "items": { "type": "string" }, "default": null },
-        "extra_validation_commands": { "type": "array", "items": { "type": ["array", "string"] }, "default": [] },
-        "pr_refspec_template": { "type": "string", "default": "pull/{pr}/head" },
         "worker_verify_mode": { "type": "string", "enum": ["full", "targeted"], "default": "full" }
       }
     },
     "worktree": {
       "type": "object",
-      "additionalProperties": false,
-      "description": "Protected branches, sandbox markers, destructive cleanup safeguards, env_summary_keys, and optional harness_state_dir.",
+      "additionalProperties": true,
+      "description": "Core protected/default branch settings (#286). Level-3 worktree keys are owned by companion rule0-poweruser (plugins.poweruser or .agents/poweruser.json); top-level Level-3 keys remain accepted during the deprecation window.",
       "properties": {
         "protected_branches": { "type": "array", "items": { "type": "string" }, "default": ["main"] },
-        "safe_sandbox_entries": { "type": "array", "items": { "type": "string" }, "default": ["data", ".pytest_cache", ".env.local", "__pycache__"] },
-        "sandbox_marker_paths": { "type": "array", "items": { "type": "string" }, "default": [".env.local", "data/dev"] },
-        "reparse_unlink_relpaths": { "type": "array", "items": { "type": "string" }, "default": [] },
-        "build_purge_relpaths": { "type": "array", "items": { "type": "string" }, "default": [] },
-        "pre_clean_command": { "type": ["array", "null"], "items": { "type": "string" }, "default": null },
-        "extra_orphan_roots": { "type": "array", "items": { "type": "string" }, "default": [] },
-        "harness_state_dir": { "type": ["string", "null"], "default": null },
-        "env_summary_keys": { "type": "array", "items": { "type": "string" }, "default": [] },
-        "bootstrap_hint_posix": { "type": "string", "default": "" },
-        "bootstrap_hint_windows": { "type": "string", "default": "" },
-        "remote_sandbox_env_marker": { "type": ["string", "null"], "default": null },
-        "remote_sandbox_escalation_note": { "type": "string", "default": "" },
-        "auto_sync_fresh_worktree": { "type": "boolean", "default": false },
         "default_branch": { "type": ["string", "null"], "default": null }
       }
     },
