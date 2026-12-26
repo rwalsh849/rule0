@@ -399,6 +399,7 @@ class TestAuditConfig:
     runner: str = "auto"
     code_diff_test_policy: str = "off"
     code_diff_test_exempt_globs: Tuple[str, ...] = ()
+    mutation_workers: int = 1
     max_total_seconds: Optional[float] = None
     max_test_seconds: Optional[float] = None
     top_n: int = 10
@@ -595,6 +596,7 @@ _KNOWN_TEST_AUDIT_KEYS = frozenset(
         "runner",
         "code_diff_test_policy",
         "code_diff_test_exempt_globs",
+        "mutation_workers",
         "max_total_seconds",
         "max_test_seconds",
         "top_n",
@@ -1735,6 +1737,7 @@ def _parse_test_audit_section(raw: Mapping[str, Any]) -> TestAuditConfig:
         )
         if "code_diff_test_exempt_globs" in raw
         else defaults.code_diff_test_exempt_globs,
+        mutation_workers=_pos_int("mutation_workers", defaults.mutation_workers),
         max_total_seconds=_opt_pos_float("max_total_seconds"),
         max_test_seconds=_opt_pos_float("max_test_seconds"),
         top_n=_pos_int("top_n", defaults.top_n),

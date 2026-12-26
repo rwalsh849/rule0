@@ -988,6 +988,306 @@ class TestEndToEndSubprocessOverlayDualProfiles(unittest.TestCase):
             finally:
                 unregister_builtin_plugin_factory("stub_pytest_spec_270")
 
+    def test_fail_fast_flags_and_closest_test_first_ordering_issue_277(self) -> None:
+        import sys
+        from unittest import mock
+        from rule0 import _guard_test_mutation as gtm
+        from rule0.plugins import Rule0Plugin, register_builtin_plugin_factory, unregister_builtin_plugin_factory
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            _write_profile_a_config(root)
+            (root / "src" / "__init__.py").write_text("", encoding="utf-8")
+            (root / "src" / "_engine.py").write_text(
+                "def check_val(x: int) -> bool:\n    return x > 0\n",
+                encoding="utf-8",
+            )
+            (root / "src" / "facade.py").write_text(
+                "from src._engine import check_val\ndef run(x: int) -> bool:\n    return check_val(x)\n",
+                encoding="utf-8",
+            )
+            # Reverse-alphabetical names so pure alphabetical sorting would violate tier order:
+            # Tier 1a: diff_direct -> test_zzz_diff_direct.py
+            # Tier 1b: diff_transitive -> test_yyy_diff_trans.py
+            # Tier 2: convention -> test_engine.py
+            # Tier 3: untouched direct importer -> test_aaa_direct_untouched.py
+            # Tier 4: plugin spec target -> tests/verify_spec_engine.py::TestSpecEngine::test_spec
+            (root / "tests" / "test_aaa_direct_untouched.py").write_text(
+                "import unittest\nfrom src._engine import check_val\n"
+                "class TestAaa(unittest.TestCase):\n"
+                "    def test_a(self) -> None:\n"
+                "        self.assertTrue(check_val(1))\n",
+                encoding="utf-8",
+            )
+            (root / "tests" / "test_engine.py").write_text(
+                "import unittest\nfrom src._engine import check_val\n"
+                "class TestEngine(unittest.TestCase):\n"
+                "    def test_conv(self) -> None:\n"
+                "        self.assertTrue(check_val(2))\n",
+                encoding="utf-8",
+            )
+            (root / "tests" / "test_yyy_diff_trans.py").write_text(
+                "import unittest\nfrom src.facade import run\n"
+                "class TestTrans(unittest.TestCase):\n"
+                "    def test_t(self) -> None:\n"
+                "        self.assertTrue(run(3))\n",
+                encoding="utf-8",
+            )
+            (root / "tests" / "test_zzz_diff_direct.py").write_text(
+                "import unittest\nfrom src._engine import check_val\n"
+                "class TestDiffDirect(unittest.TestCase):\n"
+                "    def test_d(self) -> None:\n"
+                "        self.assertTrue(check_val(4))\n",
+                encoding="utf-8",
+            )
+            (root / "tests" / "verify_spec_engine.py").write_text(
+                "import unittest\nfrom src._engine import check_val\n"
+                "class TestSpecEngine(unittest.TestCase):\n"
+                "    def test_spec(self) -> None:\n"
+                "        self.assertTrue(check_val(5))\n",
+                encoding="utf-8",
+            )
+            _init_git_repo(root)
+            _commit_all(root, "base ordering repo")
+            _git(root, "checkout", "-b", "feat/engine-order")
+            (root / "src" / "_engine.py").write_text(
+                "def check_val(x: int) -> bool:\n    return x >= 1\n",
+                encoding="utf-8",
+            )
+            # Modify only the diff_direct and diff_transitive tests in this PR
+            (root / "tests" / "test_zzz_diff_direct.py").write_text(
+                "import unittest\nfrom src._engine import check_val\n"
+                "class TestDiffDirect(unittest.TestCase):\n"
+                "    def test_d(self) -> None:\n"
+                "        self.assertTrue(check_val(1))\n",
+                encoding="utf-8",
+            )
+            (root / "tests" / "test_yyy_diff_trans.py").write_text(
+                "import unittest\nfrom src.facade import run\n"
+                "class TestTrans(unittest.TestCase):\n"
+                "    def test_t(self) -> None:\n"
+                "        self.assertTrue(run(1))\n",
+                encoding="utf-8",
+            )
+            _commit_all(root, "modify engine and diff tests")
+
+            class _StubSpec277(Rule0Plugin):
+                name = "stub_spec_277"
+
+                def on_discover_mutation_tests(self, repo_root, config, changed_files):
+                    if any(str(f).endswith("src/_engine.py") for f in changed_files):
+                        return ["tests/verify_spec_engine.py::TestSpecEngine::test_spec"]
+                    return []
+
+            register_builtin_plugin_factory("stub_spec_277", lambda _r, _c: _StubSpec277())
+            try:
+                cfg = load_config(root)
+                mb, _changed = collect_diff_changed_src_lines(root, base_ref="main", strict_src_dirs=("src",))
+
+                # 1. unittest auto-selection includes `-f` and strict 4-tier closest-first order
+                cmd_u, sel_u = select_mutation_test_command(
+                    root,
+                    rel_posix="src/_engine.py",
+                    merge_base=mb,
+                    cfg=cfg,
+                    test_dirs=("tests",),
+                )
+                self.assertEqual(sel_u, "spec_and_convention")
+                self.assertEqual(cmd_u[:5], [sys.executable, "-B", "-m", "unittest", "-f"])
+                self.assertEqual(
+                    cmd_u[5:],
+                    [
+                        "tests/test_zzz_diff_direct.py",
+                        "tests/test_yyy_diff_trans.py",
+                        "tests/test_engine.py",
+                        "tests/test_aaa_direct_untouched.py",
+                        "tests.verify_spec_engine.TestSpecEngine.test_spec",
+                    ],
+                )
+
+                # 2. pytest selection includes `-q -x` and preserves exact same 4-tier order
+                (root / ".agents" / "rule0.json").write_text(
+                    json.dumps(
+                        {
+                            "schema_version": "1.0",
+                            "rule0": {"scan_dirs": ["src", "scripts"], "strict_src_dirs": ["src"]},
+                            "test_audit": {"test_dirs": ["tests"], "runner": "pytest"},
+                        }
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+                cfg_pt = load_config(root)
+                with mock.patch.object(gtm, "_is_pytest_available", return_value=True):
+                    cmd_p, _sel_p = select_mutation_test_command(
+                        root,
+                        rel_posix="src/_engine.py",
+                        merge_base=mb,
+                        cfg=cfg_pt,
+                        test_dirs=("tests",),
+                    )
+                self.assertEqual(cmd_p[:6], [sys.executable, "-B", "-m", "pytest", "-q", "-x"])
+                self.assertEqual(
+                    cmd_p[6:],
+                    [
+                        "tests/test_zzz_diff_direct.py",
+                        "tests/test_yyy_diff_trans.py",
+                        "tests/test_engine.py",
+                        "tests/test_aaa_direct_untouched.py",
+                        "tests/verify_spec_engine.py::TestSpecEngine::test_spec",
+                    ],
+                )
+
+                # 3. unittest discover fallback also emits `-f`
+                cmd_disc, sel_disc = select_mutation_test_command(
+                    root,
+                    rel_posix="src/_engine.py",
+                    merge_base=mb,
+                    cfg=cfg,
+                    test_dirs=("tests",),
+                    explicit_pattern="test_nonexistent_*.py",
+                )
+                self.assertEqual(sel_disc, "explicit_pattern")
+                self.assertEqual(cmd_disc[:6], [sys.executable, "-B", "-m", "unittest", "discover", "-f"])
+
+                # 4. Explicit `--mutation-test-cmd` is NEVER mutated to inject `-x` or `-f`
+                custom = [sys.executable, "-m", "pytest", "tests/test_engine.py"]
+                cmd_exp, sel_exp = select_mutation_test_command(
+                    root,
+                    rel_posix="src/_engine.py",
+                    merge_base=mb,
+                    cfg=cfg,
+                    test_dirs=("tests",),
+                    explicit_cmd=custom,
+                )
+                self.assertEqual(sel_exp, "explicit_cmd")
+                self.assertEqual(cmd_exp, custom)
+                self.assertNotIn("-x", cmd_exp)
+                self.assertNotIn("-f", cmd_exp)
+            finally:
+                unregister_builtin_plugin_factory("stub_spec_277")
+
+    def test_parallel_mutation_workers_deterministic_parity_and_validation_issue_277(self) -> None:
+        import threading
+        from rule0.config import ConfigError
+
+        # Profile B monorepo layout with multiple mutants (some killed, some surviving)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            _write_profile_b_config(root)
+            (root / "backend" / "rules").mkdir(parents=True, exist_ok=True)
+            (root / "backend" / "__init__.py").write_text("", encoding="utf-8")
+            (root / "backend" / "rules" / "__init__.py").write_text("", encoding="utf-8")
+            (root / "backend" / "rules" / "gate.py").write_text(
+                "def check(a: int, b: int) -> bool:\n    return False\n",
+                encoding="utf-8",
+            )
+            (root / "backend" / "tests" / "test_gate.py").write_text(
+                "import unittest\nfrom backend.rules.gate import check\n"
+                "class TestGate(unittest.TestCase):\n"
+                "    def test_check(self) -> None:\n"
+                "        self.assertTrue(check(10, 5))\n"
+                "        self.assertFalse(check(0, 5))\n",
+                encoding="utf-8",
+            )
+            _init_git_repo(root)
+            _commit_all(root, "base parallel monorepo")
+            _git(root, "checkout", "-b", "feat/parallel-guards")
+            (root / "backend" / "rules" / "gate.py").write_text(
+                "def check(a: int, b: int) -> bool:\n"
+                "    if a > 0 and b >= 1:\n"
+                "        return True\n"
+                "    return False\n",
+                encoding="utf-8",
+            )
+            _commit_all(root, "add multi-guard check")
+
+            # 1. End-to-end real subprocess parity: workers=1 vs workers=2 produce identical ordered output
+            rep_seq = audit_diff_mutations(root, base_ref="main", mutation_workers=1)
+            rep_par = audit_diff_mutations(root, base_ref="main", mutation_workers=2)
+            self.assertEqual(rep_par["total_evaluated"], rep_seq["total_evaluated"])
+            self.assertGreaterEqual(rep_par["total_evaluated"], 4)
+            self.assertEqual(rep_par["killed"], rep_seq["killed"])
+            self.assertEqual(rep_par["survived"], rep_seq["survived"])
+            self.assertEqual(rep_par["score"], rep_seq["score"])
+            self.assertEqual(rep_par["survivors"], rep_seq["survivors"])
+            seq_sig = [(m["path"], m["line"], m["col"], m["kind"], m["operator_to"], m["status"]) for m in rep_seq["mutants"]]
+            par_sig = [(m["path"], m["line"], m["col"], m["kind"], m["operator_to"], m["status"]) for m in rep_par["mutants"]]
+            self.assertEqual(par_sig, seq_sig)
+            self.assertEqual(_git(root, "status", "--porcelain").strip(), "")
+
+            # 2. Prove workers=2 genuinely runs mutants in parallel with distinct isolated temp overlays
+            barrier = threading.Barrier(2, timeout=2.0)
+            seen_overlay_files: list[str] = []
+            lock = threading.Lock()
+            barrier_crossed = False
+
+            def _concurrent_runner(cmd, cwd, env, timeout_s):
+                nonlocal barrier_crossed
+                mut_file = env.get("RULE0_MUTATION_FILE", "")
+                if mut_file:
+                    with lock:
+                        seen_overlay_files.append(mut_file)
+                        idx = len(seen_overlay_files)
+                    if idx <= 2:
+                        barrier.wait()
+                        barrier_crossed = True
+                    return subprocess.CompletedProcess(list(cmd), 1, stdout="", stderr="")
+                return subprocess.CompletedProcess(list(cmd), 0, stdout="", stderr="")
+
+            rep_conc = audit_diff_mutations(
+                root,
+                base_ref="main",
+                max_mutants=2,
+                mutation_workers=2,
+                runner_fn=_concurrent_runner,
+            )
+            self.assertTrue(barrier_crossed)
+            self.assertEqual(len(seen_overlay_files), 2)
+            self.assertEqual(len(set(seen_overlay_files)), 2)
+            self.assertEqual(rep_conc["killed"], 2)
+
+            # 3. Config `test_audit.mutation_workers` and CLI `--mutation-workers` wiring
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "rule0": {"scan_dirs": ["backend"], "strict_src_dirs": ["backend"]},
+                        "test_audit": {"test_dirs": ["backend/tests"], "mutation_workers": 2},
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            cfg_w2 = load_config(root)
+            self.assertEqual(cfg_w2.test_audit.mutation_workers, 2)
+            rc_cli, out_cli, err_cli = _run_cli(
+                ["--repo-root", str(root), "--mutate-diff", "--base-ref", "main", "--mutation-workers", "2", "--json"]
+            )
+            self.assertEqual(rc_cli, 0, err_cli or out_cli)
+            ms_cli = json.loads(out_cli)["mutation_summary"]
+            self.assertEqual(ms_cli["killed"], rep_seq["killed"])
+            self.assertEqual(ms_cli["survived"], rep_seq["survived"])
+
+            # 4. Negative fail-closed validation on invalid `mutation_workers` (API, CLI, config)
+            with self.assertRaisesRegex(ValueError, "--mutation-workers"):
+                audit_diff_mutations(root, base_ref="main", mutation_workers=0)
+            with self.assertRaisesRegex(ValueError, "--mutation-workers"):
+                audit_diff_mutations(root, base_ref="main", mutation_workers=True)
+
+            rc_bad, _out_bad, err_bad = _run_cli(
+                ["--repo-root", str(root), "--mutate-diff", "--base-ref", "main", "--mutation-workers", "0"]
+            )
+            self.assertEqual(rc_bad, 1)
+            self.assertIn("--mutation-workers", err_bad)
+
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps({"schema_version": "1.0", "test_audit": {"mutation_workers": 0}}) + "\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(ConfigError):
+                load_config(root)
+
 
 if __name__ == "__main__":
     unittest.main()
