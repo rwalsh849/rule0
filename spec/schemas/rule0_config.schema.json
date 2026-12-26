@@ -331,6 +331,7 @@
         "runner": { "type": "string", "enum": ["auto", "unittest", "pytest"], "default": "auto" },
         "code_diff_test_policy": { "type": "string", "enum": ["off", "advise", "enforce"], "default": "off" },
         "code_diff_test_exempt_globs": { "type": "array", "items": { "type": "string" }, "default": [] },
+        "mutation_workers": { "type": "integer", "minimum": 1, "default": 1 },
         "max_total_seconds": { "type": ["number", "null"], "exclusiveMinimum": 0, "default": null },
         "max_test_seconds": { "type": ["number", "null"], "exclusiveMinimum": 0, "default": null },
         "top_n": { "type": "integer", "minimum": 1, "default": 10 },

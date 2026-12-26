@@ -775,6 +775,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Fail-closed minimum mutation score ratio (0.0..1.0) required under --mutate-diff",
     )
     parser.add_argument(
+        "--mutation-workers",
+        type=int,
+        default=None,
+        help="Parallel worker threads for isolated mutant execution under --mutate-diff (default: test_audit.mutation_workers or 1)",
+    )
+    parser.add_argument(
         "--mutation-test-cmd",
         type=str,
         default=None,
@@ -1056,6 +1062,7 @@ def _execute_cli_audit(
             max_mutants=args.max_mutants,
             mutant_timeout_s=args.mutant_timeout_s,
             min_mutation_score=args.min_mutation_score,
+            mutation_workers=args.mutation_workers,
         )
         mutation_violations = list(mutation_report["violations"])
         if not mutation_report["ok"]:

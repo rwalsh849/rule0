@@ -21,6 +21,7 @@ Implements fast, inner-loop PR diff micro-mutation (`rule0/test_audit.py --mutat
 from __future__ import annotations
 
 import ast
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import fnmatch
 import importlib.util
@@ -933,7 +934,7 @@ def _build_runner_command(
     target_specs: Sequence[Tuple[str, Tuple[str, ...], str, str]],
     ast_cache: Dict[str, Dict[str, Any]],
 ) -> List[str]:
-    """Build either `python -B -m pytest -q ...` or `python -B -m unittest ...` fail-closed (`#270`)."""
+    """Build fail-fast `python -B -m pytest -q -x ...` or `python -B -m unittest -f ...` (`#270`, `#277`)."""
     pref = str(runner_pref or "auto").strip().lower()
     pytest_only = [
         p_arg
@@ -949,7 +950,7 @@ def _build_runner_command(
                 f"test_audit.runner='pytest' is configured, but 'pytest' is not installed in {sys.executable}. "
                 "Install pytest or pass --mutation-test-cmd."
             )
-        return [sys.executable, "-B", "-m", "pytest", "-q", *pytest_args]
+        return [sys.executable, "-B", "-m", "pytest", "-q", "-x", *pytest_args]
 
     if pref == "unittest":
         if pytest_only:
@@ -959,7 +960,7 @@ def _build_runner_command(
                 "(bare pytest functions crash unittest with TypeError or execute 0 tests). "
                 "Set test_audit.runner='auto' or 'pytest', install pytest, or pass --mutation-test-cmd."
             )
-        return [sys.executable, "-B", "-m", "unittest", *unittest_args]
+        return [sys.executable, "-B", "-m", "unittest", "-f", *unittest_args]
 
     # Default `auto`: choose pytest whenever any selected target uses pytest functions/classes/fixtures
     if pytest_only:
@@ -969,9 +970,9 @@ def _build_runner_command(
                 f"Pytest-style mutation test target(s) detected ({sample}), but 'pytest' is not installed in "
                 f"{sys.executable}. Install pytest, configure test_audit.runner, or pass --mutation-test-cmd."
             )
-        return [sys.executable, "-B", "-m", "pytest", "-q", *pytest_args]
+        return [sys.executable, "-B", "-m", "pytest", "-q", "-x", *pytest_args]
 
-    return [sys.executable, "-B", "-m", "unittest", *unittest_args]
+    return [sys.executable, "-B", "-m", "unittest", "-f", *unittest_args]
 
 
 def select_mutation_test_command(
@@ -1022,6 +1023,7 @@ def select_mutation_test_command(
             "-m",
             "unittest",
             "discover",
+            "-f",
             "-s",
             existing_test_dirs[0],
             "-p",
@@ -1098,7 +1100,8 @@ def select_mutation_test_command(
 
     convention_files: Set[str] = set()
     direct_import_files: Set[str] = set()
-    diff_import_files: Set[str] = set()
+    diff_direct_import_files: Set[str] = set()
+    diff_transitive_import_files: Set[str] = set()
     transitive_import_files: Set[str] = set()
     test_imports_cache: Dict[str, Set[str]] = {}
 
@@ -1120,11 +1123,11 @@ def select_mutation_test_command(
         if _file_imports_any_target(t_imps, direct_mod_names):
             direct_import_files.add(t_rel)
             if t_rel in diff_changed_tests:
-                diff_import_files.add(t_rel)
+                diff_direct_import_files.add(t_rel)
         elif _file_imports_any_target(t_imps, transitive_mod_names):
             transitive_import_files.add(t_rel)
             if t_rel in diff_changed_tests:
-                diff_import_files.add(t_rel)
+                diff_transitive_import_files.add(t_rel)
 
     spec_specs = _collect_spec_linked_target_specs(
         root,
@@ -1135,18 +1138,38 @@ def select_mutation_test_command(
         test_imports_cache=test_imports_cache,
     )
 
-    whole_files: Set[str] = set(convention_files) | set(diff_import_files)
-    # Include direct importers unless convention/diff tests already target the module specifically
-    if not whole_files and direct_import_files:
-        whole_files.update(direct_import_files)
-    elif stem.startswith("_") and direct_import_files:
-        whole_files.update(direct_import_files)
+    # Order closest/fastest killing tests first (`#277`):
+    # 1. diff_import_files (PR-modified tests directly then transitively importing the module)
+    # 2. convention_files (test_<stem>.py)
+    # 3. direct_import_files (when included)
+    # 4. spec_specs / transitive_import_files
+    diff_import_files = diff_direct_import_files | diff_transitive_import_files
+    include_direct = (not (convention_files or diff_import_files) and bool(direct_import_files)) or (
+        stem.startswith("_") and bool(direct_import_files)
+    )
+    include_transitive = not (convention_files or diff_import_files or include_direct or spec_specs) and bool(
+        transitive_import_files
+    )
 
-    if not whole_files and not spec_specs and transitive_import_files:
-        whole_files.update(transitive_import_files)
+    ordered_whole_files: List[str] = []
+    whole_files: Set[str] = set()
 
-    final_specs: List[Tuple[str, Tuple[str, ...], str, str]] = [(fp, (), fp, fp) for fp in sorted(whole_files)]
-    seen_pytest_args: Set[str] = set(whole_files)
+    def _add_whole_tier(tier_files: Set[str]) -> None:
+        for fp in sorted(tier_files):
+            if fp not in whole_files:
+                whole_files.add(fp)
+                ordered_whole_files.append(fp)
+
+    _add_whole_tier(diff_direct_import_files)
+    _add_whole_tier(diff_transitive_import_files)
+    _add_whole_tier(convention_files)
+    if include_direct:
+        _add_whole_tier(direct_import_files)
+    if include_transitive:
+        _add_whole_tier(transitive_import_files)
+
+    final_specs: List[Tuple[str, Tuple[str, ...], str, str]] = [(fp, (), fp, fp) for fp in ordered_whole_files]
+    seen_pytest_args: Set[str] = set(ordered_whole_files)
     for s_file_rel, s_nparts, s_unit_arg, s_pytest_arg in spec_specs:
         if s_file_rel in whole_files:
             continue
@@ -1175,6 +1198,7 @@ def select_mutation_test_command(
             "-m",
             "unittest",
             "discover",
+            "-f",
             "-s",
             existing_test_dirs[0],
             "-p",
@@ -1184,7 +1208,7 @@ def select_mutation_test_command(
         ], "unittest_discover"
 
     if all_test_files:
-        return [sys.executable, "-B", "-m", "unittest", *all_test_files], "unittest_discover"
+        return [sys.executable, "-B", "-m", "unittest", "-f", *all_test_files], "unittest_discover"
 
     return [
         sys.executable,
@@ -1192,6 +1216,7 @@ def select_mutation_test_command(
         "-m",
         "unittest",
         "discover",
+        "-f",
         "-s",
         existing_test_dirs[0],
         "-p",
@@ -1371,11 +1396,15 @@ def audit_diff_mutations(
     max_mutants: int = DEFAULT_MAX_MUTANTS,
     mutant_timeout_s: Optional[float] = None,
     min_mutation_score: Optional[float] = None,
+    mutation_workers: Optional[int] = None,
     runner_fn: Optional[MutantRunnerFn] = None,
 ) -> Dict[str, Any]:
     """Run diff-scoped pure-stdlib AST micro-mutation inside an isolated overlay (`DEC-014`)."""
     root = Path(repo_root).resolve()
     cfg = config if config is not None else load_config(root)
+    eff_workers = cfg.test_audit.mutation_workers if mutation_workers is None else mutation_workers
+    if isinstance(eff_workers, bool) or not isinstance(eff_workers, int) or eff_workers < 1:
+        raise ValueError(f"--mutation-workers must be an integer >= 1, got {eff_workers!r}")
 
     if isinstance(max_mutants, bool) or not isinstance(max_mutants, int) or max_mutants < 1:
         raise ValueError(f"--max-mutants must be an integer >= 1, got {max_mutants!r}")
@@ -1530,9 +1559,46 @@ def audit_diff_mutations(
 
     ordered_results: Dict[int, Tuple[Dict[str, Any], Optional[Dict[str, Any]]]] = {}
 
-    for rel_posix, indexed_cands in candidates_by_file.items():
-        cmd_key, _sel_src = file_to_cmd[rel_posix]
-        _base_sec, eff_timeout = cmd_baseline_timing[cmd_key]
+    def _eval_single_mutant(
+        cmd_key: Tuple[str, ...],
+        eff_timeout: float,
+        mutant_env: Mapping[str, str],
+        cand: MutantCandidate,
+    ) -> Tuple[str, Dict[str, Any], Optional[Dict[str, Any]]]:
+        m_t0 = time.perf_counter()
+        try:
+            proc = runner(cmd_key, root, mutant_env, eff_timeout)
+            m_elapsed = max(0.0, time.perf_counter() - m_t0)
+            if proc.returncode != 0:
+                rec = cand.to_public_dict(
+                    status="killed",
+                    duration_seconds=m_elapsed,
+                    returncode=proc.returncode,
+                )
+                return "killed", rec, None
+            rec = cand.to_public_dict(
+                status="survived",
+                duration_seconds=m_elapsed,
+                returncode=0,
+            )
+            return "survived", rec, cand.to_public_dict()
+        except subprocess.TimeoutExpired:
+            m_elapsed = max(eff_timeout, time.perf_counter() - m_t0)
+            rec = cand.to_public_dict(
+                status="timeout_killed",
+                duration_seconds=m_elapsed,
+                returncode=None,
+            )
+            return "timeout_killed", rec, None
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise ValueError(f"Failed executing mutant test command {' '.join(cmd_key)}: {exc}") from exc
+
+    def _run_mutant_isolated(
+        rel_posix: str,
+        cmd_key: Tuple[str, ...],
+        eff_timeout: float,
+        cand: MutantCandidate,
+    ) -> Tuple[str, Dict[str, Any], Optional[Dict[str, Any]]]:
         with tempfile.TemporaryDirectory(prefix="rule0-mutate-") as tmp_dir:
             overlay_root = Path(tmp_dir).resolve()
             overlay_target = _prepare_overlay_skeleton(root, overlay_root, rel_posix)
@@ -1545,42 +1611,54 @@ def audit_diff_mutations(
                 rel_posix=rel_posix,
                 overlay_target=overlay_target,
             )
+            overlay_target.write_text(cand.mutated_source, encoding="utf-8")
+            return _eval_single_mutant(cmd_key, eff_timeout, mutant_env, cand)
 
-            for order_idx, cand in indexed_cands:
-                overlay_target.write_text(cand.mutated_source, encoding="utf-8")
-                m_t0 = time.perf_counter()
-                try:
-                    proc = runner(cmd_key, root, mutant_env, eff_timeout)
-                    m_elapsed = max(0.0, time.perf_counter() - m_t0)
-                    if proc.returncode != 0:
-                        killed += 1
-                        rec = cand.to_public_dict(
-                            status="killed",
-                            duration_seconds=m_elapsed,
-                            returncode=proc.returncode,
-                        )
-                        ordered_results[order_idx] = (rec, None)
-                    else:
-                        survived += 1
-                        rec = cand.to_public_dict(
-                            status="survived",
-                            duration_seconds=m_elapsed,
-                            returncode=0,
-                        )
-                        surv_rec = cand.to_public_dict()
-                        ordered_results[order_idx] = (rec, surv_rec)
-                except subprocess.TimeoutExpired:
-                    m_elapsed = max(eff_timeout, time.perf_counter() - m_t0)
+    if eff_workers > 1 and total_evaluated > 1:
+        with ThreadPoolExecutor(max_workers=min(eff_workers, total_evaluated)) as pool:
+            futs: List[Tuple[int, Any]] = []
+            for order_idx, cand in enumerate(evaluated_candidates):
+                cmd_key, _sel_src = file_to_cmd[cand.path]
+                _base_sec, eff_timeout = cmd_baseline_timing[cmd_key]
+                futs.append((order_idx, pool.submit(_run_mutant_isolated, cand.path, cmd_key, eff_timeout, cand)))
+            for order_idx, fut in futs:
+                outcome, rec, surv_rec = fut.result()
+                if outcome == "timeout_killed":
                     timed_out += 1
                     killed += 1
-                    rec = cand.to_public_dict(
-                        status="timeout_killed",
-                        duration_seconds=m_elapsed,
-                        returncode=None,
-                    )
-                    ordered_results[order_idx] = (rec, None)
-                except (OSError, subprocess.SubprocessError) as exc:
-                    raise ValueError(f"Failed executing mutant test command {' '.join(cmd_key)}: {exc}") from exc
+                elif outcome == "killed":
+                    killed += 1
+                else:
+                    survived += 1
+                ordered_results[order_idx] = (rec, surv_rec)
+    else:
+        for rel_posix, indexed_cands in candidates_by_file.items():
+            cmd_key, _sel_src = file_to_cmd[rel_posix]
+            _base_sec, eff_timeout = cmd_baseline_timing[cmd_key]
+            with tempfile.TemporaryDirectory(prefix="rule0-mutate-") as tmp_dir:
+                overlay_root = Path(tmp_dir).resolve()
+                overlay_target = _prepare_overlay_skeleton(root, overlay_root, rel_posix)
+                if overlay_target.is_symlink() or overlay_root not in overlay_target.resolve().parents:
+                    raise ValueError(f"Refusing unsafe overlay target outside temp directory: {overlay_target}")
+                mutant_env = _build_overlay_env(
+                    root,
+                    overlay_root,
+                    cfg.rule0.strict_src_dirs,
+                    rel_posix=rel_posix,
+                    overlay_target=overlay_target,
+                )
+
+                for order_idx, cand in indexed_cands:
+                    overlay_target.write_text(cand.mutated_source, encoding="utf-8")
+                    outcome, rec, surv_rec = _eval_single_mutant(cmd_key, eff_timeout, mutant_env, cand)
+                    if outcome == "timeout_killed":
+                        timed_out += 1
+                        killed += 1
+                    elif outcome == "killed":
+                        killed += 1
+                    else:
+                        survived += 1
+                    ordered_results[order_idx] = (rec, surv_rec)
 
     for idx in range(total_evaluated):
         m_rec, s_rec = ordered_results[idx]
