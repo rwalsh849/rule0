@@ -52,7 +52,7 @@ rule0 guard --repo-root . --advise --json
 python3 .rule0/rule0/guard.py --repo-root . --advise --json
 ```
 
-Present at most **3 high-signal, repo-specific** opt-in recommendations (e.g., tightening burned-down `ratchet_caps` or `spec.unspecd_node_cap` via `sdid_unspecd_graph_nodes`, enabling `check_dockerignore_airgap`, wiring `extra_check_commands` for non-Python code, or slimming a bloated `AGENTS.md`). **Never** auto-enable new gates without explicit human sign-off.
+Present **all** available opt-in recommendations — both every item emitted by `rule0 guard --advise --json` (already sorted in deterministic priority order) and any newly introduced opt-in capabilities from intermediate `### Upgrade Notes` or companion plugins (`rule0-sdid`, `rule0-poweruser`) — in priority order (`high` → `medium` → `low`) with one-line rationale and enablement hints (e.g., tightening burned-down `ratchet_caps` or `spec.unspecd_node_cap`, enabling `check_unsafe_path_strip` / `cold_audit_policy` / `check_dockerignore_airgap`, tuning `test_audit.mutation_workers`, wiring `extra_check_commands`, migrating legacy top-level Level-3 keys under `plugins.poweruser`, or slimming bloated `AGENTS.md` / `SPEC_INDEX.md`). **Never** auto-enable new gates without explicit human sign-off.
 
 ---
 
@@ -64,4 +64,4 @@ rule0 verify --repo-root . --no-cache
 # or with a .rule0 submodule:
 python3 .rule0/rule0/cli.py verify --repo-root . --no-cache
 ```
-Present the migration diff, at most 3 `--advise` options, and the 1-line `VERIFY [OK]: ...` summary for human review before committing.
+Present the migration diff, all available opt-in `--advise` and `### Upgrade Notes` options in priority order, and the 1-line `VERIFY [OK]: ...` summary for human review before committing.
