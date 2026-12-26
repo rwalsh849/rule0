@@ -2,6 +2,25 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
+## 2.1.1 (2026-12-26)
+
+Drop-in patch release fixing `enforcement/github-actions/rule0-review-pack.yml` under `cold_audit_policy: "enforce"` (`#295`) and enhancing `rule0 guard --advise` + `skills/upgrade-rule0/SKILL.md` to surface all applicable disabled opt-in capabilities in deterministic priority order (`#294`).
+
+### Fixed
+- **PR-Body Cold-Audit Attestation Extraction & Detached `PR_HEAD_SHA` Evaluation in `rule0-review-pack.yml` (`enforcement/github-actions/rule0-review-pack.yml`, `rule0/_review_cold_audit.py`, `rule0/review_pack.py`, `tests/test_pre_merge_cold_audit.py` — PR #296, closes #295):**
+  - Updated `rule0-review-pack.yml` to fetch the PR body and create the detached `$PR_HEAD_SHA` worktree upfront (avoiding GitHub Actions' synthetic `refs/pull/<N>/merge` commit), extract any embedded `cold_audit.attestation` from the PR-body receipt and pass `--cold-audit-attestation`, and capture exit codes so `$GITHUB_STEP_SUMMARY` and sticky PR comments always surface failure details (`MISSING_ATTESTATION`, `[ColdAuditStale]`, tamper errors) before failing closed.
+  - Added `normalize_base_ref_branch()` (`main` ↔ `origin/main`) in `rule0/_review_cold_audit.py` and `rule0/review_pack.py` so attestations and receipts sealed locally against `main` verify cleanly in CI against `origin/main` while still requiring exact `git_head_sha`, `merge_base_sha`, `diff_sha256`, and branch-name parity.
+
+### Added
+- **Priority-Ordered Complete Opt-In Discovery in `--advise` & `upgrade-rule0` (`rule0/_guard_advise.py`, `rule0/guard.py`, `skills/upgrade-rule0/SKILL.md`, `tests/test_guard.py` — PR #297, closes #294):**
+  - Removed the `"at most 3"` cap in `skills/upgrade-rule0/SKILL.md` (Steps 3 & 4) so upgrade workflows present all applicable opt-in capabilities in priority order without auto-enabling gates.
+  - Added repo-signal-gated advisories for `unsafe_path_strip_guard` (`rule0.check_unsafe_path_strip`), `pre_merge_cold_audit` (`rule0.cold_audit_policy`), `test_audit_mutation_workers` (`test_audit.mutation_workers`), and `poweruser_config_migration` (legacy top-level `queue`/`train`/`worktree` keys → `plugins.poweruser`), attached explicit `priority` (`"high"` | `"medium"` | `"low"`) + `priority_rank` metadata across core and `Rule0Plugin.on_advise()` recommendations, and sorted deterministically by `(priority_rank, level, id)`.
+
+### Upgrade Notes
+- **Drop-in patch release (`2.1.0` → `2.1.1`):** Zero breaking CLI, config, or schema changes.
+- Consumers using `cold_audit_policy: "enforce"` with a local copy of `enforcement/github-actions/rule0-review-pack.yml` should refresh it from `v2.1.1` (or reference `v2.1.1`).
+- Upgrade via `pip install -U "rule0==2.1.1" && rule0 sync --repo-root . --show-upgrade-notes` (or `git -C .rule0 fetch --tags && git -C .rule0 checkout v2.1.1`). Pair with `rule0-sdid==0.9.1` and `rule0-poweruser==0.2.0`.
+
 ## 2.1.0 (2026-12-26)
 
 Opt-in risk-triggered pre-merge Diff-Scoped Cold Audit with commit-bound attestations (`#289`), 0-token `[UnsafePathLstrip]` AST guard, thinned plugin-owned Level-3 config (`#286`), trimmed `< 8 KB` Level-1 `README.md` front door (`#285`), and Pre-Release Zero-Context Cold-Audit hardening.
