@@ -716,6 +716,115 @@ class TestPrePushAndPreToolUseIssueClaimGate(unittest.TestCase):
             self.assertEqual(len(w_loc), 1)
             self.assertIn("tracker_backend='local'", w_loc[0])
 
+    def test_rebased_force_push_excludes_already_merged_origin_base_commits_dual_profile(self) -> None:
+        """Regression test for issue #280 across Profile A (origin/main) and Profile B (origin/integrate/train)."""
+        for profile, base_branch, target_dir in (
+            ("profile_a", "main", "src"),
+            ("profile_b", "integrate/train", "backend"),
+        ):
+            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as td:
+                tmp = Path(td).resolve()
+                bare = tmp / "origin.git"
+                _git(tmp, "init", "--bare", str(bare))
+
+                root = tmp / "repo"
+                root.mkdir()
+                _init_git_repo(root, branch="main")
+                (root / ".agents").mkdir()
+                (root / ".agents" / "rule0.json").write_text(
+                    json.dumps(
+                        {
+                            "github_repo": "acme/demo",
+                            "queue": {
+                                "enforce_issue_claim_on_push": True,
+                                "integration_branch": "integrate/train",
+                            },
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                (root / target_dir).mkdir(parents=True, exist_ok=True)
+                (root / target_dir / "base.py").write_text("X = 1\n", encoding="utf-8")
+                _git(root, "add", ".")
+                _git(root, "commit", "-m", "chore: initial config")
+                _git(root, "remote", "add", "origin", str(bare))
+                _git(root, "push", "-u", "origin", "main")
+                if base_branch != "main":
+                    _git(root, "checkout", "-b", base_branch)
+                    _git(root, "push", "-u", "origin", base_branch)
+
+                cfg = load_config(root)
+
+                # 1. Create feature branch for #1005 and push initial commit to origin
+                _git(root, "checkout", "-b", "feat/feature-1005")
+                (root / target_dir / "feat_1005.py").write_text("V = 1\n", encoding="utf-8")
+                _git(root, "add", ".")
+                _git(root, "commit", "-m", "feat: implement part A (Refs #1005)")
+                _git(root, "push", "-u", "origin", "feat/feature-1005")
+                old_remote_sha = _git(root, "rev-parse", "HEAD").stdout.strip()
+
+                # 2. Unrelated multi-phase issue #1016 merges into origin/<base_branch>
+                #    (stays open without pr-open:* / in-progress:* claim label)
+                _git(root, "checkout", base_branch)
+                (root / target_dir / "other_1016.py").write_text("Y = 2\n", encoding="utf-8")
+                _git(root, "add", ".")
+                _git(root, "commit", "-m", "feat: phase 2 milestone (Refs #1016)")
+                _git(root, "push", "origin", base_branch)
+
+                # 3. Rebase feat/feature-1005 onto updated origin/<base_branch>
+                _git(root, "checkout", "feat/feature-1005")
+                _git(root, "rebase", f"origin/{base_branch}")
+                rebased_sha = _git(root, "rev-parse", "HEAD").stdout.strip()
+                self.assertNotEqual(rebased_sha, old_remote_sha)
+
+                queried: List[int] = []
+
+                def fetcher_1005_claimed_1016_unclaimed(
+                    num: int, _slug: str
+                ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+                    queried.append(num)
+                    if num == 1005:
+                        return {"state": "OPEN", "labels": [{"name": "pr-open:local"}]}, None
+                    # #1016 (merged on origin base) is still open without active claim label
+                    return {"state": "OPEN", "labels": [{"name": "greenlit:local"}]}, None
+
+                # Pre-push stdin force-push: MUST NOT scan #1016 from origin/<base_branch>
+                v_pre, w_pre = audit_pre_push_stdin(
+                    root,
+                    f"refs/heads/feat/feature-1005 {rebased_sha} refs/heads/feat/feature-1005 {old_remote_sha}\n",
+                    config=cfg,
+                    issue_fetcher=fetcher_1005_claimed_1016_unclaimed,
+                )
+                self.assertEqual(v_pre, [])
+                self.assertEqual(w_pre, [])
+                self.assertEqual(queried, [1005])
+
+                # PreToolUse (upstream @{u} path without remote_sha): MUST ALSO exclude #1016
+                queried.clear()
+                reason_pt, warns_pt = check_issue_claim_command_guard(
+                    "git push --force-with-lease origin feat/feature-1005",
+                    root,
+                    config=cfg,
+                    issue_fetcher=fetcher_1005_claimed_1016_unclaimed,
+                )
+                self.assertIsNone(reason_pt)
+                self.assertEqual(warns_pt, [])
+                self.assertEqual(queried, [1005])
+
+                # Negative / fail-closed check: an unclaimed issue #1005 on the rebased branch STILL blocks!
+                def fetcher_all_unclaimed(num: int, _slug: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+                    return {"state": "OPEN", "labels": [{"name": "greenlit:local"}]}, None
+
+                v_fail, _ = audit_pre_push_stdin(
+                    root,
+                    f"refs/heads/feat/feature-1005 {rebased_sha} refs/heads/feat/feature-1005 {old_remote_sha}\n",
+                    config=cfg,
+                    issue_fetcher=fetcher_all_unclaimed,
+                )
+                self.assertEqual(len(v_fail), 1)
+                self.assertIn("#1005", v_fail[0])
+                self.assertNotIn("#1016", v_fail[0])
+
 
 class TestServerSideIssueLifecycle(unittest.TestCase):
     def test_pr_issue_sync_fails_closed_before_mutation_and_is_idempotent(self) -> None:

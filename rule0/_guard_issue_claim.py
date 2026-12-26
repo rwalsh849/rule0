@@ -249,6 +249,46 @@ def _run_git_ro(repo_root: Path, args: Sequence[str], *, timeout: float = 10.0) 
         return None
 
 
+def _collect_local_base_exclusions(
+    repo_root: Path,
+    *,
+    clean_ref: str,
+    default_branch: Optional[str] = None,
+    integration_branch: Optional[str] = None,
+) -> List[str]:
+    """Return verified existing base refs (default / integration) distinct from ``clean_ref``."""
+    candidates: List[str] = []
+    if integration_branch:
+        ib = integration_branch.strip().removeprefix("origin/").removeprefix("refs/heads/").strip()
+        if ib:
+            candidates.append(f"origin/{ib}")
+            candidates.append(ib)
+    up_default = resolve_upstream_default_ref(repo_root, default_branch=default_branch)
+    if up_default:
+        candidates.append(up_default)
+        candidates.append(up_default.removeprefix("origin/"))
+    for fb in ("main", "master"):
+        if fb not in candidates:
+            candidates.append(fb)
+
+    ref_chk = _run_git_ro(repo_root, ["rev-parse", "--verify", f"{clean_ref}^{{commit}}"], timeout=5.0)
+    ref_sha = ref_chk.stdout.strip() if (ref_chk is not None and ref_chk.returncode == 0) else ""
+
+    verified: List[str] = []
+    seen: Set[str] = set()
+    for cand in candidates:
+        if not cand or cand in seen or cand == clean_ref:
+            continue
+        chk = _run_git_ro(repo_root, ["rev-parse", "--verify", f"{cand}^{{commit}}"], timeout=5.0)
+        if chk is not None and chk.returncode == 0:
+            cand_sha = chk.stdout.strip()
+            if ref_sha and cand_sha == ref_sha:
+                continue
+            seen.add(cand)
+            verified.append(cand)
+    return verified
+
+
 def collect_unpushed_commit_messages(
     repo_root: Path,
     *,
@@ -257,46 +297,57 @@ def collect_unpushed_commit_messages(
     default_branch: Optional[str] = None,
     integration_branch: Optional[str] = None,
 ) -> List[str]:
-    """Return unpushed commit messages reachable from ``ref``."""
+    """Return unpushed commit messages reachable from ``ref``, excluding already-merged remote/base commits."""
     clean_ref = str(ref or "HEAD").strip() or "HEAD"
     if clean_ref == "@":
         clean_ref = "HEAD"
     log_args: Optional[List[str]] = None
 
+    rem_refs = _run_git_ro(repo_root, ["for-each-ref", "--format=%(refname)", "refs/remotes"], timeout=5.0)
+    has_remotes = rem_refs is not None and rem_refs.returncode == 0 and bool(rem_refs.stdout.strip())
+
     clean_remote = str(remote_sha or "").strip()
     if clean_remote and clean_remote != ZERO_SHA:
         chk_rem = _run_git_ro(repo_root, ["rev-parse", "--verify", f"{clean_remote}^{{commit}}"], timeout=5.0)
         if chk_rem is not None and chk_rem.returncode == 0:
-            log_args = ["log", "--format=%B%x1e", f"{clean_remote}..{clean_ref}"]
+            if has_remotes:
+                log_args = ["log", "--format=%B%x1e", clean_ref, "--not", clean_remote, "--remotes"]
+            else:
+                base_excls = _collect_local_base_exclusions(
+                    repo_root,
+                    clean_ref=clean_ref,
+                    default_branch=default_branch,
+                    integration_branch=integration_branch,
+                )
+                log_args = ["log", "--format=%B%x1e", clean_ref, "--not", clean_remote, *base_excls]
 
     if log_args is None and clean_ref == "HEAD":
         up = _run_git_ro(repo_root, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], timeout=5.0)
         if up is not None and up.returncode == 0 and up.stdout.strip():
-            log_args = ["log", "--format=%B%x1e", f"{up.stdout.strip()}..HEAD"]
+            up_ref = up.stdout.strip()
+            if has_remotes:
+                log_args = ["log", "--format=%B%x1e", "HEAD", "--not", up_ref, "--remotes"]
+            else:
+                base_excls = _collect_local_base_exclusions(
+                    repo_root,
+                    clean_ref="HEAD",
+                    default_branch=default_branch,
+                    integration_branch=integration_branch,
+                )
+                log_args = ["log", "--format=%B%x1e", "HEAD", "--not", up_ref, *base_excls]
+
+    if log_args is None and has_remotes:
+        log_args = ["log", "--format=%B%x1e", clean_ref, "--not", "--remotes"]
 
     if log_args is None:
-        rem = _run_git_ro(repo_root, ["for-each-ref", "--format=%(refname)", "refs/remotes/origin"], timeout=5.0)
-        if rem is not None and rem.returncode == 0 and rem.stdout.strip():
-            log_args = ["log", "--format=%B%x1e", clean_ref, "--not", "--remotes=origin"]
-
-    if log_args is None:
-        base_candidates: List[str] = []
-        if integration_branch:
-            ib = integration_branch.strip().removeprefix("origin/").removeprefix("refs/heads/").strip()
-            if ib:
-                base_candidates.append(ib)
-        up_default = resolve_upstream_default_ref(repo_root, default_branch=default_branch)
-        if up_default:
-            base_candidates.append(up_default)
-            base_candidates.append(up_default.removeprefix("origin/"))
-        for fb in ("main", "master"):
-            if fb not in base_candidates:
-                base_candidates.append(fb)
-        for cand in base_candidates:
-            chk = _run_git_ro(repo_root, ["rev-parse", "--verify", f"{cand}^{{commit}}"], timeout=5.0)
-            if chk is not None and chk.returncode == 0:
-                log_args = ["log", "--format=%B%x1e", f"{cand}..{clean_ref}"]
-                break
+        base_excls = _collect_local_base_exclusions(
+            repo_root,
+            clean_ref=clean_ref,
+            default_branch=default_branch,
+            integration_branch=integration_branch,
+        )
+        if base_excls:
+            log_args = ["log", "--format=%B%x1e", f"{base_excls[0]}..{clean_ref}"]
 
     if log_args is None:
         return []
