@@ -40,6 +40,15 @@ def _reject_non_finite(const_str: str) -> Any:
     raise ValueError(f"Non-finite JSON constant forbidden in cold-audit attestation: {const_str!r}")
 
 
+def normalize_base_ref_branch(ref: str) -> str:
+    """Normalize local/remote ref spellings (`main`, `origin/main`, `refs/heads/main`, `refs/remotes/origin/main`)."""
+    s = str(ref or "").strip()
+    for prefix in ("refs/remotes/origin/", "refs/heads/", "origin/"):
+        if s.startswith(prefix):
+            return s[len(prefix) :]
+    return s
+
+
 def compute_cold_audit_attestation_sha256(payload: Mapping[str, Any]) -> str:
     """Compute canonical unkeyed SHA-256 over attestation fields excluding `attestation_sha256`."""
     body = {k: v for k, v in payload.items() if k != "attestation_sha256"}
@@ -123,7 +132,9 @@ def validate_cold_audit_attestation(
     rec_base_ref = attestation.get("base_ref")
     if not isinstance(rec_base_ref, str) or not rec_base_ref.strip():
         errors.append("[ColdAuditAttestationInvalid] base_ref must be a non-empty string")
-    elif expected_base_ref is not None and rec_base_ref.strip() != expected_base_ref.strip():
+    elif expected_base_ref is not None and normalize_base_ref_branch(rec_base_ref) != normalize_base_ref_branch(
+        expected_base_ref
+    ):
         errors.append(
             f"[ColdAuditStale] Attestation base_ref ({rec_base_ref!r}) does not match live base_ref ({expected_base_ref!r})"
         )

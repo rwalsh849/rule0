@@ -426,6 +426,173 @@ class TestPreMergeColdAuditDualProfile(unittest.TestCase):
             self.assertEqual(rc_tr, 1)
             self.assertIn("[ColdAuditTrackedPath]", err_tr)
 
+    def test_review_pack_workflow_pr_body_attestation_and_detached_head_enforce(self) -> None:
+        """Issue #295: verify rule0-review-pack.yml extracts PR-body attestation and evaluates PR_HEAD_SHA worktree."""
+        from rule0._review_render import extract_receipt_payload_from_text
+
+        wf_path = Path(__file__).resolve().parent.parent / "enforcement" / "github-actions" / "rule0-review-pack.yml"
+        wf_text = wf_path.read_text(encoding="utf-8")
+        # Workflow fetches PR body, creates detached PR_HEAD_SHA worktree upfront, extracts attestation, and never aborts before summary
+        self.assertIn("git worktree add --detach \"$WT_DIR\" \"$PR_HEAD_SHA\"", wf_text)
+        self.assertIn("--cold-audit-attestation \"$ATT_FILE\"", wf_text)
+        self.assertIn("REVIEW_RC=0", wf_text)
+        self.assertIn("cat \"$LIVE_RECEIPT\" >> \"$GITHUB_STEP_SUMMARY\"", wf_text)
+        self.assertLess(
+            wf_text.index("git worktree add --detach \"$WT_DIR\" \"$PR_HEAD_SHA\""),
+            wf_text.index("--output \"$LIVE_RECEIPT\""),
+        )
+        self.assertLess(
+            wf_text.index("pr_cold_audit_attestation.json"),
+            wf_text.index("--output \"$LIVE_RECEIPT\""),
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve() / "repo"
+            root.mkdir()
+            (root / ".agents").mkdir()
+            (root / "src").mkdir()
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "repo_name": "wf-enforce-295",
+                        "rule0": {
+                            "scan_dirs": ["src"],
+                            "strict_src_dirs": ["src"],
+                            "cold_audit_policy": "enforce",
+                            "cold_audit_min_prod_loc": 200,
+                        },
+                        "worktree": {"default_branch": "main"},
+                    },
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            (root / "src" / "base.py").write_text("BASE = 1\n", encoding="utf-8")
+            _init_repo(root)
+            _commit_all(root, "base commit")
+            # Create origin/main ref mirroring CI remote-tracking ref
+            base_sha = _git(root, "rev-parse", "HEAD").strip()
+            _git(root, "update-ref", "refs/remotes/origin/main", base_sha)
+
+            # Create PR branch introducing a new production module (triggers enforce cold audit)
+            _git(root, "checkout", "-b", "feat/new-mod")
+            (root / "src" / "feature.py").write_text("def run() -> int:\n    return 42\n", encoding="utf-8")
+            _commit_all(root, "add new feature module")
+            pr_head_sha = _git(root, "rev-parse", "HEAD").strip()
+
+            # Developer seals attestation locally against `main` and generates embedded PR-body receipt
+            att_local = root / ".git" / "cold_audit_attestation.json"
+            rc_seal, _o1, e1 = _run_rp_cli(
+                [
+                    "--repo-root",
+                    str(root),
+                    "--base-ref",
+                    "main",
+                    "--record-cold-audit",
+                    str(att_local),
+                    "--p0-findings",
+                    "0",
+                    "--p1-findings",
+                    "0",
+                    "--auditor-notes",
+                    "Diff-scoped cold audit passed",
+                ]
+            )
+            self.assertEqual(rc_seal, 0, e1)
+            pr_body_md = Path(td).resolve() / "pr_body.md"
+            rc_gen, _o2, e2 = _run_rp_cli(
+                [
+                    "--repo-root",
+                    str(root),
+                    "--base-ref",
+                    "main",
+                    "--cold-audit-attestation",
+                    str(att_local),
+                    "--output",
+                    str(pr_body_md),
+                ]
+            )
+            self.assertEqual(rc_gen, 0, e2)
+            att_local.unlink()
+
+            # Advance main and create a synthetic GitHub Actions merge commit (HEAD != PR_HEAD_SHA)
+            _git(root, "checkout", "main")
+            (root / "README.md").write_text("# Main advanced\n", encoding="utf-8")
+            _commit_all(root, "advance main")
+            adv_sha = _git(root, "rev-parse", "HEAD").strip()
+            _git(root, "update-ref", "refs/remotes/origin/main", adv_sha)
+            _git(root, "checkout", "--detach", adv_sha)
+            _git(root, "merge", "--no-ff", pr_head_sha, "-m", "Synthetic refs/pull/1/merge")
+
+            # Extract embedded attestation from PR body exactly as rule0-review-pack.yml does
+            extracted_payload = extract_receipt_payload_from_text(pr_body_md.read_text(encoding="utf-8"))
+            self.assertIsNotNone(extracted_payload)
+            extracted_att = Path(td).resolve() / "extracted_att.json"
+            extracted_att.write_text(
+                json.dumps(extracted_payload["cold_audit"]["attestation"], indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+
+            # 1. Evaluating on synthetic merge commit fails closed (git_head_sha mismatch -> [ColdAuditStale])
+            merge_out = Path(td).resolve() / "merge_receipt.md"
+            rc_merge, _om, _em = _run_rp_cli(
+                [
+                    "--repo-root",
+                    str(root),
+                    "--base-ref",
+                    "origin/main",
+                    "--cold-audit-attestation",
+                    str(extracted_att),
+                    "--output",
+                    str(merge_out),
+                ]
+            )
+            self.assertEqual(rc_merge, 1)
+            self.assertIn("[ColdAuditStale]", merge_out.read_text(encoding="utf-8"))
+
+            # 2. Evaluating on detached PR_HEAD_SHA worktree against origin/main PASSES (both live & --verify-receipt!)
+            wt_dir = Path(td).resolve() / "pr_head_wt"
+            _git(root, "worktree", "add", "--detach", str(wt_dir), pr_head_sha)
+            try:
+                live_out = Path(td).resolve() / "live_pr_receipt.md"
+                rc_live, _ol, el = _run_rp_cli(
+                    [
+                        "--repo-root",
+                        str(wt_dir),
+                        "--base-ref",
+                        "origin/main",
+                        "--cold-audit-attestation",
+                        str(extracted_att),
+                        "--output",
+                        str(live_out),
+                    ]
+                )
+                self.assertEqual(rc_live, 0, el)
+                self.assertIn("PASSED", live_out.read_text(encoding="utf-8"))
+
+                ver_ci = verify_review_receipt(wt_dir, pr_body_md, expected_base_ref="origin/main")
+                self.assertTrue(ver_ci["ok"], ver_ci["errors"])
+
+                # 3. Missing attestation fails closed (rc=1) AND still writes MISSING_ATTESTATION card for step summary
+                miss_out = Path(td).resolve() / "missing_att_receipt.md"
+                rc_miss, _omi, _emi = _run_rp_cli(
+                    [
+                        "--repo-root",
+                        str(wt_dir),
+                        "--base-ref",
+                        "origin/main",
+                        "--output",
+                        str(miss_out),
+                    ]
+                )
+                self.assertEqual(rc_miss, 1)
+                self.assertTrue(miss_out.is_file())
+                self.assertIn("MISSING_ATTESTATION", miss_out.read_text(encoding="utf-8"))
+            finally:
+                _git(root, "worktree", "remove", "--force", str(wt_dir))
+
 
 if __name__ == "__main__":
     unittest.main()

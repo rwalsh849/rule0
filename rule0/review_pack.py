@@ -41,6 +41,7 @@ from rule0._review_cold_audit import (
     build_cold_audit_attestation,
     evaluate_cold_audit_gate,
     load_cold_audit_attestation_file,
+    normalize_base_ref_branch,
     validate_cold_audit_attestation,
 )
 from rule0._review_pillars import (
@@ -781,13 +782,21 @@ def verify_review_receipt(
         )
 
     recorded_base_ref = str(receipt["base_ref"])
-    if expected_base_ref is not None and str(expected_base_ref).strip() != recorded_base_ref:
+    if expected_base_ref is not None and normalize_base_ref_branch(expected_base_ref) != normalize_base_ref_branch(
+        recorded_base_ref
+    ):
         errors.append(
             f"[ReceiptBaseRefMismatch] Receipt base_ref ({recorded_base_ref!r}) does not match "
             f"requested --base-ref ({str(expected_base_ref).strip()!r})"
         )
 
     live_mb, mb_err = resolve_merge_base_sha(root, recorded_base_ref)
+    if (
+        (mb_err is not None or live_mb is None)
+        and expected_base_ref is not None
+        and normalize_base_ref_branch(expected_base_ref) == normalize_base_ref_branch(recorded_base_ref)
+    ):
+        live_mb, mb_err = resolve_merge_base_sha(root, str(expected_base_ref).strip())
     if mb_err is not None or live_mb is None:
         errors.append(f"[ReceiptStaleMergeBase] {mb_err or f'Cannot resolve base_ref {recorded_base_ref!r}'}")
     elif live_mb.lower() != receipt["merge_base_sha"]:
