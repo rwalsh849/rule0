@@ -31,6 +31,7 @@ __all__ = [
     "run_plugin_advise",
     "run_plugin_assurance_brief",
     "run_plugin_checks",
+    "run_plugin_cold_audit_triggers",
     "run_plugin_diff_checks",
     "run_plugin_mutation_tests",
     "run_plugin_pre_tool_use",
@@ -138,6 +139,14 @@ class Rule0Plugin:
         context: Mapping[str, Any],
     ) -> Optional[Dict[str, Any]]:
         return None
+
+    def on_cold_audit_triggers(
+        self,
+        repo_root: Path,
+        config: ProjectConfig,
+        context: Mapping[str, Any],
+    ) -> List[str]:
+        return []
 
     def resolve_spec_cli(
         self,
@@ -569,6 +578,30 @@ def run_plugin_scorecard(
                 )
             results[plugin.name] = dict(res)
     return results
+
+
+def run_plugin_cold_audit_triggers(
+    repo_root: Path,
+    config: ProjectConfig,
+    context: Mapping[str, Any],
+    *,
+    plugins: Optional[Sequence[Rule0Plugin]] = None,
+) -> List[str]:
+    active = tuple(plugins) if plugins is not None else load_plugins(repo_root, config)
+    triggers: List[str] = []
+    for plugin in active:
+        raw = plugin.on_cold_audit_triggers(repo_root, config, context)
+        if not raw:
+            continue
+        if not isinstance(raw, (list, tuple)):
+            raise PluginLoadError(
+                f"[Rule0Plugin] Plugin {plugin.name!r} on_cold_audit_triggers returned non-sequence {type(raw).__name__}"
+            )
+        for item in raw:
+            clean = str(item or "").strip()
+            if clean:
+                triggers.append(f"plugin:{plugin.name}:{clean}")
+    return triggers
 
 
 def resolve_plugin_spec_cli(

@@ -96,6 +96,7 @@ DEFAULT_SPEC_SOURCE_EXTENSIONS: Tuple[str, ...] = (".py",)
 VALID_TRACKER_BACKENDS: Tuple[str, ...] = ("github", "local", "custom")
 VALID_SPEC_WORKFLOW_MODES: Tuple[str, ...] = ("iterative", "spec_first")
 VALID_COLD_AUDIT_SCOPES: Tuple[str, ...] = ("every_diff", "default_branch_and_train")
+VALID_COLD_AUDIT_POLICIES: Tuple[str, ...] = ("off", "advise", "enforce")
 VALID_WORKER_VERIFY_MODES: Tuple[str, ...] = ("full", "targeted")
 
 FRICTION_LOG_FILENAME = "rule0_friction.jsonl"
@@ -280,6 +281,10 @@ class Rule0Config:
     context_cold_reload_hint_min_count: int = 3
     cold_audit_scope: str = "every_diff"
     cold_audit_min_changed_lines: int = 0
+    cold_audit_policy: str = "off"
+    cold_audit_min_prod_loc: int = 200
+    cold_audit_trigger_globs: Tuple[str, ...] = ()
+    check_unsafe_path_strip: bool = False
     layer_gravity: Optional[LayerGravityConfig] = None
 
 
@@ -466,6 +471,10 @@ _KNOWN_RULE0_KEYS = frozenset(
         "context_cold_reload_hint_min_count",
         "cold_audit_scope",
         "cold_audit_min_changed_lines",
+        "cold_audit_policy",
+        "cold_audit_min_prod_loc",
+        "cold_audit_trigger_globs",
+        "check_unsafe_path_strip",
         "layer_gravity",
     }
 )
@@ -993,6 +1002,15 @@ def _parse_rule0_section(raw: Mapping[str, Any]) -> Rule0Config:
         raise ConfigError(
             f"Config field 'rule0.cold_audit_scope' must be one of {VALID_COLD_AUDIT_SCOPES}, got {cold_audit_scope!r}"
         )
+    cold_audit_policy = (
+        _require_str(raw["cold_audit_policy"], "rule0.cold_audit_policy")
+        if "cold_audit_policy" in raw
+        else defaults.cold_audit_policy
+    )
+    if cold_audit_policy not in VALID_COLD_AUDIT_POLICIES:
+        raise ConfigError(
+            f"Config field 'rule0.cold_audit_policy' must be one of {VALID_COLD_AUDIT_POLICIES}, got {cold_audit_policy!r}"
+        )
     return Rule0Config(
         scan_dirs=_require_str_tuple(raw["scan_dirs"], "rule0.scan_dirs")
         if "scan_dirs" in raw
@@ -1159,6 +1177,22 @@ def _parse_rule0_section(raw: Mapping[str, Any]) -> Rule0Config:
         )
         if "cold_audit_min_changed_lines" in raw
         else defaults.cold_audit_min_changed_lines,
+        cold_audit_policy=cold_audit_policy,
+        cold_audit_min_prod_loc=_require_int(
+            raw["cold_audit_min_prod_loc"], "rule0.cold_audit_min_prod_loc", minimum=1
+        )
+        if "cold_audit_min_prod_loc" in raw
+        else defaults.cold_audit_min_prod_loc,
+        cold_audit_trigger_globs=_require_str_tuple(
+            raw["cold_audit_trigger_globs"], "rule0.cold_audit_trigger_globs"
+        )
+        if "cold_audit_trigger_globs" in raw
+        else defaults.cold_audit_trigger_globs,
+        check_unsafe_path_strip=_require_bool(
+            raw["check_unsafe_path_strip"], "rule0.check_unsafe_path_strip"
+        )
+        if "check_unsafe_path_strip" in raw
+        else defaults.check_unsafe_path_strip,
         layer_gravity=_parse_layer_gravity(raw["layer_gravity"])
         if raw.get("layer_gravity") is not None
         else defaults.layer_gravity,

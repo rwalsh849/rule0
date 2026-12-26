@@ -19,7 +19,7 @@
 | `spec/schemas/issue_record.schema.json` | Normalized Issue Tracker Record (IssueRecord) | `object` | blocked_by, body, id, labels, state, title, url |
 | `spec/schemas/ledger_row.schema.json` | Experiment Ledger Row Record (ledger.jsonl) | `object` | code_diff_sha256, env_provenance, finding, git_branch, git_commit_sha, git_tree_dirty, hypothesis, metrics, model_artifact_sha256s, notes, outcome, params, phase, run_id, run_kind, schema_version, split_audit, status, suite, timestamp_utc, title |
 | `spec/schemas/locked_checkpoints.schema.json` | Locked Checkpoint Vault Manifest (locked_checkpoints.json) | `object` | locks, schema_version, suite |
-| `spec/schemas/review_receipt.schema.json` | Commit-Bound 3-Pillar PR Review Receipt (review_receipt) | `object` | attention_hotspots, base_ref, diff_sha256, git_head_sha, merge_base_sha, pillar_design, pillar_evaluation, pillar_testing, receipt_sha256, risk_reasons, risk_tier, schema_version |
+| `spec/schemas/review_receipt.schema.json` | Commit-Bound 3-Pillar PR Review Receipt (review_receipt) | `object` | attention_hotspots, base_ref, cold_audit, diff_sha256, git_head_sha, merge_base_sha, pillar_design, pillar_evaluation, pillar_testing, receipt_sha256, risk_reasons, risk_tier, schema_version |
 | `spec/schemas/rule0_config.schema.json` | Rule 0 Project Configuration Manifest (.agents/rule0.json) | `object` | github_repo, ledger, plugins, queue, repo_name, rule0, schema_version, spec, test_audit, train, venv_candidates, worktree |
 | `spec/schemas/sdid_ack.schema.json` | SDID No-Spec-Change Acknowledgement Manifest (spec/.sdid_ack.json) | `object` | diff_sha256, no_spec_change, nodes, rationale, source_fragments |
 | `spec/schemas/spec_graph.schema.json` | Compiled SDID Spec Graph Index (spec/spec_graph.json) | `object` | anti_specs, capabilities, contracts, coverage, decisions, hazards, nodes, pending_decisions, schema_version, schemas, spec_dir |
@@ -205,6 +205,7 @@
 | `issue` | `268` | CAP-001, CAP-008 | - |
 | `issue` | `270` | CAP-001, CAP-002 | - |
 | `issue` | `277` | CAP-001, CAP-002 | - |
+| `issue` | `289` | CAP-009 | - |
 | `issue` | `35` | CAP-002 | - |
 | `issue` | `38` | CAP-002 | - |
 | `issue` | `39` | CAP-002 | - |

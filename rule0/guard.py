@@ -712,6 +712,12 @@ def audit_diff_rule0_invariants(
                     violations.append(
                         f"[Diff SubprocessNoTimeout] {rel}:{item['line']} `{item.get('call', 'subprocess.run')}()` must specify an explicit finite `timeout=`"
                     )
+        if r0.check_unsafe_path_strip:
+            for item in res.get("unsafe_path_strips", ()):
+                if _is_touched(int(item["line"])):
+                    violations.append(
+                        f"[Diff UnsafePathLstrip] {rel}:{item['line']} `.lstrip({item['chars']!r})` strips character sets and corrupts dot-directories; use `.removeprefix('./')` or `PurePosixPath`"
+                    )
 
     if r0.layer_gravity is not None:
         violations.extend(audit_diff_layer_gravity(root, cfg, resolved_base=eff_base, staged=staged))

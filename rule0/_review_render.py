@@ -224,6 +224,42 @@ FALLBACK_REVIEW_RECEIPT_SCHEMA: Dict[str, Any] = {
                 "violations": {"type": "array", "items": {"type": "string"}},
             },
         },
+        "cold_audit": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": [
+                "policy",
+                "triggered",
+                "triggers",
+                "added_prod_loc",
+                "new_prod_modules",
+                "attestation",
+                "ok",
+                "status",
+                "violations",
+            ],
+            "properties": {
+                "policy": {"type": "string", "enum": ["off", "advise", "enforce"]},
+                "triggered": {"type": "boolean"},
+                "triggers": {"type": "array", "items": {"type": "string"}},
+                "added_prod_loc": {"type": "integer", "minimum": 0},
+                "new_prod_modules": {"type": "array", "items": {"type": "string"}},
+                "attestation": {"type": ["object", "null"]},
+                "ok": {"type": "boolean"},
+                "status": {
+                    "type": "string",
+                    "enum": [
+                        "NOT_APPLICABLE",
+                        "NOT_TRIGGERED",
+                        "ADVISED",
+                        "PASSED",
+                        "MISSING_ATTESTATION",
+                        "INVALID_ATTESTATION",
+                    ],
+                },
+                "violations": {"type": "array", "items": {"type": "string"}},
+            },
+        },
         "receipt_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
     },
 }
@@ -624,6 +660,29 @@ def render_review_receipt_markdown(receipt: Mapping[str, Any]) -> str:
                 f"capabilities_match=`{caps_match}`, artifacts_match=`{arts_match}`, runtime_code_match=`{code_match}`"
             )
     lines.extend(_render_violations_block(p3["violations"]))
+
+    cold_aud = receipt.get("cold_audit")
+    if isinstance(cold_aud, Mapping):
+        lines.extend(["", "### Pre-Merge Diff-Scoped Cold Audit (`#289`)", ""])
+        trig_txt = ", ".join(f"`{_md_escape(t)}`" for t in (cold_aud.get("triggers") or ())) or "none"
+        lines.append(
+            f"- **Policy / Status:** `{cold_aud.get('policy')}` / `{cold_aud.get('status')}` "
+            f"(ok=`{cold_aud.get('ok')}`, added_prod_loc=`{cold_aud.get('added_prod_loc', 0)}`)"
+        )
+        lines.append(f"- **Triggers:** {trig_txt}")
+        att = cold_aud.get("attestation")
+        if isinstance(att, Mapping):
+            lines.append(
+                f"- **Attestation:** `head={str(att.get('git_head_sha', ''))[:12]}`, "
+                f"`p0={att.get('findings_p0')}`, `p1={att.get('findings_p1')}`, "
+                f"`mode={_md_escape(att.get('auditor_mode', ''))}`"
+            )
+        elif cold_aud.get("status") == "ADVISED":
+            lines.append(
+                "- **Action Recommended:** Run Mode B in `skills/looking-for-trouble/SKILL.md` "
+                "(diff-scoped zero-context review) and seal via `rule0 review-pack --record-cold-audit <path>`."
+            )
+        lines.extend(_render_violations_block(cold_aud.get("violations") or ()))
 
     # Embedded canonical receipt footer
     canonical_pretty = json.dumps(receipt, indent=2, sort_keys=True, ensure_ascii=True, allow_nan=False)

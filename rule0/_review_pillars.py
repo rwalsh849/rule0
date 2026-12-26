@@ -213,6 +213,7 @@ def inspect_working_tree_dirty_entries(
     root: Path,
     *,
     ignore_untracked_relpath: Optional[str] = None,
+    ignore_untracked_relpaths: Sequence[str] = (),
 ) -> List[str]:
     """Return non-empty porcelain entries if the Git working tree has uncommitted or untracked changes."""
     proc = subprocess.run(
@@ -235,6 +236,10 @@ def inspect_working_tree_dirty_entries(
         detail = proc.stderr.decode("utf-8", errors="replace").strip()
         raise ValueError(f"[ReceiptGitError] git status failed in {root}: {detail}")
 
+    ignored_untracked: Set[str] = set(ignore_untracked_relpaths)
+    if ignore_untracked_relpath is not None:
+        ignored_untracked.add(ignore_untracked_relpath)
+
     tokens = proc.stdout.decode("utf-8", errors="replace").split("\x00")
     dirty: List[str] = []
     idx = 0
@@ -247,7 +252,7 @@ def inspect_working_tree_dirty_entries(
         rel_path = _norm_relpath(entry[3:])
         if status_xy[0] in ("R", "C") and idx < len(tokens):
             idx += 1
-        if ignore_untracked_relpath is not None and status_xy == "??" and rel_path == ignore_untracked_relpath:
+        if status_xy == "??" and rel_path in ignored_untracked:
             continue
         dirty.append(f"{status_xy} {rel_path}")
     return dirty

@@ -104,6 +104,10 @@
         "context_cold_reload_hint_min_count": { "type": "integer", "minimum": 0, "default": 3 },
         "cold_audit_scope": { "type": "string", "enum": ["every_diff", "default_branch_and_train"], "default": "every_diff" },
         "cold_audit_min_changed_lines": { "type": "integer", "minimum": 0, "default": 0 },
+        "cold_audit_policy": { "type": "string", "enum": ["off", "advise", "enforce"], "default": "off" },
+        "cold_audit_min_prod_loc": { "type": "integer", "minimum": 1, "default": 200 },
+        "cold_audit_trigger_globs": { "type": "array", "items": { "type": "string" }, "default": [] },
+        "check_unsafe_path_strip": { "type": "boolean", "default": false },
         "layer_gravity": {
           "type": ["object", "null"],
           "additionalProperties": false,
