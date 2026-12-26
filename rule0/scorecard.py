@@ -38,7 +38,7 @@ if __package__ in (None, ""):
 from rule0._guard_advise import build_process_drift_inventory, is_link_or_junction
 from rule0._guard_friction import build_friction_report
 from rule0._guard_layer_gravity import audit_repo_layer_gravity
-from rule0.config import ProjectConfig, load_config
+from rule0.config import ConfigError, ProjectConfig, load_config
 from rule0.plugins import PluginLoadError, Rule0Plugin, run_plugin_scorecard
 
 _PROD_CODE_RE = re.compile(r"\.(?:py|ts|tsx|js|jsx|mjs|cjs|rs|go|java|kt|cs|cpp|cc|c|h|hpp|rb|swift|sql|sh)$", re.I)
@@ -203,7 +203,7 @@ def _collect_git_hunk_commits(root: Path, *, max_lookback_days: int) -> List[Dic
             "--unified=0",
             "--no-renames",
             f"--since={max(90, max_lookback_days * 3)}.days.ago",
-            "--format=@@@%H|%ct|%an|%P|%s|||%b@@@ENDHDR",
+            "--format=@@@%H%x1f%ct%x1f%an%x1f%P%x1f%s%x1e%b@@@ENDHDR",
         ],
         timeout=45.0,
     )
@@ -224,7 +224,7 @@ def _collect_git_hunk_commits(root: Path, *, max_lookback_days: int) -> List[Dic
                 "--reverse",
                 "--unified=0",
                 "--no-renames",
-                "--format=@@@%H|%ct|%an|%P|%s|||%b@@@ENDHDR",
+                "--format=@@@%H%x1f%ct%x1f%an%x1f%P%x1f%s%x1e%b@@@ENDHDR",
             ],
             timeout=45.0,
         )
@@ -232,7 +232,7 @@ def _collect_git_hunk_commits(root: Path, *, max_lookback_days: int) -> List[Dic
             return []
 
     commits: List[Dict[str, Any]] = []
-    chunks = re.split(r"(?=^@@@[0-9a-f]{40}\|)", stdout, flags=re.M)
+    chunks = re.split(r"(?=^@@@[0-9a-f]{40}\x1f)", stdout, flags=re.M)
     for ch in chunks:
         if not ch.startswith("@@@"):
             continue
@@ -241,10 +241,10 @@ def _collect_git_hunk_commits(root: Path, *, max_lookback_days: int) -> List[Dic
             continue
         hdr = ch[3:end_idx]
         diff_body = ch[end_idx + len("@@@ENDHDR") :]
-        if "|||" not in hdr:
+        if "\x1e" not in hdr:
             continue
-        head_part, body = hdr.split("|||", 1)
-        parts = head_part.split("|", 4)
+        head_part, body = hdr.split("\x1e", 1)
+        parts = head_part.split("\x1f", 4)
         if len(parts) < 5:
             continue
         sha, ct_s, author, parents, subject = parts
@@ -442,7 +442,7 @@ def _scan_structural_snapshot(root: Path, skip_dirs: Set[str]) -> Dict[str, Any]
                 continue
             if rel.endswith(_IGNORE_EXTS):
                 continue
-            is_test = bool(_TEST_FILE_RE.search(rel))
+            is_test = bool(_TEST_FILE_RE.search(rel)) and bool(_PROD_CODE_RE.search(rel))
             is_prod = _is_prod_code(rel)
             if not is_test and not is_prod:
                 continue
@@ -752,13 +752,13 @@ def build_scorecard(
     now_ts = int(as_of_ts) if as_of_ts is not None else (
         max(int(c["ts"]) for c in commits) if commits else int(datetime.now(tz=timezone.utc).timestamp())
     )
+    # Exclude commits newer than explicit historical as_of_ts so future edits cannot leak into survival windows
+    commits = [c for c in commits if int(c["ts"]) <= now_ts]
     win_sec = window_days * 86400
     win_start = now_ts - win_sec
     prev_start = win_start - win_sec
 
-    hunk_stats = _compute_hunk_survival(commits)
-
-    # Optional GitHub enrichment
+    # Optional GitHub enrichment (run before hunk survival so PR-title refactors inform non_refactor_rewrite_pct)
     gh_info = (
         {"available": False, "reason": "offline mode requested"}
         if offline
@@ -775,6 +775,8 @@ def build_scorecard(
             c["is_fix"] = pt in ("fix", "revert")
             c["is_revert"] = pt == "revert" or bool(_REVERT_RE.search(pr_titles[pnum]))
             c["is_refactor"] = pt == "refactor" or bool(_REFACTOR_RE.search(pr_titles[pnum]))
+
+    hunk_stats = _compute_hunk_survival(commits)
 
     win_indices = [i for i, c in enumerate(commits) if win_start <= c["ts"] <= now_ts]
     prev_indices = [i for i, c in enumerate(commits) if prev_start <= c["ts"] < win_start]
@@ -1179,11 +1181,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parser.parse_args(list(argv) if argv is not None else None)
     if args.window_days < 1:
         parser.error("--window-days must be >= 1")
-    report = build_scorecard(
-        Path(args.repo_root).resolve(),
-        window_days=args.window_days,
-        offline=bool(args.offline),
-    )
+    try:
+        report = build_scorecard(
+            Path(args.repo_root).resolve(),
+            window_days=args.window_days,
+            offline=bool(args.offline),
+        )
+    except (ConfigError, ValueError) as exc:
+        sys.stderr.write(f"ERROR: {exc}\n")
+        return 2
     if args.json:
         print(json.dumps(report, indent=2, sort_keys=True))
     else:

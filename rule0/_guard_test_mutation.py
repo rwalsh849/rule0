@@ -692,9 +692,9 @@ def _is_pytest_available() -> bool:
 
 def _base_name_is_testcase(base: ast.expr) -> bool:
     if isinstance(base, ast.Name):
-        return base.id in ("TestCase", "IsolatedAsyncioTestCase")
+        return base.id in ("TestCase", "IsolatedAsyncioTestCase") or base.id.endswith("TestCase")
     if isinstance(base, ast.Attribute):
-        return base.attr in ("TestCase", "IsolatedAsyncioTestCase")
+        return base.attr in ("TestCase", "IsolatedAsyncioTestCase") or base.attr.endswith("TestCase")
     return False
 
 
@@ -714,15 +714,9 @@ def _decorator_is_pytest_mark(dec: ast.expr) -> bool:
 
 
 def _method_requires_pytest(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-    if any(_decorator_is_pytest_mark(d) for d in fn.decorator_list):
-        return True
-    # Methods on TestCase subclasses taking extra positional args beyond self/cls require pytest fixtures
-    args = fn.args
-    pos_args = list(args.posonlyargs) + list(args.args)
-    non_self = pos_args[1:] if pos_args and pos_args[0].arg in ("self", "cls") else pos_args
-    defaults_count = len(args.defaults)
-    required_extra = len(non_self) - defaults_count
-    return required_extra > 0
+    # unittest.TestCase subclasses cannot receive pytest fixture arguments; extra positional params
+    # on TestCase methods are standard `@unittest.mock.patch(...)` injected mocks, not pytest fixtures.
+    return any(_decorator_is_pytest_mark(d) for d in fn.decorator_list)
 
 
 def _inspect_test_file_ast(

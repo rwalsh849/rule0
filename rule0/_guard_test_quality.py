@@ -1987,9 +1987,32 @@ _TEST_FILENAME_RE = re.compile(
 _CODE_DIFF_RULE0_OK_RE = re.compile(r"(?:#|//)\s*rule0-ok\s*:\s*\S+", re.IGNORECASE)
 
 
+def _strip_dot_slash(raw: str) -> str:
+    s = str(raw or "").strip().replace("\\", "/")
+    while s.startswith("./"):
+        s = s[2:]
+    return s
+
+
+def _line_has_comment_rule0_ok(line: str, *, is_python: bool) -> bool:
+    """Return True only when a real comment (not a string literal) contains `# rule0-ok: <reason>` or `// rule0-ok: <reason>`."""
+    if is_python:
+        try:
+            for tok in tokenize.generate_tokens(io.StringIO(line).readline):
+                if tok.type == tokenize.COMMENT and _DIRECTIVE_RULE0_OK_RE.search(tok.string):
+                    return True
+            return False
+        except tokenize.TokenError:
+            # Partial single diff line (e.g., multiline string/paren): only accept trailing `# rule0-ok:` outside quotes
+            pass
+    # Strip quoted strings before scanning for `# rule0-ok:` or `// rule0-ok:`
+    stripped = re.sub(r"'(?:\\.|[^'\\])*'|\"(?:\\.|[^\"\\])*\"|`(?:\\.|[^`\\])*`", "", line)
+    return bool(_CODE_DIFF_RULE0_OK_RE.search(stripped))
+
+
 def _match_exempt_glob(rel_posix: str, pattern: str) -> bool:
-    norm_rel = rel_posix.replace("\\", "/").lstrip("./")
-    norm_pat = str(pattern or "").strip().replace("\\", "/").lstrip("./")
+    norm_rel = _strip_dot_slash(rel_posix)
+    norm_pat = _strip_dot_slash(pattern)
     if not norm_pat:
         return False
     if fnmatch.fnmatchcase(norm_rel, norm_pat):
@@ -2004,9 +2027,9 @@ def _match_exempt_glob(rel_posix: str, pattern: str) -> bool:
 
 
 def _is_under_dir_list(rel_posix: str, dirs: Sequence[str]) -> bool:
-    norm_rel = rel_posix.replace("\\", "/").lstrip("./")
+    norm_rel = _strip_dot_slash(rel_posix)
     for raw_d in dirs:
-        clean = str(raw_d or "").replace("\\", "/").strip("/")
+        clean = _strip_dot_slash(raw_d).rstrip("/")
         if not clean:
             continue
         if clean == "." or norm_rel == clean or norm_rel.startswith(clean + "/"):
@@ -2021,7 +2044,8 @@ def _file_has_code_diff_rule0_ok(
     base_ref: Optional[str],
     staged: bool,
 ) -> bool:
-    """Return True if a modified/added code file carries an explicit `# rule0-ok: <reason>` or `// rule0-ok: <reason>`."""
+    """Return True if a modified/added code file carries a real `# rule0-ok: <reason>` or `// rule0-ok: <reason>` comment."""
+    is_py = rel_posix.lower().endswith(".py")
     if staged:
         diff_args = ["diff", "--cached", "-U0", "--", rel_posix]
     elif base_ref:
@@ -2032,17 +2056,26 @@ def _file_has_code_diff_rule0_ok(
     if proc.returncode == 0 and proc.stdout:
         for line in proc.stdout.splitlines():
             if line.startswith("+") and not line.startswith("+++"):
-                if _CODE_DIFF_RULE0_OK_RE.search(line[1:]):
+                if _line_has_comment_rule0_ok(line[1:], is_python=is_py):
                     return True
-    # Also check top 5 lines of the file (covers newly created / untracked files or file-level refactor notes)
-    fp = (root / rel_posix).resolve()
-    if fp.is_file() and not fp.is_symlink():
-        try:
-            head_lines = fp.read_text(encoding="utf-8", errors="replace").splitlines()[:5]
-        except OSError:
-            head_lines = []
-        if any(_CODE_DIFF_RULE0_OK_RE.search(ln) for ln in head_lines):
-            return True
+
+    # Also check top 5 lines of the file (staged blob when staged=True; confined non-symlink disk file otherwise)
+    head_lines: List[str] = []
+    if staged:
+        blob = run_git(root, ["show", f":{rel_posix}"])
+        if blob.returncode == 0 and blob.stdout:
+            head_lines = blob.stdout.splitlines()[:5]
+    else:
+        raw_fp = root / rel_posix
+        if not raw_fp.is_symlink():
+            try:
+                resolved = raw_fp.resolve()
+                if resolved.is_relative_to(root) and resolved.is_file():
+                    head_lines = resolved.read_text(encoding="utf-8", errors="replace").splitlines()[:5]
+            except OSError:
+                head_lines = []
+    if any(_line_has_comment_rule0_ok(ln, is_python=is_py) for ln in head_lines):
+        return True
     return False
 
 
@@ -2060,36 +2093,42 @@ def find_untested_code_diff_files(
     test_dirs = cfg.test_audit.test_dirs
     code_dirs = tuple(dict.fromkeys([*cfg.rule0.scan_dirs, *cfg.rule0.strict_src_dirs]))
     exempt_globs = cfg.test_audit.code_diff_test_exempt_globs
-    spec_dir_clean = str(cfg.spec.spec_dir or "spec").replace("\\", "/").strip("/")
+    spec_dir_clean = _strip_dot_slash(cfg.spec.spec_dir or "spec").rstrip("/")
+
+    eff_base: Optional[str] = base_ref
+    if not staged and base_ref:
+        eff_base = resolve_git_merge_base(root, base_ref)
 
     touched_paths: List[str] = []
     if diff_entries is not None:
         for status, _old_p, new_p in diff_entries:
             if str(status or "").upper().startswith("D"):
                 continue
-            rel = str(new_p or "").strip().replace("\\", "/").lstrip("./")
+            rel = _strip_dot_slash(new_p)
             if rel:
                 touched_paths.append(rel)
     else:
         if staged:
             cmd = ["diff", "--cached", "--name-only", "--diff-filter=ACMR"]
-        elif base_ref:
-            cmd = ["diff", "--name-only", "--diff-filter=ACMR", base_ref]
+        elif eff_base:
+            cmd = ["diff", "--name-only", "--diff-filter=ACMR", eff_base]
         else:
             cmd = ["diff", "--name-only", "--diff-filter=ACMR", "HEAD"]
         proc = run_git(root, cmd)
-        if proc.returncode == 0:
-            for ln in proc.stdout.splitlines():
-                rel = ln.strip().replace("\\", "/").lstrip("./")
-                if rel:
-                    touched_paths.append(rel)
+        if proc.returncode != 0:
+            raise RuntimeError(f"git {' '.join(cmd)} failed: {(proc.stderr or proc.stdout).strip()}")
+        for ln in proc.stdout.splitlines():
+            rel = _strip_dot_slash(ln)
+            if rel:
+                touched_paths.append(rel)
         if not staged:
             untr = run_git(root, ["ls-files", "--others", "--exclude-standard"])
-            if untr.returncode == 0:
-                for ln in untr.stdout.splitlines():
-                    rel = ln.strip().replace("\\", "/").lstrip("./")
-                    if rel:
-                        touched_paths.append(rel)
+            if untr.returncode != 0:
+                raise RuntimeError(f"git ls-files failed: {(untr.stderr or untr.stdout).strip()}")
+            for ln in untr.stdout.splitlines():
+                rel = _strip_dot_slash(ln)
+                if rel:
+                    touched_paths.append(rel)
 
     dedup_paths = sorted(set(touched_paths))
     diff_test_files: List[str] = []
@@ -2111,7 +2150,7 @@ def find_untested_code_diff_files(
             continue
         if any(_match_exempt_glob(rel, pat) for pat in exempt_globs):
             continue
-        if _file_has_code_diff_rule0_ok(root, rel, base_ref=base_ref, staged=staged):
+        if _file_has_code_diff_rule0_ok(root, rel, base_ref=eff_base, staged=staged):
             continue
         governed_code_files.append(rel)
 

@@ -186,6 +186,18 @@ class TestCodeDiffTestPolicyDualProfile(unittest.TestCase):
             viols = guard.audit_diff_rule0_invariants(root, base_ref="main", config=cfg)
             self.assertTrue(any("[Diff MissingTests]" in v and "frontend/view.ts" in v for v in viols), viols)
 
+            # Cold-audit P1 regression: string-literal spoof MUST NOT bypass `enforce`
+            (root / "frontend" / "view.ts").write_text('export const msg = "// rule0-ok: spoofed";\n', encoding="utf-8")
+            viols_spoof = guard.audit_diff_rule0_invariants(root, base_ref="main", config=cfg)
+            self.assertTrue(any("[Diff MissingTests]" in v for v in viols_spoof), viols_spoof)
+
+            # Cold-audit P1 regression: --staged MUST inspect staged blob, not unstaged working-tree comment
+            _git(root, "add", "frontend/view.ts")
+            (root / "frontend" / "view.ts").write_text("// rule0-ok: unstaged bypass\nexport const x = 2;\n", encoding="utf-8")
+            viols_staged = guard.audit_diff_rule0_invariants(root, staged=True, config=cfg)
+            self.assertTrue(any("[Diff MissingTests]" in v for v in viols_staged), viols_staged)
+            _git(root, "reset", "HEAD", "--", "frontend/view.ts")
+
             # Inline `// rule0-ok: <reason>` escape hatch for pure constant/formatting refactor clears guard
             (root / "frontend" / "view.ts").write_text("export const x = 2; // rule0-ok: constant bump only\n", encoding="utf-8")
             self.assertEqual(guard.audit_diff_rule0_invariants(root, base_ref="main", config=cfg), [])
