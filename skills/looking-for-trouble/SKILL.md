@@ -32,7 +32,7 @@ python3 <rule0>/rule0/guard.py --repo-root . --list-data-swallowers <scan_dirs>
 
 ## Step 3 — Cold-Context Deep Domain Probes
 
-Dispatch a zero-backstory read-only review pass across the repository's configured source directories, `docs/agents/DOMAIN_PROBES.md`, and any newly harvested sibling failure classes from Step 1. Write any temporary audit scripts strictly outside the Git working tree.
+Dispatch a zero-backstory read-only review pass across the repository's configured source directories, `docs/agents/DOMAIN_PROBES.md`, and any newly harvested sibling failure classes from Step 1. Whenever the repository includes simulators, stateful test doubles, or safety/control/concurrency/boundary-envelope subsystems, run the 3-question **Test-Until-Failure & Harness-Honesty Audit Gate** (`standards/LOOKING_FOR_TROUBLE.md` §6 — negative harness calibration, constraint fidelity, and ledger-persisted failure thresholds). Write any temporary audit scripts strictly outside the Git working tree.
 
 ## Step 4 — Four-Bucket `P0`–`P2` Report, Defense-Loop Proposals & Approval Gate
 
@@ -57,7 +57,7 @@ Use Mode B **before merging** when `rule0 review-pack` reports `Cold-Audit: ADVI
    - The repository's `docs/agents/DOMAIN_PROBES.md` (if present),
    - Surgical `sdid spec --context-for <touched_files>` invariants (when SDID is installed).
    - Do **not** pass the implementing agent's chat transcript or rationalizations.
-2. **Adversarial Triage (`P0`/`P1` Only):** Hunt edge-case bugs, fail-open fallbacks, path/symlink/numeric/boundary hazards, and missing negative tests specifically introduced or exposed by the diff.
+2. **Adversarial Triage (`P0`/`P1` Only):** Hunt edge-case bugs, fail-open fallbacks, path/symlink/numeric/boundary hazards, and missing negative tests specifically introduced or exposed by the diff. When the diff touches simulators, harnesses, test doubles, or safety/control/boundary surfaces, also apply the 3-question Harness Honesty & Failure-Threshold check (`standards/LOOKING_FOR_TROUBLE.md` §6).
 3. **Fix Before Merge & Seal Commit-Bound Attestation:**
    - Fix every confirmed `P0`/`P1` finding on the PR branch first, re-run `rule0 verify`, and then seal the commit-bound attestation outside the git-tracked working tree (e.g. `.git/cold_audit_attestation.json` so `--verify-receipt` never trips `[ReceiptDirtyTree]`):
      ```bash

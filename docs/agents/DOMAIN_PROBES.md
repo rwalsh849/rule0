@@ -73,3 +73,9 @@
 - **Origin:** Pre-release zero-context cold audit for `v1.5.0` <!-- rule0-version-exempt -->.
 - **Read-only check & sibling surfaces:** Inspect `rule0/_guard_layer_gravity.py`, `rule0/config.py`, `rule0/_guard_ast.py`, and `rule0/guard.py` for C-style lexer edge cases, multiline import/handler scanning, comment-token-only exemption matching, `git -c diff.noprefix=false diff --no-renames`, `is_link_or_junction` confinement, and dot-preserving `./` prefix stripping.
 - **Fail criterion:** Any Rust lifetime/raw string or JS regex literal desyncs lexing, any multiline import/use or `git mv` silently bypasses diff checks, any string literal spoofs `rule0-ok:`, or `.lstrip("./")` strips leading dots from hidden directories.
+
+## Probe 13 — Test Harness Honesty & Boundary Failure-Threshold Verification
+- **Failure class:** Test harnesses, synthetic repo/hook builders, or plugin stubs silently normalizing, clamping, or absorbing invalid inputs that the System Under Test (SUT) must reject, or verifying only nominal happy-path points without negative calibration or boundary-stress inputs.
+- **Origin:** Issue #332 (`standards/RULE0.md` §7, `standards/LOOKING_FOR_TROUBLE.md` §6).
+- **Read-only check & sibling surfaces:** Inspect fixture builders, synthetic Git/hook harnesses, and plugin test doubles across `tests/test_guard.py`, `tests/test_review_pack.py`, `tests/test_plugins.py`, `tests/test_pre_merge_cold_audit.py`, and `tests/test_test_audit.py`.
+- **Fail criterion:** Any test harness pre-sanitizes or masks an illegal/boundary input before invoking the SUT, lacks a negative assertion proving the harness/check fails closed on bad input, or tests only nominal inputs on boundary-sensitive parsers/guards.
