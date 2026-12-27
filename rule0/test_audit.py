@@ -1175,7 +1175,16 @@ def _execute_cli_audit(
             ta_msgs.extend(budget_report["violations"])
         if not combined_ok:
             ta_msgs.append("[TestFailure]")
-        record_friction_event(root, source=infer_friction_source(), tool="test_audit", outcome="fail" if exit_code else "pass", messages=ta_msgs, default_code="TestAuditFailure", config=cfg)
+        ta_outcome = "fail" if exit_code else ("advisory" if ta_msgs else "pass")
+        record_friction_event(
+            root,
+            source=infer_friction_source(),
+            tool="test_audit",
+            outcome=ta_outcome,
+            messages=ta_msgs,
+            default_code="TestAuditFailure",
+            config=cfg,
+        )
 
     return exit_code
 

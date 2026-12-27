@@ -762,6 +762,44 @@ class TestFrictionReportingAndThrashAdvisory(unittest.TestCase):
                 self.assertEqual(reason, "[Rule 0 AST Gate] blocked")
                 self.assertFalse(log_path.exists())
 
+    def test_test_audit_logs_advisory_outcome_when_non_blocking_budget_warnings_present(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp).resolve()
+            _init_git_repo(repo, branch="feat/advisory-budget")
+            _write_config(repo, friction_telemetry=True)
+            junit = repo / "junit.xml"
+            junit.write_text(
+                '<?xml version="1.0" encoding="utf-8"?>'
+                '<testsuite name="pytest" tests="1" failures="0" errors="0" skipped="0" time="12.5">'
+                '<testcase classname="tests.test_slow" name="test_heavy" time="12.5"/>'
+                "</testsuite>\n",
+                encoding="utf-8",
+            )
+            log_path = resolve_friction_log_path(repo)
+            self.assertIsNotNone(log_path)
+            assert log_path is not None
+
+            with mock.patch.dict(os.environ, _clean_env(), clear=False):
+                out_buf = io.StringIO()
+                with redirect_stdout(out_buf):
+                    rc = test_audit.main(
+                        [
+                            "--repo-root",
+                            str(repo),
+                            "--junit-xml",
+                            str(junit),
+                            "--max-test-s",
+                            "1.0",
+                        ]
+                    )
+            # Non-blocking budget exceedance exits 0, but records outcome="advisory" (not "pass")
+            self.assertEqual(rc, 0)
+            entries = [json.loads(ln) for ln in log_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+            self.assertEqual(len(entries), 1)
+            self.assertEqual(entries[0]["tool"], "test_audit")
+            self.assertEqual(entries[0]["outcome"], "advisory")
+            self.assertIn("TestCaseBudgetExceeded", entries[0]["codes"])
+
 
 if __name__ == "__main__":
     unittest.main()
