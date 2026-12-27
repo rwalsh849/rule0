@@ -210,6 +210,14 @@ def resolve_repo_confined_relpath(root: Path, maybe_path: Optional[Path]) -> Opt
         return None
 
 
+def _strip_leading_dot_slash(raw: str) -> str:
+    """Strip leading `./` from git porcelain paths without rewriting literal POSIX backslashes."""
+    norm = raw
+    while norm.startswith("./"):
+        norm = norm[2:]
+    return norm
+
+
 def _normalize_skip_dir_entries(skip_dirs: Sequence[str]) -> Tuple[Set[str], Tuple[str, ...]]:
     """Split normalized `skip_dirs` into single-segment dir names and multi-segment relative dir prefixes."""
     single_names: Set[str] = set()
@@ -243,7 +251,15 @@ def _dir_tree_contains_only_skip_dirs(
         return False
     multi_set = set(multi_prefixes)
     matched_any_skip = False
-    for cur_root, dirnames, filenames in os.walk(start_dir, followlinks=False):
+    walk_failed = False
+
+    def _on_walk_error(_exc: OSError) -> None:
+        nonlocal walk_failed
+        walk_failed = True
+
+    for cur_root, dirnames, filenames in os.walk(start_dir, followlinks=False, onerror=_on_walk_error):
+        if walk_failed:
+            return False
         cur_path = Path(cur_root)
         cur_rel = cur_path.relative_to(root).as_posix()
         if filenames:
@@ -251,14 +267,16 @@ def _dir_tree_contains_only_skip_dirs(
         kept_dirs: List[str] = []
         for d in sorted(dirnames):
             child_path = cur_path / d
+            if child_path.is_symlink():
+                return False
             child_rel = f"{cur_rel}/{d}"
             if d in single_names or child_rel in multi_set:
                 matched_any_skip = True
                 continue
-            if child_path.is_symlink():
-                return False
             kept_dirs.append(d)
         dirnames[:] = kept_dirs
+    if walk_failed:
+        return False
     return matched_any_skip
 
 
@@ -333,7 +351,7 @@ def inspect_working_tree_dirty_entries(
         if not entry:
             continue
         status_xy = entry[:2]
-        rel_path = _norm_relpath(entry[3:])
+        rel_path = _strip_leading_dot_slash(entry[3:])
         if status_xy[0] in ("R", "C") and idx < len(tokens):
             idx += 1
         if status_xy == "??" and (

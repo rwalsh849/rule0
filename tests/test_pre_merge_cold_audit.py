@@ -805,7 +805,12 @@ class TestPreMergeColdAuditDualProfile(unittest.TestCase):
             ver = verify_review_receipt(root, receipt_md, expected_base_ref="main")
             self.assertTrue(ver["ok"], ver["errors"])
 
-    def _run_workflow_pr_body_parser(self, body_bytes: bytes) -> tuple[int, str, str, bool, dict | None]:
+    def _run_workflow_pr_body_parser(
+        self,
+        body_bytes: bytes,
+        *,
+        include_step_summary: bool = True,
+    ) -> tuple[int, str, str, bool, dict | None]:
         """Execute the exact PR-body parser block from enforcement/github-actions/rule0-review-pack.yml."""
         wf_path = Path(__file__).resolve().parent.parent / "enforcement" / "github-actions" / "rule0-review-pack.yml"
         wf_text = wf_path.read_text(encoding="utf-8")
@@ -828,8 +833,11 @@ class TestPreMergeColdAuditDualProfile(unittest.TestCase):
                 **dict(os.environ),
                 "RUNNER_TEMP": str(tdir),
                 "PR_BODY_FILE": str(pr_body),
-                "GITHUB_STEP_SUMMARY": str(summary),
             }
+            if include_step_summary:
+                env["GITHUB_STEP_SUMMARY"] = str(summary)
+            else:
+                env.pop("GITHUB_STEP_SUMMARY", None)
             proc = subprocess.run(
                 ["bash", "-c", script],
                 env=env,
@@ -954,6 +962,16 @@ class TestPreMergeColdAuditDualProfile(unittest.TestCase):
                 self.assertIn("[ColdAuditParseError]", summary, f"{label}: missing step summary diagnostic")
                 self.assertIsNone(att_data, f"{label}: must not write ATT_FILE on parse failure")
 
+        # Unset GITHUB_STEP_SUMMARY must still fail cleanly with PARSE_RC=1 and [ColdAuditParseError] (no unbound variable)
+        rc_unset, err_unset, _sum_unset, _has_unset, att_unset = self._run_workflow_pr_body_parser(
+            f"{COLD_AUDIT_ATTESTATION_BEGIN_MARKER}\n{{bad\n{COLD_AUDIT_ATTESTATION_END_MARKER}\n".encode("utf-8"),
+            include_step_summary=False,
+        )
+        self.assertEqual(rc_unset, 1)
+        self.assertIn("[ColdAuditParseError]", err_unset)
+        self.assertNotIn("unbound variable", err_unset.lower())
+        self.assertIsNone(att_unset)
+
     def test_verify_receipt_ignores_untracked_skip_dirs_but_fails_closed_otherwise(self) -> None:
         """Issue #325 (standalone, zero sdid): --verify-receipt ignores untracked skip_dirs only."""
         with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as out_td:
@@ -1026,7 +1044,49 @@ class TestPreMergeColdAuditDualProfile(unittest.TestCase):
             self.assertTrue(any("[ReceiptDirtyTree]" in e for e in ver_sib["errors"]), ver_sib["errors"])
             sibling.unlink()
 
-            # 4. Modified tracked file inside a skip_dirs directory STILL fails closed with [ReceiptDirtyTree]
+            # 4. Untracked symlink inside untracked parent matching a skip_dirs prefix fails closed (#325 S1)
+            import shutil
+            from unittest import mock
+            from rule0._review_pillars import _dir_tree_contains_only_skip_dirs
+
+            shutil.rmtree(root / "artifacts")
+            (root / "artifacts").mkdir()
+            (root / "artifacts" / "local").symlink_to(root / "src")
+            ver_symlink_skip = verify_review_receipt(root, receipt_md, expected_base_ref="main")
+            self.assertFalse(ver_symlink_skip["ok"])
+            self.assertTrue(
+                any("[ReceiptDirtyTree]" in e for e in ver_symlink_skip["errors"]),
+                ver_symlink_skip["errors"],
+            )
+            (root / "artifacts" / "local").unlink()
+            (root / "artifacts" / "local").mkdir()
+            (root / "artifacts" / "local" / "cache.txt").write_text("cached\n", encoding="utf-8")
+
+            # 5. Unreadable subdirectory during os.walk (onerror callback) fails closed (#325 S1)
+            def _failing_walk(top: Path, *, followlinks: bool = False, onerror=None):
+                _ = (top, followlinks)
+                if onerror is not None:
+                    onerror(PermissionError("simulated unreadable subdir"))
+                yield (str(root / "artifacts"), ["local"], [])
+
+            with mock.patch("rule0._review_pillars.os.walk", side_effect=_failing_walk):
+                self.assertFalse(
+                    _dir_tree_contains_only_skip_dirs(root, "artifacts", set(), ("artifacts/local",))
+                )
+
+            # 6. POSIX literal-backslash filename spoofing a skip_dirs prefix fails closed (#325 S2)
+            if os.name != "nt":
+                spoof = root / "build\\evil.py"
+                spoof.write_text("SPOOF = 1\n", encoding="utf-8")
+                ver_spoof = verify_review_receipt(root, receipt_md, expected_base_ref="main")
+                self.assertFalse(ver_spoof["ok"])
+                self.assertTrue(
+                    any("[ReceiptDirtyTree]" in e for e in ver_spoof["errors"]),
+                    ver_spoof["errors"],
+                )
+                spoof.unlink()
+
+            # 7. Modified tracked file inside a skip_dirs directory STILL fails closed with [ReceiptDirtyTree]
             (root / "runtime_out" / "committed.txt").write_text("mutated\n", encoding="utf-8")
             ver_tracked_in_skip = verify_review_receipt(root, receipt_md, expected_base_ref="main")
             self.assertFalse(ver_tracked_in_skip["ok"])

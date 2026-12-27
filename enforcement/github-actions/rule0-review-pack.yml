@@ -273,12 +273,14 @@ jobs:
               cat "$PARSE_STDERR" >&2
             fi
             if [ "$PARSE_RC" -ne 0 ]; then
-              {
-                echo "### PR-Body Cold-Audit Attestation Parse Failed (exit ${PARSE_RC})"
-                echo '```text'
-                cat "$PARSE_STDERR"
-                echo '```'
-              } >> "$GITHUB_STEP_SUMMARY"
+              if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+                {
+                  echo "### PR-Body Cold-Audit Attestation Parse Failed (exit ${PARSE_RC})"
+                  echo '```text'
+                  cat "$PARSE_STDERR"
+                  echo '```'
+                } >> "$GITHUB_STEP_SUMMARY"
+              fi
               exit "$PARSE_RC"
             fi
             if [ -f "$HAS_RECEIPT_FLAG" ] && [ "$(cat "$HAS_RECEIPT_FLAG")" = "true" ]; then
@@ -296,15 +298,17 @@ jobs:
           if [ -s "$LIVE_STDERR" ]; then
             cat "$LIVE_STDERR" >&2
           fi
-          if [ -s "$LIVE_RECEIPT" ]; then
-            cat "$LIVE_RECEIPT" >> "$GITHUB_STEP_SUMMARY"
-          elif [ "$REVIEW_RC" -ne 0 ]; then
-            {
-              echo "### Rule 0 PR Review Pack Failed (exit ${REVIEW_RC})"
-              echo '```text'
-              cat "$LIVE_STDERR"
-              echo '```'
-            } >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            if [ -s "$LIVE_RECEIPT" ]; then
+              cat "$LIVE_RECEIPT" >> "$GITHUB_STEP_SUMMARY"
+            elif [ "$REVIEW_RC" -ne 0 ]; then
+              {
+                echo "### Rule 0 PR Review Pack Failed (exit ${REVIEW_RC})"
+                echo '```text'
+                cat "$LIVE_STDERR"
+                echo '```'
+              } >> "$GITHUB_STEP_SUMMARY"
+            fi
           fi
 
           VERIFY_RC=0
@@ -314,7 +318,7 @@ jobs:
             if [ -s "$VERIFY_STDERR" ]; then
               cat "$VERIFY_STDERR" >&2
             fi
-            if [ "$VERIFY_RC" -ne 0 ]; then
+            if [ "$VERIFY_RC" -ne 0 ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
               {
                 echo "### PR-Body Receipt Verification Failed (exit ${VERIFY_RC})"
                 echo '```text'
