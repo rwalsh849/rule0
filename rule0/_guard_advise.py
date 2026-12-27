@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import tokenize
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
@@ -33,6 +34,10 @@ _BASELINE_INFRA_SKIP_DIRS: frozenset[str] = frozenset(
     {".git", "__pycache__", "node_modules", ".venv", "venv", ".local_env", ".pytest_cache", ".mypy_cache", ".next", "build", "dist"}
 )
 _NOQA_RE = re.compile(r"#\s*noqa\s*:", re.IGNORECASE)
+_ISSUE_REF_RE = re.compile(r"(?<![A-Za-z0-9_])#(\d+)\b")
+_SEMVER_RE = re.compile(r"\bv?(\d+)\.(\d+)\.(\d+)\b")
+_GOVERNANCE_MENTION_RE = re.compile(r"\brule0(?:-sdid)?\b", re.IGNORECASE)
+_MAX_TRACKER_ISSUE_LOOKUPS = 25
 _POLYGLOT_SOURCE_EXTS: Tuple[str, ...] = (".ts", ".tsx", ".go", ".rs", ".java", ".kt")
 _AGENTS_MD_ADVISE_BYTES = 8000
 _AGENTS_MD_ADVISE_FENCES = 3
@@ -599,12 +604,159 @@ def _is_rule0_self_package(root: Path, cfg: ProjectConfig) -> bool:
     return False
 
 
+def _extract_issue_numbers(text: str) -> List[int]:
+    """Return sorted unique positive integer issue numbers cited as `#<N>` in ``text``."""
+    nums: Set[int] = set()
+    for m in _ISSUE_REF_RE.finditer(text):
+        val = int(m.group(1))
+        if val > 0:
+            nums.add(val)
+    return sorted(nums)
+
+
+def _parse_semver_tuple(raw: str) -> Optional[Tuple[int, int, int]]:
+    m = _SEMVER_RE.search(str(raw or ""))
+    if not m:
+        return None
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+
+
+def _run_gh_json(root: Path, argv: Sequence[str]) -> Tuple[Optional[Any], bool]:
+    """Run read-only `gh <argv>` inside ``root``; returns ``(parsed_json, gh_available)``."""
+    try:
+        proc = subprocess.run(
+            ["gh", *argv],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=10.0,
+        )
+    except FileNotFoundError:
+        return None, False
+    except (OSError, subprocess.TimeoutExpired):
+        return None, True
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return None, True
+    try:
+        return json.loads(proc.stdout), True
+    except json.JSONDecodeError as exc:
+        sys.stderr.write(f"WARNING: ignoring malformed JSON from `gh {' '.join(argv[:2])}`: {exc}\n")
+        return None, True
+
+
+def _run_optional_tracker_checks(
+    root: Path,
+    clustered_exemptions: Sequence[Mapping[str, Any]],
+) -> Dict[str, Any]:
+    """Strictly opt-in read-only `gh` cross-checks for closed-issue exemption orphans & stale blocked issues."""
+    gh_available = True
+    issue_states: Dict[int, Dict[str, Any]] = {}
+    unique_nums: List[int] = []
+    seen_nums: Set[int] = set()
+    for cluster in clustered_exemptions:
+        for num in cluster.get("referenced_issues") or ():
+            if isinstance(num, int) and num > 0 and num not in seen_nums:
+                seen_nums.add(num)
+                unique_nums.append(num)
+                if len(unique_nums) >= _MAX_TRACKER_ISSUE_LOOKUPS:
+                    break
+        if len(unique_nums) >= _MAX_TRACKER_ISSUE_LOOKUPS:
+            break
+
+    for num in unique_nums:
+        data, avail = _run_gh_json(root, ["issue", "view", str(num), "--json", "number,state,title"])
+        if not avail:
+            gh_available = False
+            break
+        if isinstance(data, Mapping):
+            issue_states[num] = {
+                "number": int(data.get("number") or num),
+                "state": str(data.get("state") or "").upper(),
+                "title": str(data.get("title") or "").strip(),
+            }
+
+    orphaned_clusters: List[Dict[str, Any]] = []
+    if issue_states:
+        for cluster in clustered_exemptions:
+            closed_refs = [
+                issue_states[num]
+                for num in (cluster.get("referenced_issues") or ())
+                if num in issue_states and issue_states[num].get("state") == "CLOSED"
+            ]
+            if closed_refs:
+                orphaned_clusters.append(
+                    {
+                        "reason": cluster["reason"],
+                        "occurrence_count": int(cluster["occurrence_count"]),
+                        "file_count": int(cluster["file_count"]),
+                        "files": list(cluster.get("files") or ()),
+                        "closed_issues": closed_refs,
+                    }
+                )
+
+    stale_blocked: List[Dict[str, Any]] = []
+    version_file = root / ".agents" / "rule0" / "VERSION"
+    current_ver_str = ""
+    current_ver_tuple: Optional[Tuple[int, int, int]] = None
+    if version_file.is_file() and not is_link_or_junction(version_file):
+        try:
+            current_ver_str = version_file.read_text(encoding="utf-8").strip()
+            current_ver_tuple = _parse_semver_tuple(current_ver_str)
+        except OSError:
+            current_ver_tuple = None
+
+    if gh_available and current_ver_tuple is not None:
+        blocked_raw, avail = _run_gh_json(
+            root,
+            ["issue", "list", "--state", "open", "--label", "blocked", "--limit", "50", "--json", "number,title,body,labels"],
+        )
+        if not avail:
+            gh_available = False
+        elif isinstance(blocked_raw, list):
+            for item in blocked_raw:
+                if not isinstance(item, Mapping):
+                    continue
+                title = str(item.get("title") or "").strip()
+                body = str(item.get("body") or "")
+                haystack = f"{title}\n{body}"
+                if not _GOVERNANCE_MENTION_RE.search(haystack):
+                    continue
+                cited_versions = [
+                    (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+                    for m in _SEMVER_RE.finditer(haystack)
+                ]
+                if not cited_versions:
+                    continue
+                highest_cited = max(cited_versions)
+                if highest_cited < current_ver_tuple:
+                    stale_blocked.append(
+                        {
+                            "number": int(item.get("number") or 0),
+                            "title": title,
+                            "cited_version": ".".join(str(x) for x in highest_cited),
+                            "current_version": ".".join(str(x) for x in current_ver_tuple),
+                        }
+                    )
+
+    return {
+        "enabled": True,
+        "gh_available": gh_available,
+        "checked_issue_count": len(issue_states),
+        "orphaned_closed_issue_clusters": orphaned_clusters,
+        "stale_blocked_issues": stale_blocked,
+    }
+
+
 def build_process_drift_inventory(
     repo_root: Path,
     *,
     config: Optional[ProjectConfig] = None,
     cluster_min_files: int = 3,
     baseline: Optional[Mapping[str, Any]] = None,
+    include_files: bool = False,
 ) -> Dict[str, Any]:
     """Build a strictly metadata-only Exemption & Config Drift Inventory (`DEC-023`)."""
     if isinstance(cluster_min_files, bool) or cluster_min_files < 1:
@@ -652,16 +804,19 @@ def build_process_drift_inventory(
             reason_occurrences[norm] = reason_occurrences.get(norm, 0) + 1
             reason_files.setdefault(norm, set()).add(resolved_fp)
 
-    exemption_clusters = sorted(
-        (
-            {
-                "reason": reason,
-                "occurrence_count": occ,
-                "file_count": len(reason_files[reason]),
-            }
-            for reason, occ in reason_occurrences.items()
-        ),
-        key=lambda item: (-int(item["file_count"]), -int(item["occurrence_count"]), str(item["reason"])),
+    exemption_clusters = []
+    for reason, occ in reason_occurrences.items():
+        entry: Dict[str, Any] = {
+            "reason": reason,
+            "occurrence_count": occ,
+            "file_count": len(reason_files[reason]),
+            "referenced_issues": _extract_issue_numbers(reason),
+        }
+        if include_files:
+            entry["files"] = sorted(fp.relative_to(root).as_posix() for fp in reason_files[reason])
+        exemption_clusters.append(entry)
+    exemption_clusters.sort(
+        key=lambda item: (-int(item["file_count"]), -int(item["occurrence_count"]), str(item["reason"]))
     )
     clustered_exemptions = [
         item for item in exemption_clusters if int(item["file_count"]) >= cluster_min_files
@@ -723,29 +878,61 @@ _ADVICE_PRIORITY_TABLE: Dict[str, Tuple[int, str]] = {
     "pre_merge_cold_audit": (24, "high"),
     "ratchet_tighten": (25, "high"),
     "stagnant_ratchet_cap": (26, "high"),
+    "orphaned_closed_issue_exemptions": (27, "high"),
     "test_timing_audit": (30, "medium"),
+    "stale_blocked_governance_issues": (31, "medium"),
     "test_audit_mutation_workers": (32, "medium"),
+    "sdid_ml_unmined_fp_gap": (33, "medium"),
     "sdid_module_coverage": (33, "medium"),
+    "sdid_numeric_ratchet_burndown": (34, "medium"),
     "sdid_unspecd_graph_nodes": (34, "medium"),
     "sdid_ledger_verify": (35, "medium"),
+    "sdid_eval_missing_warmstart_or_selection_gate": (36, "medium"),
     "unsafe_path_strip_guard": (36, "medium"),
+    "sdid_unmapped_sibling_modules": (37, "low"),
     "polyglot_extensibility": (38, "medium"),
     "clustered_exemption_harvest": (39, "medium"),
     "ledger_markdown_summary": (42, "low"),
     "poweruser_config_migration": (45, "low"),
 }
 _VALID_ADVICE_PRIORITIES: frozenset[str] = frozenset({"high", "medium", "low"})
+_ACTIONABLE_FOLLOWUP_IDS: frozenset[str] = frozenset(
+    {
+        "exemption_inventory_parse_error",
+        "rule0_plugin_load_error",
+        "bare_rule0_ok_exemption",
+        "agents_md_bloat",
+        "sdid_spec_index_bloat",
+        "sdid_leaf_doc_bloat",
+        "ratchet_tighten",
+        "stagnant_ratchet_cap",
+        "orphaned_closed_issue_exemptions",
+        "stale_blocked_governance_issues",
+        "clustered_exemption_harvest",
+        "sdid_numeric_ratchet_burndown",
+        "sdid_unmapped_sibling_modules",
+        "sdid_ml_unmined_fp_gap",
+        "sdid_hill_climb_ready_to_promote",
+        "sdid_hill_climb_capacity_wall",
+        "sdid_unspecd_graph_nodes",
+        "sdid_system_graph_corrupt",
+        "ledger_corrupt",
+        "ledger_metric_jump",
+        "ledger_markdown_summary",
+        "poweruser_config_migration",
+    }
+)
 
 
 def _normalize_advice_priority(rec: Dict[str, Any]) -> Dict[str, Any]:
-    """Ensure every recommendation carries deterministic `priority` and `priority_rank` metadata."""
+    """Ensure every recommendation carries deterministic `priority`, `priority_rank`, and `category` metadata."""
     out = dict(rec)
     raw_rank = out.get("priority_rank")
     raw_prio = out.get("priority")
     has_valid_rank = isinstance(raw_rank, int) and not isinstance(raw_rank, bool) and raw_rank >= 1
     has_valid_prio = isinstance(raw_prio, str) and raw_prio in _VALID_ADVICE_PRIORITIES
+    rec_id = str(out.get("id") or "")
     if not (has_valid_rank and has_valid_prio):
-        rec_id = str(out.get("id") or "")
         if rec_id in _ADVICE_PRIORITY_TABLE:
             def_rank, def_prio = _ADVICE_PRIORITY_TABLE[rec_id]
         else:
@@ -760,6 +947,8 @@ def _normalize_advice_priority(rec: Dict[str, Any]) -> Dict[str, Any]:
             out["priority_rank"] = def_rank
         if not has_valid_prio:
             out["priority"] = def_prio
+    if out.get("category") not in ("config_opt_in", "actionable_followup"):
+        out["category"] = "actionable_followup" if rec_id in _ACTIONABLE_FOLLOWUP_IDS else "config_opt_in"
     return out
 
 
@@ -841,6 +1030,7 @@ def build_adoption_advice(
     repo_root: Path,
     *,
     config: Optional[ProjectConfig] = None,
+    check_tracker: bool = False,
 ) -> Dict[str, Any]:
     """Read-only, non-intrusive advisor surfacing newly applicable `rule0` capabilities."""
     root = Path(repo_root).resolve()
@@ -1044,7 +1234,15 @@ def build_adoption_advice(
         )
 
     # 9. Process drift & exemption harvest inventory (DEC-023, metadata-only)
-    drift = build_process_drift_inventory(root, config=cfg, baseline=baseline)
+    drift_with_files = build_process_drift_inventory(root, config=cfg, baseline=baseline, include_files=True)
+    clusters_with_files = list(drift_with_files["clustered_exemptions"])
+    drift = dict(drift_with_files)
+    drift["exemption_clusters"] = [
+        {k: v for k, v in item.items() if k != "files"} for item in drift_with_files["exemption_clusters"]
+    ]
+    drift["clustered_exemptions"] = [
+        {k: v for k, v in item.items() if k != "files"} for item in drift_with_files["clustered_exemptions"]
+    ]
     if drift["parse_error_count"] > 0:
         recommendations.append(
             {
@@ -1089,20 +1287,72 @@ def build_adoption_advice(
                 "zero_ratchet_caps": zero_caps,
             }
         )
-    if drift["clustered_exemptions"]:
-        clusters = drift["clustered_exemptions"]
+    if clusters_with_files:
+        cluster_parts: List[str] = []
+        for cl in clusters_with_files:
+            ref_str = (
+                f", issues: {', '.join(f'#{n}' for n in cl['referenced_issues'])}"
+                if cl.get("referenced_issues")
+                else ""
+            )
+            cluster_parts.append(
+                f"{cl['reason']!r} ({cl['occurrence_count']} occs, {cl['file_count']} files{ref_str})"
+            )
         recommendations.append(
             {
                 "id": "clustered_exemption_harvest",
                 "level": 2,
                 "reason": (
-                    f"{len(clusters)} `# rule0-ok:` reason cluster(s) span >= {drift['cluster_min_files']} files "
-                    f"(top: {clusters[0]['reason']!r} across {clusters[0]['file_count']} files)."
+                    f"{len(clusters_with_files)} `# rule0-ok:` reason cluster(s) span >= {drift['cluster_min_files']} files: "
+                    + "; ".join(cluster_parts)
+                    + "."
                 ),
-                "suggestion": "Review clustered exemptions via `skills/process-drift-audit/SKILL.md` for false positives or missing first-class config seams.",
-                "clustered_exemptions": clusters,
+                "suggestion": "Review clustered exemptions via `skills/process-drift-audit/SKILL.md` for burn-down issues, false positives, or missing first-class config seams.",
+                "clustered_exemptions": clusters_with_files,
             }
         )
+
+    tracker_check: Optional[Dict[str, Any]] = None
+    if check_tracker:
+        tracker_check = _run_optional_tracker_checks(root, clusters_with_files)
+        orphans = tracker_check["orphaned_closed_issue_clusters"]
+        if orphans:
+            orphan_parts: List[str] = []
+            for o in orphans:
+                closed_str = ", ".join(f"#{ci['number']}" for ci in o["closed_issues"])
+                orphan_parts.append(f"{o['reason']!r} ({o['file_count']} files, closed: {closed_str})")
+            recommendations.append(
+                {
+                    "id": "orphaned_closed_issue_exemptions",
+                    "level": 2,
+                    "reason": (
+                        f"{len(orphans)} clustered `# rule0-ok:` exemption group(s) reference CLOSED tracking issue(s): "
+                        + "; ".join(orphan_parts)
+                        + "."
+                    ),
+                    "suggestion": "Open a dedicated burn-down issue (after checking for an existing open issue) or retire the obsolete `# rule0-ok:` exemptions.",
+                    "orphaned_closed_issue_clusters": orphans,
+                }
+            )
+        stale_blocked = tracker_check["stale_blocked_issues"]
+        if stale_blocked:
+            sb_parts = [
+                f"#{sb['number']} (cited v{sb['cited_version']} < current v{sb['current_version']})"
+                for sb in stale_blocked
+            ]
+            recommendations.append(
+                {
+                    "id": "stale_blocked_governance_issues",
+                    "level": 2,
+                    "reason": (
+                        f"{len(stale_blocked)} open `blocked` governance issue(s) reference an older `rule0`/`rule0-sdid` version: "
+                        + ", ".join(sb_parts)
+                        + "."
+                    ),
+                    "suggestion": "Review these `blocked` issues for unblocking or closure now that the repository has upgraded.",
+                    "stale_blocked_issues": stale_blocked,
+                }
+            )
     if drift["bare_rule0_ok_count"] > 0:
         recommendations.append(
             {
@@ -1123,9 +1373,12 @@ def build_adoption_advice(
         )
     )
 
-    return {
+    out_payload: Dict[str, Any] = {
         "repo_root": str(root),
         "recommendation_count": len(normalized_recs),
         "recommendations": normalized_recs,
         "process_drift": drift,
     }
+    if tracker_check is not None:
+        out_payload["tracker_check"] = tracker_check
+    return out_payload

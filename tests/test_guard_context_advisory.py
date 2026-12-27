@@ -768,6 +768,197 @@ class TestPreInvocationContextAdvisory(unittest.TestCase):
             repaired_wm = json.loads(wm_path.read_text(encoding="utf-8"))
             self.assertEqual(repaired_wm["last_context_bucket"], 1)
 
+    def test_multi_signal_v2_config_validation(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cfg_file = root / ".agents" / "rule0.json"
+            cfg_file.parent.mkdir(parents=True, exist_ok=True)
+            cfg_file.write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "rule0": {
+                            "context_cache_hit_warn_floor": 0.55,
+                            "context_cache_hit_warm_floor": 0.92,
+                            "context_idle_ttl_minutes": 12.5,
+                            "context_cached_token_weight": 0.15,
+                            "context_advisory_cooldown_turns": 4,
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            loaded = load_config(root)
+            self.assertAlmostEqual(loaded.rule0.context_cache_hit_warn_floor, 0.55)
+            self.assertAlmostEqual(loaded.rule0.context_cache_hit_warm_floor, 0.92)
+            self.assertAlmostEqual(loaded.rule0.context_idle_ttl_minutes, 12.5)
+            self.assertAlmostEqual(loaded.rule0.context_cached_token_weight, 0.15)
+            self.assertEqual(loaded.rule0.context_advisory_cooldown_turns, 4)
+
+            # Fail closed on warm_floor < warn_floor, out-of-range floats, and invalid cooldown
+            for bad_patch in (
+                {"context_cache_hit_warn_floor": 0.85, "context_cache_hit_warm_floor": 0.70},
+                {"context_cache_hit_warn_floor": 0.0},
+                {"context_cached_token_weight": 1.5},
+                {"context_idle_ttl_minutes": -1.0},
+                {"context_advisory_cooldown_turns": -1},
+                {"context_advisory_cooldown_turns": True},
+            ):
+                cfg_file.write_text(json.dumps({"schema_version": "1.0", "rule0": bad_patch}), encoding="utf-8")
+                with self.assertRaises(ConfigError, msg=f"Expected ConfigError for {bad_patch!r}"):
+                    load_config(root)
+
+    def test_multi_signal_warm_burst_suppression_cold_thrash_idle_ttl_and_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo = base / "repo"
+            repo.mkdir()
+            cfg = ProjectConfig(
+                rule0=Rule0Config(
+                    context_compact_hint_tokens=200_000,
+                    context_cold_reload_hint_min_count=3,
+                    context_cache_hit_warn_floor=0.60,
+                    context_cache_hit_warm_floor=0.90,
+                    context_idle_ttl_minutes=10.0,
+                    context_cached_token_weight=0.10,
+                    context_advisory_cooldown_turns=4,
+                )
+            )
+
+            # 1. Warm-cache active burst suppression & hysteresis cooldown
+            art_burst = base / "art_burst"
+            tp_burst = art_burst / "transcript.jsonl"
+            t0 = 1_760_000_000.0
+            _write_jsonl(
+                tp_burst,
+                [
+                    {"input_tokens": 5_000, "cache_read_tokens": 205_000, "timestamp": t0},
+                    {"input_tokens": 6_000, "cache_read_tokens": 210_000, "timestamp": t0 + 10.0},
+                ],
+            )
+            res_b1 = evaluate_preinvocation_context_advisory(
+                {
+                    "hookEventName": "PreInvocation",
+                    "invocationNum": 0,
+                    "conversationId": "conv-burst",
+                    "artifactDirectoryPath": str(art_burst),
+                    "transcriptPath": str(tp_burst),
+                    "timestamp": t0 + 20.0,
+                },
+                repo_root=repo,
+                config=cfg,
+            )
+            msg_b1 = _extract_advisory(res_b1)
+            self.assertIn("97% cache hit, active burst", msg_b1)
+            self.assertIn("weighted ~", msg_b1)
+            self.assertIn("warm cache", msg_b1)
+
+            # Next turn 15s later still in warm burst (even crossing 308k within cooldown) -> suppressed!
+            _write_jsonl(
+                tp_burst,
+                [
+                    {"input_tokens": 5_000, "cache_read_tokens": 205_000, "timestamp": t0},
+                    {"input_tokens": 6_000, "cache_read_tokens": 210_000, "timestamp": t0 + 10.0},
+                    {"input_tokens": 9_000, "cache_read_tokens": 299_000, "timestamp": t0 + 35.0},
+                ],
+            )
+            res_b2 = evaluate_preinvocation_context_advisory(
+                {
+                    "hookEventName": "PreInvocation",
+                    "invocationNum": 0,
+                    "conversationId": "conv-burst",
+                    "artifactDirectoryPath": str(art_burst),
+                    "transcriptPath": str(tp_burst),
+                    "timestamp": t0 + 45.0,
+                },
+                repo_root=repo,
+                config=cfg,
+            )
+            self.assertEqual(res_b2, {})
+
+            # 2. Cold-cache thrash alert (moderate 180k @ ~42% hit rate escalates immediately even within cooldown)
+            _write_jsonl(
+                tp_burst,
+                [
+                    {"input_tokens": 104_000, "cache_read_tokens": 76_000, "timestamp": t0 + 60.0},
+                ],
+            )
+            res_thrash = evaluate_preinvocation_context_advisory(
+                {
+                    "hookEventName": "PreInvocation",
+                    "invocationNum": 0,
+                    "conversationId": "conv-burst",
+                    "artifactDirectoryPath": str(art_burst),
+                    "transcriptPath": str(tp_burst),
+                    "timestamp": t0 + 70.0,
+                },
+                repo_root=repo,
+                config=cfg,
+            )
+            msg_thrash = _extract_advisory(res_thrash)
+            self.assertIn("180k @ 42% cache hit, cold-cache thrash", msg_thrash)
+            self.assertIn("Cold-cache thrashing detected", msg_thrash)
+            self.assertIn("break-even", msg_thrash)
+
+            # 3. Idle-gap KV-TTL cliff warning (>= 150k after >= 10m idle)
+            art_idle = base / "art_idle"
+            tp_idle = art_idle / "transcript.jsonl"
+            _write_jsonl(
+                tp_idle,
+                [
+                    {"input_tokens": 12_000, "cache_read_tokens": 153_000, "timestamp": t0},
+                ],
+            )
+            res_idle = evaluate_preinvocation_context_advisory(
+                {
+                    "hookEventName": "PreInvocation",
+                    "invocationNum": 0,
+                    "conversationId": "conv-idle",
+                    "artifactDirectoryPath": str(art_idle),
+                    "transcriptPath": str(tp_idle),
+                    "timestamp": t0 + 14 * 60.0,
+                },
+                repo_root=repo,
+                config=cfg,
+            )
+            msg_idle = _extract_advisory(res_idle)
+            self.assertIn("165k @ 93% cache hit, 14m idle KV-TTL cliff", msg_idle)
+            self.assertIn("cold-cache rewrite", msg_idle)
+
+            # 4. Graceful scalar fallback when cache-hit & timestamp metadata are completely absent
+            art_fb = base / "art_fallback"
+            tp_fb = art_fb / "transcript.jsonl"
+            _write_jsonl(tp_fb, [{"input_tokens": 215_000}])
+            res_fb = evaluate_preinvocation_context_advisory(
+                {
+                    "hookEventName": "PreInvocation",
+                    "invocationNum": 0,
+                    "conversationId": "conv-fallback",
+                    "artifactDirectoryPath": str(art_fb),
+                    "transcriptPath": str(tp_fb),
+                },
+                repo_root=repo,
+                config=cfg,
+            )
+            msg_fb = _extract_advisory(res_fb)
+            self.assertIn("scalar watermark", msg_fb)
+            self.assertIn("215,000", msg_fb)
+            # Deduplicates in same bucket on repeat turn
+            self.assertEqual(
+                evaluate_preinvocation_context_advisory(
+                    {
+                        "hookEventName": "PreInvocation",
+                        "invocationNum": 0,
+                        "conversationId": "conv-fallback",
+                        "artifactDirectoryPath": str(art_fb),
+                        "transcriptPath": str(tp_fb),
+                    },
+                    repo_root=repo,
+                    config=cfg,
+                ),
+                {},
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

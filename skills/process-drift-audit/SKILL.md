@@ -16,14 +16,16 @@ Run this **strictly read-only** process-fitness retro once per minor release (pe
 
 ```bash
 rule0 guard --repo-root . --advise --json
+# Optional (interactive / online only, never in CI): cross-check closed `#<N>` exemption orphans & stale `blocked` issues:
+rule0 guard --repo-root . --advise --check-tracker --json
 rule0 stats --repo-root . --since 30 --json
 ```
 
-Inspect the returned `process_drift` and `high_frequency_rules` sections for:
-1. **Clustered `# rule0-ok:` exemptions (`clustered_exemptions`):** Repeated normalized reasons spanning `>= 3` files indicate a noisy rule or a missing first-class `.agents/rule0.json` config seam.
+Group the returned `--advise` output cleanly into **Actionable Burn-Down / Hygiene Follow-Ups** vs. **Config Opt-Ins** (including exact target file counts and deduplicating against open tracker issues before proposing new follow-up issues), and inspect `process_drift` and `high_frequency_rules` for:
+1. **Clustered `# rule0-ok:` exemptions (`clustered_exemptions`) & closed-issue orphans (`orphaned_closed_issue_exemptions`):** Repeated normalized reasons spanning `>= 3` files (each listed with occurrence count, file count, target file paths, and extracted `referenced_issues`) indicate a noisy rule, a missing first-class `.agents/rule0.json` config seam, or an orphaned brownfield exemption whose cited `#<N>` issue is already closed.
 2. **Disabled core guards (`actionable_disabled_core_guards`):** Default-on `check_*` / `enforce_*` flags set to `false` without narrow `# rule0-ok: <reason>` boundaries.
-3. **Stagnant / zeroed `ratchet_caps` (`zero_ratchet_caps`, `tighten_ratchet_caps`):** Zeroed caps ready for deletion and higher-than-actual caps ready to ratchet down (`RULE0.md` §5.4).
-4. **Missing governance config wiring (`config_wiring_missing`):** Governed source or `spec/` trees missing `.agents/rule0.json`.
+3. **Stagnant / zeroed `ratchet_caps` (`zero_ratchet_caps`, `tighten_ratchet_caps`) & SDID numeric ratchets (`sdid_numeric_ratchet_burndown`):** Zeroed caps ready for deletion and remaining brownfield allowlists ready to ratchet down (`RULE0.md` §5.4).
+4. **Missing governance config wiring (`config_wiring_missing`) & unmapped sibling modules (`sdid_unmapped_sibling_modules`):** Governed source or `spec/` trees missing `.agents/rule0.json` or `system_graph.json` registrations.
 5. **High-frequency `rule0 stats` block/thrash rules (`high_frequency_rules`, `thrash_loops`):** Rules repeatedly tripping agents — candidates to refine, document more clearly, or scope to diff-only (`--check-diff`).
 
 ## Step 2 — Compare Escapes, Custom Checks & ADR Reopen Triggers

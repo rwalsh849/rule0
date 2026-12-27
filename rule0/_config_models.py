@@ -151,6 +151,28 @@ def require_int(raw: Any, field_name: str, *, minimum: int = 1) -> int:
     return raw
 
 
+def require_float(
+    raw: Any,
+    field_name: str,
+    *,
+    minimum: Optional[float] = None,
+    maximum: Optional[float] = None,
+    exclusive_minimum: bool = False,
+) -> float:
+    num = safe_finite_float(raw)
+    if num is None:
+        raise ConfigError(f"Config field {field_name!r} must be a finite number, got {raw!r}")
+    if minimum is not None:
+        if exclusive_minimum:
+            if num <= minimum:
+                raise ConfigError(f"Config field {field_name!r} must be > {minimum}, got {raw}")
+        elif num < minimum:
+            raise ConfigError(f"Config field {field_name!r} must be >= {minimum}, got {raw}")
+    if maximum is not None and num > maximum:
+        raise ConfigError(f"Config field {field_name!r} must be <= {maximum}, got {raw}")
+    return num
+
+
 def require_str_tuple(raw: Any, field_name: str) -> Tuple[str, ...]:
     if not isinstance(raw, list) or not all(isinstance(item, str) and item.strip() for item in raw):
         raise ConfigError(f"Config field {field_name!r} must be a list of non-empty strings")
@@ -276,6 +298,11 @@ class Rule0Config:
     friction_thrash_window_minutes: int = 15
     context_compact_hint_tokens: int = 200000
     context_cold_reload_hint_min_count: int = 3
+    context_cache_hit_warn_floor: float = 0.60
+    context_cache_hit_warm_floor: float = 0.90
+    context_idle_ttl_minutes: float = 10.0
+    context_cached_token_weight: float = 0.10
+    context_advisory_cooldown_turns: int = 5
     cold_audit_scope: str = "every_diff"
     cold_audit_min_changed_lines: int = 0
     cold_audit_policy: str = "off"
@@ -528,6 +555,11 @@ KNOWN_RULE0_KEYS = frozenset(
         "friction_thrash_window_minutes",
         "context_compact_hint_tokens",
         "context_cold_reload_hint_min_count",
+        "context_cache_hit_warn_floor",
+        "context_cache_hit_warm_floor",
+        "context_idle_ttl_minutes",
+        "context_cached_token_weight",
+        "context_advisory_cooldown_turns",
         "cold_audit_scope",
         "cold_audit_min_changed_lines",
         "cold_audit_policy",

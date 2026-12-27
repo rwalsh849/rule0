@@ -7,8 +7,10 @@ lifecycle hooks stay instant and non-Antigravity harnesses incur zero overhead.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -24,8 +26,13 @@ DEFAULT_MAX_SESSION_PROMPT_TOKENS: int = 200_000
 
 TAIL_READ_BYTES: int = 65_536
 COLD_RELOAD_MIN_INPUT_TOKENS: int = 50_000
+ROLLING_CACHE_WINDOW_TURNS: int = 8
+COLD_THRASH_MIN_TOKENS: int = 100_000
+IDLE_TTL_MIN_TOKENS: int = 150_000
+ACTIVE_BURST_MAX_GAP_SECONDS: float = 60.0
+FRESH_TAB_STARTUP_TOKENS: int = 35_000
 CONTEXT_WATERMARK_FILENAME: str = "rule0_context_watermark.json"
-WATERMARK_SCHEMA_VERSION: int = 1
+WATERMARK_SCHEMA_VERSION: int = 2
 _CHECKPOINT_RECORD_TYPE: str = "CHECKPOINT"
 _INPUT_TOKEN_KEYS: Tuple[str, ...] = ("input_tokens", "inputTokens")
 _CACHE_READ_TOKEN_KEYS: Tuple[str, ...] = (
@@ -34,6 +41,15 @@ _CACHE_READ_TOKEN_KEYS: Tuple[str, ...] = (
     "cache_read_input_tokens",
     "cached_input_tokens",
 )
+_TIMESTAMP_KEYS: Tuple[str, ...] = ("timestamp", "createdAt", "created_at", "ts", "time")
+_REGIME_RANK: Mapping[str, int] = {
+    "normal": 0,
+    "warm_cache_boundary": 1,
+    "scalar_watermark": 2,
+    "high_context_moderate_cache": 2,
+    "idle_ttl_cliff": 3,
+    "cold_cache_thrash": 4,
+}
 
 
 @dataclass(frozen=True)
@@ -46,6 +62,14 @@ class TranscriptTailSummary:
     model_switches: int
     distinct_models: Tuple[str, ...]
     skipped_corrupt_lines: int
+    latest_uncached_tokens: int = 0
+    latest_cached_tokens: int = 0
+    has_cache_telemetry: bool = False
+    rolling_cache_hit_rate: Optional[float] = None
+    rolling_uncached_mean: float = 0.0
+    rolling_cached_mean: float = 0.0
+    latest_turn_ts: Optional[float] = None
+    prev_turn_ts: Optional[float] = None
 
 
 def _reject_nonfinite_json_constant(const_str: str) -> Any:
@@ -183,6 +207,116 @@ def _extract_nonneg_int(container: Mapping[str, Any], candidate_keys: Tuple[str,
     return 0
 
 
+def _has_any_key_present(container: Mapping[str, Any], candidate_keys: Tuple[str, ...]) -> bool:
+    return any(container.get(k) is not None for k in candidate_keys)
+
+
+def _parse_epoch_timestamp(raw: Any) -> Optional[float]:
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, float)):
+        val = float(raw)
+        if not math.isfinite(val) or val < 0.0:
+            return None
+        # Heuristic: treat values >= 1e11 as epoch milliseconds
+        if val >= 1e11:
+            val /= 1000.0
+        return val
+    if isinstance(raw, str):
+        clean = raw.strip()
+        if not clean:
+            return None
+        try:
+            num = float(clean)
+            if math.isfinite(num) and num >= 0.0:
+                return num / 1000.0 if num >= 1e11 else num
+        except ValueError:
+            pass
+        iso = clean[:-1] + "+00:00" if clean.endswith(("Z", "z")) else clean
+        try:
+            dt = datetime.fromisoformat(iso)
+        except ValueError:
+            return None
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+    return None
+
+
+def _extract_turn_timestamp(record: Mapping[str, Any], container: Mapping[str, Any]) -> Optional[float]:
+    msg = record.get("message")
+    sources: List[Mapping[str, Any]] = [record, container]
+    if isinstance(msg, Mapping):
+        sources.append(msg)
+    for src in sources:
+        for key in _TIMESTAMP_KEYS:
+            if key in src and src[key] is not None:
+                parsed = _parse_epoch_timestamp(src[key])
+                if parsed is not None:
+                    return parsed
+    return None
+
+
+def _read_git_head_sha_fs(repo_root: Path) -> str:
+    """Read current Git HEAD commit SHA via pure filesystem reads (zero subprocesses)."""
+    root = Path(repo_root).resolve()
+    git_entry = root / ".git"
+    if _is_symlink_or_junction(git_entry):
+        return ""
+    git_dir: Optional[Path] = None
+    if git_entry.is_dir():
+        git_dir = git_entry.resolve()
+    elif git_entry.is_file():
+        try:
+            first = git_entry.read_text(encoding="utf-8", errors="replace").splitlines()[0].strip()
+        except (OSError, IndexError):
+            return ""
+        if first.lower().startswith("gitdir:"):
+            raw = first.split(":", 1)[1].strip()
+            if raw:
+                cand = Path(raw)
+                resolved = cand.resolve() if cand.is_absolute() else (root / cand).resolve()
+                if resolved.is_dir():
+                    git_dir = resolved
+    if git_dir is None:
+        return ""
+    head_file = git_dir / "HEAD"
+    if not head_file.is_file() or _is_symlink_or_junction(head_file):
+        return ""
+    try:
+        head_raw = head_file.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return ""
+    if not head_raw:
+        return ""
+    if not head_raw.startswith("ref:"):
+        return head_raw[:40]
+    ref_rel = head_raw.split(":", 1)[1].strip()
+    if not ref_rel or ".." in Path(ref_rel).parts:
+        return ""
+    common_dir = _resolve_common_git_dir(root) or git_dir
+    for base in (git_dir, common_dir):
+        ref_file = base / ref_rel
+        if ref_file.is_file() and not _is_symlink_or_junction(ref_file):
+            try:
+                return ref_file.read_text(encoding="utf-8", errors="replace").strip()[:40]
+            except OSError:
+                return ""
+    packed_refs = common_dir / "packed-refs"
+    if packed_refs.is_file() and not _is_symlink_or_junction(packed_refs):
+        try:
+            for line in packed_refs.read_text(encoding="utf-8", errors="replace").splitlines():
+                stripped = line.strip()
+                if not stripped or stripped.startswith(("#", "^")):
+                    continue
+                parts = stripped.split(None, 1)
+                if len(parts) == 2 and parts[1].strip() == ref_rel:
+                    return parts[0][:40]
+        except OSError:
+            return ""
+    return ""
+
+
 def _extract_turn_model(record: Mapping[str, Any], container: Mapping[str, Any]) -> str:
     rec_type = str(record.get("type") or "").strip().upper()
     if rec_type == _CHECKPOINT_RECORD_TYPE:
@@ -231,7 +365,7 @@ def inspect_transcript_tail(
         return None
 
     text = raw_bytes.decode("utf-8", errors="replace")
-    turns: List[Tuple[int, int, str]] = []
+    turns: List[Tuple[int, int, str, bool, Optional[float]]] = []
     skipped_corrupt_lines = 0
 
     for raw_line in text.splitlines():
@@ -254,19 +388,36 @@ def inspect_transcript_tail(
         if uncached_in is None or cached_in is None:
             skipped_corrupt_lines += 1
             continue
+        has_cache_key = _has_any_key_present(container, _CACHE_READ_TOKEN_KEYS)
         turn_model = _extract_turn_model(record, container)
-        turns.append((uncached_in, cached_in, turn_model))
+        turn_ts = _extract_turn_timestamp(record, container)
+        turns.append((uncached_in, cached_in, turn_model, has_cache_key, turn_ts))
 
     if not turns:
         return None
 
-    last_uncached, last_cached, _ = turns[-1]
+    last_uncached, last_cached, _, _, _ = turns[-1]
     latest_prompt_tokens = last_uncached + last_cached
     recent_cold_reloads = sum(
-        1 for u_in, c_in, _ in turns if c_in == 0 and u_in > COLD_RELOAD_MIN_INPUT_TOKENS
+        1 for u_in, c_in, _, _, _ in turns if c_in == 0 and u_in > COLD_RELOAD_MIN_INPUT_TOKENS
     )
 
-    model_seq: List[str] = [m for _, _, m in turns if m]
+    window = turns[-ROLLING_CACHE_WINDOW_TURNS:]
+    has_cache_telemetry = any(has_ck for _, _, _, has_ck, _ in window)
+    win_uncached = sum(u for u, _, _, _, _ in window)
+    win_cached = sum(c for _, c, _, _, _ in window)
+    win_total = win_uncached + win_cached
+    rolling_cache_hit_rate: Optional[float] = (
+        (win_cached / win_total) if (has_cache_telemetry and win_total > 0) else None
+    )
+    rolling_uncached_mean = win_uncached / len(window)
+    rolling_cached_mean = win_cached / len(window)
+
+    ts_values = [ts for _, _, _, _, ts in turns if ts is not None]
+    latest_turn_ts = ts_values[-1] if ts_values else None
+    prev_turn_ts = ts_values[-2] if len(ts_values) >= 2 else None
+
+    model_seq: List[str] = [m for _, _, m, _, _ in turns if m]
     clean_active = active_model_name.strip() if isinstance(active_model_name, str) else ""
     if clean_active:
         model_seq.append(clean_active)
@@ -290,33 +441,72 @@ def inspect_transcript_tail(
         model_switches=model_switches,
         distinct_models=tuple(distinct_models),
         skipped_corrupt_lines=skipped_corrupt_lines,
+        latest_uncached_tokens=last_uncached,
+        latest_cached_tokens=last_cached,
+        has_cache_telemetry=has_cache_telemetry,
+        rolling_cache_hit_rate=rolling_cache_hit_rate,
+        rolling_uncached_mean=rolling_uncached_mean,
+        rolling_cached_mean=rolling_cached_mean,
+        latest_turn_ts=latest_turn_ts,
+        prev_turn_ts=prev_turn_ts,
     )
 
 
 def _load_watermark_state(
     watermark_path: Path,
     conv_digest: str,
-) -> Tuple[int, bool, Dict[str, Any]]:
+) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    default_entry: Dict[str, Any] = {
+        "last_context_bucket": 0,
+        "cold_reload_advised": False,
+        "last_regime": "normal",
+        "turns_seen": 0,
+        "last_advisory_turn": -1,
+        "last_seen_ts": None,
+        "last_git_head": "",
+    }
     if not watermark_path.is_file():
-        return 0, False, {}
+        return dict(default_entry), {}
     try:
         raw_text = watermark_path.read_text(encoding="utf-8")
         doc = json.loads(raw_text, parse_constant=_reject_nonfinite_json_constant)
     except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
         sys.stderr.write(f"WARNING: resetting unreadable/corrupt context watermark {watermark_path}: {exc}\n")
-        return 0, False, {}
+        return dict(default_entry), {}
     if not isinstance(doc, dict):
-        return 0, False, {}
+        return dict(default_entry), {}
 
     convs = doc.get("conversations")
     entry = convs.get(conv_digest) if isinstance(convs, Mapping) else None
     if not isinstance(entry, Mapping):
-        return 0, False, doc
+        return dict(default_entry), doc
 
     raw_bucket = entry.get("last_context_bucket", 0)
     bucket = raw_bucket if (isinstance(raw_bucket, int) and not isinstance(raw_bucket, bool) and raw_bucket >= 0) else 0
     cold_advised = entry.get("cold_reload_advised") is True
-    return bucket, cold_advised, doc
+    raw_regime = entry.get("last_regime")
+    last_regime = raw_regime if isinstance(raw_regime, str) and raw_regime in _REGIME_RANK else "normal"
+    raw_turns = entry.get("turns_seen", 0)
+    turns_seen = raw_turns if (isinstance(raw_turns, int) and not isinstance(raw_turns, bool) and raw_turns >= 0) else 0
+    raw_last_adv = entry.get("last_advisory_turn", -1)
+    last_adv = raw_last_adv if (isinstance(raw_last_adv, int) and not isinstance(raw_last_adv, bool) and raw_last_adv >= -1) else -1
+    raw_ts = entry.get("last_seen_ts")
+    last_seen_ts = float(raw_ts) if (isinstance(raw_ts, (int, float)) and not isinstance(raw_ts, bool) and math.isfinite(float(raw_ts))) else None
+    raw_head = entry.get("last_git_head")
+    last_git_head = raw_head.strip() if isinstance(raw_head, str) else ""
+
+    return (
+        {
+            "last_context_bucket": bucket,
+            "cold_reload_advised": cold_advised,
+            "last_regime": last_regime,
+            "turns_seen": turns_seen,
+            "last_advisory_turn": last_adv,
+            "last_seen_ts": last_seen_ts,
+            "last_git_head": last_git_head,
+        },
+        doc,
+    )
 
 
 def _save_watermark_state(
@@ -324,8 +514,7 @@ def _save_watermark_state(
     conv_digest: str,
     existing_doc: Mapping[str, Any],
     *,
-    last_context_bucket: int,
-    cold_reload_advised: bool,
+    state: Mapping[str, Any],
 ) -> None:
     convs: Dict[str, Any] = {}
     raw_existing_convs = existing_doc.get("conversations")
@@ -333,15 +522,21 @@ def _save_watermark_state(
         for k, v in raw_existing_convs.items():
             if isinstance(k, str) and isinstance(v, Mapping):
                 convs[k] = dict(v)
-    entry = {
-        "last_context_bucket": int(last_context_bucket),
-        "cold_reload_advised": bool(cold_reload_advised),
+    entry: Dict[str, Any] = {
+        "last_context_bucket": int(state["last_context_bucket"]),
+        "cold_reload_advised": bool(state["cold_reload_advised"]),
+        "last_regime": str(state["last_regime"]),
+        "turns_seen": int(state["turns_seen"]),
+        "last_advisory_turn": int(state["last_advisory_turn"]),
+        "last_seen_ts": state["last_seen_ts"],
+        "last_git_head": str(state["last_git_head"] or ""),
     }
     convs[conv_digest] = entry
     out_doc: Dict[str, Any] = {
         "version": WATERMARK_SCHEMA_VERSION,
-        "last_context_bucket": int(last_context_bucket),
-        "cold_reload_advised": bool(cold_reload_advised),
+        "last_context_bucket": int(state["last_context_bucket"]),
+        "cold_reload_advised": bool(state["cold_reload_advised"]),
+        "last_regime": str(state["last_regime"]),
         "conversations": convs,
     }
     payload_text = json.dumps(out_doc, separators=(",", ":"), allow_nan=False)
@@ -370,21 +565,85 @@ def _parse_zero_invocation_num(raw_inv: Any) -> bool:
     return False
 
 
+def _format_k_tokens(tokens: float) -> str:
+    if tokens >= 1000.0:
+        return f"{int(round(tokens / 1000.0))}k"
+    return str(int(round(tokens)))
+
+
+def _compute_weighted_burn_and_breakeven(
+    summary: TranscriptTailSummary,
+    *,
+    alpha: float,
+) -> Tuple[float, Optional[int]]:
+    """Compute cost-equivalent tokens/turn (`uncached + alpha * cached`) and break-even turns vs fresh tab."""
+    if summary.has_cache_telemetry:
+        weighted = summary.rolling_uncached_mean + alpha * summary.rolling_cached_mean
+    else:
+        weighted = float(summary.latest_prompt_tokens)
+    fresh_per_turn = alpha * FRESH_TAB_STARTUP_TOKENS
+    savings_per_turn = weighted - fresh_per_turn
+    if savings_per_turn <= 1000.0:
+        return weighted, None
+    breakeven = max(1, math.ceil(FRESH_TAB_STARTUP_TOKENS / savings_per_turn))
+    return weighted, breakeven
+
+
 def _format_advisory_message(
     summary: TranscriptTailSummary,
     *,
+    regime: str,
     context_triggered: bool,
     bucket_floor_tokens: int,
     compact_threshold: int,
-    cold_triggered: bool,
+    cold_reload_triggered: bool,
+    idle_gap_sec: Optional[float],
+    is_active_burst: bool,
+    weighted_burn: float,
+    breakeven_turns: Optional[int],
 ) -> str:
+    ctx_k = _format_k_tokens(summary.latest_prompt_tokens)
+    hit_pct = (
+        f" @ {int(round(summary.rolling_cache_hit_rate * 100.0))}% cache hit"
+        if summary.rolling_cache_hit_rate is not None
+        else ""
+    )
+    if regime == "cold_cache_thrash":
+        regime_tag = f"{ctx_k}{hit_pct}, cold-cache thrash"
+    elif regime == "idle_ttl_cliff":
+        idle_mins = max(1, int(round((idle_gap_sec or 0.0) / 60.0)))
+        regime_tag = f"{ctx_k}{hit_pct}, {idle_mins}m idle KV-TTL cliff"
+    elif regime == "warm_cache_boundary":
+        burst_label = "active burst" if is_active_burst else "warm cache"
+        regime_tag = f"{ctx_k}{hit_pct}, {burst_label}"
+    elif regime == "high_context_moderate_cache":
+        regime_tag = f"{ctx_k}{hit_pct}, moderate cache"
+    else:
+        regime_tag = f"{ctx_k} (scalar watermark)"
+
+    burn_str = f"weighted ~{_format_k_tokens(weighted_burn)}/turn"
+    if breakeven_turns is not None:
+        burn_str += f", break-even ~{breakeven_turns} turn{'s' if breakeven_turns != 1 else ''} vs fresh tab"
+
     reasons: List[str] = []
-    if context_triggered:
+    if regime == "idle_ttl_cliff":
+        idle_mins = max(1, int(round((idle_gap_sec or 0.0) / 60.0)))
+        reasons.append(
+            f"Context is {summary.latest_prompt_tokens:,} tokens after {idle_mins}m idle; "
+            "resuming risks a full cold-cache rewrite — roll over via `ssc` before starting a new wave."
+        )
+    elif regime == "warm_cache_boundary":
         reasons.append(
             f"Prompt context reached {summary.latest_prompt_tokens:,} tokens "
-            f"(crossed {bucket_floor_tokens:,}-token watermark; configured threshold {compact_threshold:,})."
+            f"(crossed {bucket_floor_tokens or compact_threshold:,}-token watermark; warm cache — finish current PR/wave, then roll over via `ssc`)."
         )
-    if cold_triggered:
+    elif context_triggered or regime in ("scalar_watermark", "high_context_moderate_cache"):
+        reasons.append(
+            f"Prompt context reached {summary.latest_prompt_tokens:,} tokens "
+            f"(crossed {bucket_floor_tokens or compact_threshold:,}-token watermark; configured threshold {compact_threshold:,})."
+        )
+
+    if cold_reload_triggered:
         if len(summary.distinct_models) >= 2 or summary.model_switches > 0:
             models_str = ", ".join(summary.distinct_models)
             reasons.append(
@@ -398,9 +657,13 @@ def _format_advisory_message(
                 f"(cache_read_tokens=0, input_tokens>{COLD_RELOAD_MIN_INPUT_TOKENS:,}; repeated cold reloads "
                 "burn uncached input quota)."
             )
+    elif regime == "cold_cache_thrash":
+        reasons.append(
+            "Cold-cache thrashing detected; avoid model switching and roll over via `ssc`."
+        )
 
     return (
-        "[Rule0ContextAdvisory] "
+        f"[Rule0ContextAdvisory] {regime_tag} ({burn_str}) — "
         + " ".join(reasons)
         + " Include a concise 1-line operator hint in your reply recommending: "
         "Default — run `ssc` (`session-shutdown-check`) to generate a carry-over handoff prompt and "
@@ -416,7 +679,7 @@ def evaluate_preinvocation_context_advisory(
     repo_root: Path,
     config: ProjectConfig,
 ) -> Dict[str, Any]:
-    """Evaluate watermarked top-level Antigravity `PreInvocation` context & cold-reload advisories."""
+    """Evaluate multi-signal watermarked top-level Antigravity `PreInvocation` quota-burn advisories."""
     if not isinstance(payload, Mapping) or is_claude_hook_payload(payload):
         return {}
     if str(payload.get("hookEventName") or "").strip() != "PreInvocation":
@@ -431,8 +694,9 @@ def evaluate_preinvocation_context_advisory(
     if root_conv_id and conv_id != root_conv_id:
         return {}
 
-    compact_threshold = config.rule0.context_compact_hint_tokens
-    cold_reload_min_count = config.rule0.context_cold_reload_hint_min_count
+    r0 = config.rule0
+    compact_threshold = r0.context_compact_hint_tokens
+    cold_reload_min_count = r0.context_cold_reload_hint_min_count
     if compact_threshold <= 0 and cold_reload_min_count <= 0:
         return {}
 
@@ -455,10 +719,35 @@ def evaluate_preinvocation_context_advisory(
         return {}
 
     conv_digest = _conversation_digest(conv_id)
-    last_context_bucket, cold_reload_advised, existing_doc = _load_watermark_state(wm_path, conv_digest)
+    prev_state, existing_doc = _load_watermark_state(wm_path, conv_digest)
 
+    last_context_bucket = int(prev_state["last_context_bucket"])
+    cold_reload_advised = bool(prev_state["cold_reload_advised"])
+    last_regime = str(prev_state["last_regime"])
+    turns_seen = int(prev_state["turns_seen"]) + 1
+    last_advisory_turn = int(prev_state["last_advisory_turn"])
+    last_seen_ts: Optional[float] = prev_state["last_seen_ts"]
+    last_git_head = str(prev_state["last_git_head"])
+
+    # Determine idle gap strictly from payload/transcript timestamps (never wall-clock when telemetry absent)
+    payload_ts = _extract_turn_timestamp(payload, payload)
+    current_ts = payload_ts if payload_ts is not None else summary.latest_turn_ts
+    idle_gap_sec: Optional[float] = None
+    if payload_ts is not None and summary.latest_turn_ts is not None and payload_ts >= summary.latest_turn_ts:
+        idle_gap_sec = payload_ts - summary.latest_turn_ts
+    elif payload_ts is not None and last_seen_ts is not None and payload_ts >= last_seen_ts:
+        idle_gap_sec = payload_ts - last_seen_ts
+    elif summary.latest_turn_ts is not None and last_seen_ts is not None and summary.latest_turn_ts > last_seen_ts:
+        idle_gap_sec = summary.latest_turn_ts - last_seen_ts
+    elif summary.latest_turn_ts is not None and summary.prev_turn_ts is not None and summary.latest_turn_ts >= summary.prev_turn_ts:
+        idle_gap_sec = summary.latest_turn_ts - summary.prev_turn_ts
+
+    cur_git_head = _read_git_head_sha_fs(repo_root)
+    git_boundary_crossed = bool(cur_git_head and last_git_head and cur_git_head != last_git_head)
+
+    # Watermark bucket progression
     next_context_bucket = last_context_bucket
-    context_triggered = False
+    bucket_crossed = False
     bucket_floor_tokens = 0
     if compact_threshold > 0:
         reset_ceiling = int(0.75 * compact_threshold)
@@ -467,38 +756,131 @@ def evaluate_preinvocation_context_advisory(
         elif summary.latest_prompt_tokens >= compact_threshold:
             step = max(1, compact_threshold // 2)
             bucket = 1 + (summary.latest_prompt_tokens - compact_threshold) // step
+            bucket_floor_tokens = compact_threshold + (bucket - 1) * step
             if bucket > next_context_bucket:
-                context_triggered = True
+                bucket_crossed = True
                 next_context_bucket = bucket
-                bucket_floor_tokens = compact_threshold + (bucket - 1) * step
 
+    # Cold-reload episode tracking (preserves exact existing semantics)
     next_cold_advised = cold_reload_advised
-    cold_triggered = False
+    cold_reload_triggered = False
     if cold_reload_min_count > 0:
         if summary.recent_cold_reloads < cold_reload_min_count:
             next_cold_advised = False
         elif not next_cold_advised:
-            cold_triggered = True
+            cold_reload_triggered = True
             next_cold_advised = True
 
-    if next_context_bucket != last_context_bucket or next_cold_advised != cold_reload_advised:
+    # Multi-signal regime classification
+    is_active_burst = idle_gap_sec is not None and 0.0 <= idle_gap_sec < ACTIVE_BURST_MAX_GAP_SECONDS
+    idle_ttl_sec = r0.context_idle_ttl_minutes * 60.0
+    ttl_min_tokens = min(IDLE_TTL_MIN_TOKENS, compact_threshold) if compact_threshold > 0 else IDLE_TTL_MIN_TOKENS
+    is_idle_ttl_cliff = (
+        compact_threshold > 0
+        and idle_ttl_sec > 0.0
+        and idle_gap_sec is not None
+        and idle_gap_sec >= idle_ttl_sec
+        and summary.latest_prompt_tokens >= ttl_min_tokens
+    )
+    cold_thrash_min_tokens = min(COLD_THRASH_MIN_TOKENS, compact_threshold) if compact_threshold > 0 else COLD_THRASH_MIN_TOKENS
+    is_cold_thrash_rate = (
+        cold_reload_min_count > 0
+        and summary.has_cache_telemetry
+        and summary.rolling_cache_hit_rate is not None
+        and summary.latest_prompt_tokens >= cold_thrash_min_tokens
+        and summary.rolling_cache_hit_rate < r0.context_cache_hit_warn_floor
+    )
+
+    if cold_reload_triggered or is_cold_thrash_rate:
+        regime = "cold_cache_thrash"
+    elif is_idle_ttl_cliff:
+        regime = "idle_ttl_cliff"
+    elif compact_threshold > 0 and summary.latest_prompt_tokens >= compact_threshold:
+        if not summary.has_cache_telemetry or summary.rolling_cache_hit_rate is None:
+            regime = "scalar_watermark"
+        elif summary.rolling_cache_hit_rate >= r0.context_cache_hit_warm_floor:
+            regime = "warm_cache_boundary"
+        else:
+            regime = "high_context_moderate_cache"
+    else:
+        regime = "normal"
+
+    # Hysteresis cooldown & firing decision
+    cooldown = r0.context_advisory_cooldown_turns
+    turns_since_last = (turns_seen - last_advisory_turn) if last_advisory_turn >= 0 else None
+    in_cooldown = turns_since_last is not None and turns_since_last <= cooldown
+    regime_escalated = _REGIME_RANK[regime] > _REGIME_RANK.get(last_regime, 0)
+    regime_changed = regime != last_regime and regime != "normal"
+
+    should_fire = False
+    if regime == "normal":
+        should_fire = False
+    elif cold_reload_triggered:
+        should_fire = True
+    elif regime == "idle_ttl_cliff":
+        should_fire = regime_changed or not in_cooldown
+    elif regime == "cold_cache_thrash":
+        should_fire = regime_escalated or regime_changed or bucket_crossed or not in_cooldown
+    elif regime == "warm_cache_boundary":
+        if is_active_burst:
+            # Suppress redundant mid-burst nags while cache stays hot; fire on first entry, git boundary, or after cooldown on new watermark
+            if last_advisory_turn < 0 or regime_escalated:
+                should_fire = True
+            elif git_boundary_crossed:
+                should_fire = True
+            elif bucket_crossed and not in_cooldown:
+                should_fire = True
+        else:
+            should_fire = bucket_crossed or (git_boundary_crossed and not in_cooldown)
+    else:
+        should_fire = bucket_crossed or (regime_escalated and not in_cooldown) or (git_boundary_crossed and not in_cooldown)
+
+    next_advisory_turn = turns_seen if should_fire else last_advisory_turn
+    next_regime = regime if (should_fire or regime == "normal") else last_regime
+    next_ts = current_ts if current_ts is not None else last_seen_ts
+    next_head = cur_git_head if should_fire else (last_git_head or cur_git_head)
+
+    # Persist state only when watermark/advisory/multi-signal telemetry actually needs tracking
+    should_persist = (
+        should_fire
+        or wm_path.is_file()
+        or next_context_bucket != last_context_bucket
+        or next_cold_advised != cold_reload_advised
+        or current_ts is not None
+    )
+    if should_persist:
         _save_watermark_state(
             wm_path,
             conv_digest,
             existing_doc,
-            last_context_bucket=next_context_bucket,
-            cold_reload_advised=next_cold_advised,
+            state={
+                "last_context_bucket": next_context_bucket,
+                "cold_reload_advised": next_cold_advised,
+                "last_regime": next_regime,
+                "turns_seen": turns_seen,
+                "last_advisory_turn": next_advisory_turn,
+                "last_seen_ts": next_ts,
+                "last_git_head": next_head,
+            },
         )
 
-    if not context_triggered and not cold_triggered:
+    if not should_fire:
         return {}
 
+    weighted_burn, breakeven_turns = _compute_weighted_burn_and_breakeven(
+        summary, alpha=r0.context_cached_token_weight
+    )
     advisory = _format_advisory_message(
         summary,
-        context_triggered=context_triggered,
+        regime=regime,
+        context_triggered=bucket_crossed,
         bucket_floor_tokens=bucket_floor_tokens,
         compact_threshold=compact_threshold,
-        cold_triggered=cold_triggered,
+        cold_reload_triggered=cold_reload_triggered,
+        idle_gap_sec=idle_gap_sec,
+        is_active_burst=is_active_burst,
+        weighted_burn=weighted_burn,
+        breakeven_turns=breakeven_turns,
     )
     return {
         "injectSteps": [

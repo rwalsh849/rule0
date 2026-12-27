@@ -301,6 +301,131 @@ class TestProcessDriftAndExemptionHarvest(unittest.TestCase):
             init_advice = build_adoption_advice(init_repo)
             self.assertEqual(init_advice["recommendations"], [])
 
+    def test_multi_cluster_breakdown_referenced_issues_and_opt_in_check_tracker(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            _init_git_repo(repo)
+            (repo / ".agents" / "rule0").mkdir(parents=True, exist_ok=True)
+            (repo / ".agents" / "rule0" / "VERSION").write_text("2.2.0\n", encoding="utf-8")
+            (repo / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "rule0": {
+                            "scan_dirs": ["src", "scripts"],
+                            "strict_src_dirs": ["src"],
+                        },
+                        "test_audit": {"test_dirs": ["tests"]},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            # Two distinct >=3-file clusters, one referencing closed issue #123 and one referencing open #456
+            for idx in range(3):
+                p1 = repo / "src" / f"mod_{idx}.py"
+                p1.parent.mkdir(parents=True, exist_ok=True)
+                p1.write_text(
+                    "def f():\n"
+                    "    try:\n"
+                    "        return 1\n"
+                    "    except Exception:  # rule0-ok: pre-existing adapter cleanup (#123)\n"
+                    "        return 0\n",
+                    encoding="utf-8",
+                )
+                p2 = repo / "scripts" / f"tool_{idx}.py"
+                p2.parent.mkdir(parents=True, exist_ok=True)
+                p2.write_text(
+                    "def g():\n"
+                    "    try:\n"
+                    "        return 1\n"
+                    "    except Exception:  # rule0-ok: intentional cli fallback (#456)\n"
+                    "        return 0\n",
+                    encoding="utf-8",
+                )
+
+            # 1. Default offline mode NEVER invokes gh (`subprocess.run`)
+            with mock.patch("rule0._guard_advise.subprocess.run") as mocked_run:
+                out_offline = io.StringIO()
+                with redirect_stdout(out_offline):
+                    rc_off = guard.main(["--repo-root", str(repo), "--advise"])
+                self.assertEqual(rc_off, 0)
+                mocked_run.assert_not_called()
+
+            txt = out_offline.getvalue()
+            self.assertIn("Actionable Burn-Down / Hygiene Follow-Ups:", txt)
+            self.assertIn("pre-existing adapter cleanup (#123)", txt)
+            self.assertIn("intentional cli fallback (#456)", txt)
+            self.assertIn("src/mod_0.py", txt)
+            self.assertIn("scripts/tool_2.py", txt)
+            self.assertIn("#123", txt)
+            self.assertIn("#456", txt)
+
+            adv_default = build_adoption_advice(repo)
+            self.assertNotIn("tracker_check", adv_default)
+            harvest_rec = next(r for r in adv_default["recommendations"] if r["id"] == "clustered_exemption_harvest")
+            self.assertEqual(harvest_rec["category"], "actionable_followup")
+            self.assertEqual(len(harvest_rec["clustered_exemptions"]), 2)
+            by_reason = {c["reason"]: c for c in harvest_rec["clustered_exemptions"]}
+            self.assertEqual(
+                by_reason["pre-existing adapter cleanup (#123)"]["files"],
+                ["src/mod_0.py", "src/mod_1.py", "src/mod_2.py"],
+            )
+            self.assertEqual(by_reason["pre-existing adapter cleanup (#123)"]["referenced_issues"], [123])
+            self.assertEqual(by_reason["intentional cli fallback (#456)"]["referenced_issues"], [456])
+
+            # 2. Opt-in `--check-tracker` flags CLOSED tracking issue orphan + stale blocked governance issue
+            def _fake_gh(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+                if cmd[:3] == ["gh", "issue", "view"] and cmd[3] == "123":
+                    return subprocess.CompletedProcess(
+                        cmd, 0, stdout=json.dumps({"number": 123, "state": "CLOSED", "title": "Old refactor"}), stderr=""
+                    )
+                if cmd[:3] == ["gh", "issue", "view"] and cmd[3] == "456":
+                    return subprocess.CompletedProcess(
+                        cmd, 0, stdout=json.dumps({"number": 456, "state": "OPEN", "title": "Active CLI work"}), stderr=""
+                    )
+                if cmd[:3] == ["gh", "issue", "list"]:
+                    return subprocess.CompletedProcess(
+                        cmd,
+                        0,
+                        stdout=json.dumps(
+                            [
+                                {
+                                    "number": 789,
+                                    "title": "Blocked on rule0 v2.0.0 feature",
+                                    "body": "Waiting on upstream rule0 2.0.0 release",
+                                    "labels": [{"name": "blocked"}],
+                                }
+                            ]
+                        ),
+                        stderr="",
+                    )
+                return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="unexpected")
+
+            with mock.patch("rule0._guard_advise.subprocess.run", side_effect=_fake_gh):
+                out_tr = io.StringIO()
+                with redirect_stdout(out_tr):
+                    rc_tr = guard.main(["--repo-root", str(repo), "--advise", "--check-tracker", "--json"])
+                self.assertEqual(rc_tr, 0)
+
+            tr_payload = json.loads(out_tr.getvalue())
+            rec_by_id = {r["id"]: r for r in tr_payload["recommendations"]}
+            self.assertIn("orphaned_closed_issue_exemptions", rec_by_id)
+            self.assertEqual(len(rec_by_id["orphaned_closed_issue_exemptions"]["orphaned_closed_issue_clusters"]), 1)
+            self.assertEqual(
+                rec_by_id["orphaned_closed_issue_exemptions"]["orphaned_closed_issue_clusters"][0]["closed_issues"][0]["number"],
+                123,
+            )
+            self.assertIn("stale_blocked_governance_issues", rec_by_id)
+            self.assertEqual(rec_by_id["stale_blocked_governance_issues"]["stale_blocked_issues"][0]["number"], 789)
+            self.assertTrue(tr_payload["tracker_check"]["enabled"])
+
+            # 3. `--check-tracker` without `--advise` fails closed with exit code 2
+            err_buf = io.StringIO()
+            with redirect_stderr(err_buf):
+                rc_bad = guard.main(["--repo-root", str(repo), "--check-tracker"])
+            self.assertEqual(rc_bad, 2)
+            self.assertIn("--check-tracker requires --advise", err_buf.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

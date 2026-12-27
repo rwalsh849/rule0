@@ -1078,6 +1078,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--check-bundle", type=str, default=None, metavar="PATH", help="Fail-closed air-gap check on a deploy archive or directory")
     parser.add_argument("--baseline-report", action="store_true", help="Emit read-only brownfield onboarding baseline & suggested one-way ratchet config")
     parser.add_argument("--advise", action="store_true", help="Emit read-only, non-intrusive suggestions for newly applicable rule0 capabilities")
+    parser.add_argument(
+        "--check-tracker",
+        action="store_true",
+        help="Opt-in read-only `gh` issue check with --advise to flag clustered exemptions citing closed issues and stale blocked governance issues",
+    )
     parser.add_argument("--friction-report", action="store_true", help="Emit read-only local friction telemetry report (DEC-010)")
     parser.add_argument("--since", type=float, default=None, metavar="DAYS", help="Filter --friction-report to last DAYS days")
     parser.add_argument("--check-session-budget", action="store_true", help="Evaluate session transcript size & tail prompt-token budget before spawning rolling trains (DEC-017)")
@@ -1106,6 +1111,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parser.parse_args(argv)
     if args.since is not None and not args.friction_report:
         print("ERROR: --since requires --friction-report.", file=sys.stderr)
+        return 2
+    if args.check_tracker and not args.advise:
+        print("ERROR: --check-tracker requires --advise.", file=sys.stderr)
         return 2
 
     cli_mode = any(
@@ -1278,7 +1286,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 print("Ratchet tighten opportunities:", json.dumps(report["tighten_opportunities"]))
 
     if args.advise:
-        advice = build_adoption_advice(root, config=cfg)
+        advice = build_adoption_advice(root, config=cfg, check_tracker=args.check_tracker)
         drift_parse_errors = int((advice.get("process_drift") or {}).get("parse_error_count") or 0)
         if args.json:
             print(json.dumps(advice, indent=2))
@@ -1286,9 +1294,38 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(f"OK: 0 adoption recommendations in {root}")
         else:
             print(f"Adoption recommendations ({advice['recommendation_count']}) for {root}:")
-            for rec in advice["recommendations"]:
+            actionable_recs = [r for r in advice["recommendations"] if r.get("category") == "actionable_followup"]
+            config_recs = [r for r in advice["recommendations"] if r.get("category") != "actionable_followup"]
+
+            def _print_rec(rec: Mapping[str, Any]) -> None:
                 prio = str(rec.get("priority", "medium")).upper()
                 print(f"  - [P:{prio} | Level {rec['level']} / {rec['id']}] {rec['reason']} -> {rec['suggestion']}")
+                if rec.get("id") == "clustered_exemption_harvest":
+                    for cl in rec.get("clustered_exemptions") or ():
+                        refs = ", ".join(f"#{n}" for n in (cl.get("referenced_issues") or ()))
+                        ref_suffix = f" | issues: {refs}" if refs else ""
+                        files_str = ", ".join(cl.get("files") or ())
+                        print(
+                            f"      * {cl['reason']!r}: {cl['occurrence_count']} occ(s) across "
+                            f"{cl['file_count']} file(s){ref_suffix} [{files_str}]"
+                        )
+                elif rec.get("id") == "orphaned_closed_issue_exemptions":
+                    for orph in rec.get("orphaned_closed_issue_clusters") or ():
+                        c_refs = ", ".join(f"#{ci['number']} ({ci['state']})" for ci in (orph.get("closed_issues") or ()))
+                        files_str = ", ".join(orph.get("files") or ())
+                        print(
+                            f"      * {orph['reason']!r}: {orph['occurrence_count']} occ(s) across "
+                            f"{orph['file_count']} file(s) | closed: {c_refs} [{files_str}]"
+                        )
+
+            if actionable_recs:
+                print("  Actionable Burn-Down / Hygiene Follow-Ups:")
+                for rec in actionable_recs:
+                    _print_rec(rec)
+            if config_recs:
+                print("  Config Opt-Ins:")
+                for rec in config_recs:
+                    _print_rec(rec)
         if drift_parse_errors > 0:
             if not args.json:
                 print(
