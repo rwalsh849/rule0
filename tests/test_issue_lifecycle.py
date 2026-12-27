@@ -899,7 +899,7 @@ class TestServerSideIssueLifecycle(unittest.TestCase):
         with self.assertRaises(WorkQueueError) as cm_dec:
             sync_pr_issue_lifecycle(
                 tracker_decision,
-                pr_title="feat: #12",
+                pr_title="feat: Closes #12",
                 pr_body="",
                 github_repo="acme/demo",
             )
@@ -930,8 +930,8 @@ class TestServerSideIssueLifecycle(unittest.TestCase):
         )
         res1 = sync_pr_issue_lifecycle(
             tracker_ok,
-            pr_title="feat: ship #20, #21, and #24",
-            pr_body="Refs #22, PR #23, missing #999",
+            pr_title="feat: Closes #20, Fixes #21, Resolves #24",
+            pr_body="Closes #22, Fixes #23, Resolves #999",
             github_repo="acme/demo",
         )
         self.assertEqual(len(res1["updated"]), 2)
@@ -965,8 +965,8 @@ class TestServerSideIssueLifecycle(unittest.TestCase):
         prev_writes = len(tracker_ok.updates)
         res2 = sync_pr_issue_lifecycle(
             tracker_ok,
-            pr_title="feat: ship #20, #21, and #24",
-            pr_body="Refs #22, PR #23, missing #999",
+            pr_title="feat: Closes #20, Fixes #21, Resolves #24",
+            pr_body="Closes #22, Fixes #23, Resolves #999",
             github_repo="acme/demo",
         )
         self.assertEqual(res2["updated"], [])
@@ -1070,7 +1070,7 @@ class TestServerSideIssueLifecycle(unittest.TestCase):
         self.assertNotIn("github.event.pull_request.body", text)
         self.assertNotIn("github.event.pull_request.title", text)
         self.assertIn('--github-event-path "$GITHUB_EVENT_PATH"', text)
-        self.assertIn('default: "v0.2.3"', text)
+        self.assertIn('default: "v0.2.5"', text)
         self.assertIn("GITHUB_TOKEN: ${{ github.token }}", text)
         self.assertNotIn("secrets.GITHUB_TOKEN", text)
 
@@ -1262,7 +1262,7 @@ class TestServerSideIssueLifecycle(unittest.TestCase):
         )
 
         # End-to-end sync_pr_issue_lifecycle: blocked historical #11 and unrelated open #12 inside receipt
-        # MUST NOT block the PR or receive pr-open:* labels; only #42 and #43 are synced.
+        # plus non-closing `Also refs #43` MUST NOT block the PR or receive pr-open:* labels; only closing #42 is synced.
         tracker = _FakeTracker(
             {
                 "11": {"number": 11, "state": "open", "labels": [{"name": "blocked"}]},
@@ -1277,18 +1277,18 @@ class TestServerSideIssueLifecycle(unittest.TestCase):
             pr_body=pr_body,
             github_repo="acme/demo",
         )
-        self.assertEqual(res["checked"], [42, 43])
-        self.assertEqual([u["issue"] for u in res["updated"]], [42, 43])
+        self.assertEqual(res["checked"], [42])
+        self.assertEqual([u["issue"] for u in res["updated"]], [42])
         self.assertEqual({x["name"] for x in tracker.issues["11"]["labels"]}, {"blocked"})
         self.assertEqual({x["name"] for x in tracker.issues["12"]["labels"]}, {"in-progress:local"})
         self.assertEqual({x["name"] for x in tracker.issues["42"]["labels"]}, {"pr-open:local"})
-        self.assertEqual({x["name"] for x in tracker.issues["43"]["labels"]}, {"pr-open:local"})
+        self.assertEqual({x["name"] for x in tracker.issues["43"]["labels"]}, {"needs-design-and-approval"})
 
-        # Negative check: an author-written ref to blocked #11 outside the receipt STILL fails closed!
+        # Negative check: an author-written closing keyword on blocked #11 outside the receipt STILL fails closed!
         with self.assertRaises(WorkQueueError):
             sync_pr_issue_lifecycle(
                 tracker,
-                pr_title="fix: touches #11",
+                pr_title="fix: Closes #11",
                 pr_body=pr_body,
                 github_repo="acme/demo",
             )
