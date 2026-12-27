@@ -235,6 +235,41 @@ class TestPreReadHookAndSpecGapTelemetry(unittest.TestCase):
             self.assertEqual(res, {"decision": "allow"})
             self.assertIn("WARNING:", err_buf.getvalue())
 
+            # Also fails open (never blocks) when a plugin raises ValueError/ConfigError during on_read_tool_use
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "repo_name": "pre-read-fail-open-valerr",
+                        "rule0": {"pre_read_hook": True},
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            class _RaisingReadPlugin(Rule0Plugin):
+                name = "stub_raising_read_310"
+
+                def on_read_tool_use(self, repo_root, config, payload):
+                    raise ConfigError("simulated bad plugins.sdid config")
+
+            register_builtin_plugin_factory("stub_raising_read_310", lambda _r, _c: _RaisingReadPlugin())
+            try:
+                err_buf2 = io.StringIO()
+                with redirect_stderr(err_buf2):
+                    res2 = handle_hook_payload(
+                        {
+                            "hookEventName": "PreToolUse",
+                            "toolCall": {"name": "Read", "args": {"file_path": "README.md"}},
+                        },
+                        repo_root=root,
+                    )
+                self.assertEqual(res2, {"decision": "allow"})
+                self.assertIn("WARNING:", err_buf2.getvalue())
+            finally:
+                unregister_builtin_plugin_factory("stub_raising_read_310")
+
     def test_profile_b_spec_gap_telemetry_summary_and_symlink_rejection(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td).resolve()
