@@ -400,6 +400,11 @@ def _validate_node_against_schema(
             )
             return
 
+    if "const" in schema:
+        const_val = schema["const"]
+        if type(value) is not type(const_val) or value != const_val:
+            errors.append(f"[ReceiptSchema] '{path_label}' value {value!r} != const {const_val!r}")
+
     enum_vals = schema.get("enum")
     if isinstance(enum_vals, list) and value not in enum_vals:
         errors.append(f"[ReceiptSchema] '{path_label}' value {value!r} not in enum {enum_vals}")

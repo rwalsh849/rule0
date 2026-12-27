@@ -20,13 +20,18 @@ from rule0._guard_test_quality import (
     discover_src_root_packages as _discover_src_root_packages,
     summarize_rule_counts,
 )
-from rule0.config import DEFAULT_SKIP_DIRS, ProjectConfig
+from rule0.config import DEFAULT_SKIP_DIRS, ProjectConfig, build_canonical_git_diff_cmd
 
 
 def run_git(root: Path, args: Sequence[str]) -> subprocess.CompletedProcess[str]:
+    cmd = (
+        build_canonical_git_diff_cmd(root, args[1:])
+        if args and str(args[0]) == "diff"
+        else ["git", "-C", str(root), "-c", "core.quotepath=false", *args]
+    )
     try:
         return subprocess.run(
-            ["git", "-C", str(root), "-c", "core.quotepath=false", *args],
+            cmd,
             capture_output=True,
             text=True,
             encoding="utf-8",

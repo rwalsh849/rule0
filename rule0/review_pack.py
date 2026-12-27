@@ -165,63 +165,67 @@ def classify_boundary_hotspots(
     }
 
     hotspots: List[Dict[str, Any]] = []
-    for status, _old_p, new_p in diff_entries:
-        if is_under_any_dir_prefix(new_p, test_dirs):
-            continue
+    for status, old_p, new_p in diff_entries:
+        candidate_paths: List[Tuple[str, bool]] = [(new_p, status == "D")]
+        if old_p is not None and old_p != new_p:
+            candidate_paths.append((old_p, True))
+        for cand_p, is_deleted_or_moved in candidate_paths:
+            if is_under_any_dir_prefix(cand_p, test_dirs):
+                continue
 
-        base_name = Path(new_p).name
-        parts_lower = [p.lower() for p in Path(new_p).parts]
-        ln = 1 if status == "D" else first_changed_line_in_diff(root, merge_base_sha, git_head_sha, new_p)
+            base_name = Path(cand_p).name
+            parts_lower = [p.lower() for p in Path(cand_p).parts]
+            ln = 1 if is_deleted_or_moved else first_changed_line_in_diff(root, merge_base_sha, git_head_sha, cand_p)
 
-        matched_core = sorted(
-            nid for nid, globs in core_node_globs.items() if any(matches_module_glob(new_p, g) for g in globs)
-        )
-        is_sec_or_hook = (
-            bool(matched_core)
-            or new_p in _SECURITY_HOOK_EXACT_PATHS
-            or any(new_p.startswith(pfx) for pfx in _SECURITY_HOOK_PREFIXES)
-            or base_name in ("hooks.json", "hook_python.py", "pre-commit", "pre-push")
-            or fnmatch.fnmatch(base_name, "*_hooks.py")
-            or fnmatch.fnmatch(base_name, "hook_*.py")
-            or "security" in parts_lower[:-1]
-            or (new_p.startswith("spec/contracts/") and ("security" in base_name.lower() or "hook" in base_name.lower()))
-        )
-        if is_sec_or_hook:
-            sym = matched_core[0] if matched_core else None
-            reason_lbl = (
-                f"Modified `core`-tier node `{matched_core[0]}` module ({status})"
-                if matched_core
-                else f"Modified hook/security boundary artifact ({status})"
+            matched_core = sorted(
+                nid for nid, globs in core_node_globs.items() if any(matches_module_glob(cand_p, g) for g in globs)
             )
-            hotspots.append(
-                {
-                    "kind": "security_or_hook_boundary",
-                    "path": new_p,
-                    "line": ln,
-                    "symbol": sym,
-                    "detail": reason_lbl,
-                }
+            is_sec_or_hook = (
+                bool(matched_core)
+                or cand_p in _SECURITY_HOOK_EXACT_PATHS
+                or any(cand_p.startswith(pfx) for pfx in _SECURITY_HOOK_PREFIXES)
+                or base_name in ("hooks.json", "hook_python.py", "pre-commit", "pre-push")
+                or fnmatch.fnmatch(base_name, "*_hooks.py")
+                or fnmatch.fnmatch(base_name, "hook_*.py")
+                or "security" in parts_lower[:-1]
+                or (cand_p.startswith("spec/contracts/") and ("security" in base_name.lower() or "hook" in base_name.lower()))
             )
-            continue
+            if is_sec_or_hook:
+                sym = matched_core[0] if matched_core else None
+                reason_lbl = (
+                    f"Modified `core`-tier node `{matched_core[0]}` module ({status})"
+                    if matched_core
+                    else f"Modified hook/security boundary artifact ({status})"
+                )
+                hotspots.append(
+                    {
+                        "kind": "security_or_hook_boundary",
+                        "path": cand_p,
+                        "line": ln,
+                        "symbol": sym,
+                        "detail": reason_lbl,
+                    }
+                )
+                continue
 
-        is_ci_or_release = (
-            new_p in _CI_RELEASE_EXACT_PATHS
-            or any(new_p.startswith(pfx) for pfx in _CI_RELEASE_PREFIXES)
-            or fnmatch.fnmatch(base_name, "Dockerfile.*")
-            or fnmatch.fnmatch(base_name, "docker-compose*.yml")
-            or fnmatch.fnmatch(base_name, "docker-compose*.yaml")
-            or (new_p.startswith("scripts/") and "release" in base_name.lower())
-        )
-        if is_ci_or_release:
-            hotspots.append(
-                {
-                    "kind": "ci_or_release_workflow",
-                    "path": new_p,
-                    "line": ln,
-                    "symbol": None,
-                    "detail": f"Modified CI/build/release workflow or manifest ({status})",
-                }
+            is_ci_or_release = (
+                cand_p in _CI_RELEASE_EXACT_PATHS
+                or any(cand_p.startswith(pfx) for pfx in _CI_RELEASE_PREFIXES)
+                or fnmatch.fnmatch(base_name, "Dockerfile.*")
+                or fnmatch.fnmatch(base_name, "docker-compose*.yml")
+                or fnmatch.fnmatch(base_name, "docker-compose*.yaml")
+                or (cand_p.startswith("scripts/") and "release" in base_name.lower())
             )
+            if is_ci_or_release:
+                hotspots.append(
+                    {
+                        "kind": "ci_or_release_workflow",
+                        "path": cand_p,
+                        "line": ln,
+                        "symbol": None,
+                        "detail": f"Modified CI/build/release workflow or manifest ({status})",
+                    }
+                )
 
     return hotspots
 
@@ -799,13 +803,17 @@ def verify_review_receipt(
             f"requested --base-ref ({str(expected_base_ref).strip()!r})"
         )
 
+    eff_live_base_ref = recorded_base_ref
     live_mb, mb_err = resolve_merge_base_sha(root, recorded_base_ref)
     if (
         (mb_err is not None or live_mb is None)
         and expected_base_ref is not None
         and normalize_base_ref_branch(expected_base_ref) == normalize_base_ref_branch(recorded_base_ref)
     ):
-        live_mb, mb_err = resolve_merge_base_sha(root, str(expected_base_ref).strip())
+        cand_base = str(expected_base_ref).strip()
+        live_mb, mb_err = resolve_merge_base_sha(root, cand_base)
+        if mb_err is None and live_mb is not None:
+            eff_live_base_ref = cand_base
     if mb_err is not None or live_mb is None:
         errors.append(f"[ReceiptStaleMergeBase] {mb_err or f'Cannot resolve base_ref {recorded_base_ref!r}'}")
     elif live_mb.lower() != receipt["merge_base_sha"]:
@@ -869,7 +877,7 @@ def verify_review_receipt(
             ) = _collect_plugin_design_and_eval(
                 root,
                 cfg,
-                eff_base_ref=recorded_base_ref,
+                eff_base_ref=eff_live_base_ref,
                 merge_base_sha=mb_lower,
                 git_head_sha=live_head,
                 diff_entries=live_diff_entries,
@@ -880,7 +888,7 @@ def verify_review_receipt(
             live_testing, testing_hotspots = compute_pillar_testing(
                 root,
                 cfg,
-                eff_base_ref=recorded_base_ref,
+                eff_base_ref=eff_live_base_ref,
                 merge_base_sha=mb_lower,
                 git_head_sha=live_head,
                 diff_entries=live_diff_entries,

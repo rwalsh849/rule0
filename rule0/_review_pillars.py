@@ -26,7 +26,7 @@ from rule0._guard_test_quality import (
     find_untested_code_diff_files,
     summarize_rule_counts,
 )
-from rule0.config import ProjectConfig
+from rule0.config import ProjectConfig, build_canonical_git_diff_cmd
 from rule0.test_audit import audit_test_files_static
 
 GIT_TIMEOUT_S = 20.0
@@ -482,6 +482,20 @@ def compute_commit_range_diff_sha256(
     return hashlib.sha256(proc.stdout).hexdigest()
 
 
+def _is_relpath_under_skip_dirs(
+    rel_path: str,
+    single_names: Set[str],
+    multi_prefixes: Tuple[str, ...],
+) -> bool:
+    norm = _norm_relpath(rel_path).strip("/")
+    if not norm:
+        return False
+    parts = [p for p in norm.split("/") if p]
+    if any(part in single_names for part in parts[:-1]):
+        return True
+    return any(norm.startswith(f"{prefix}/") for prefix in multi_prefixes)
+
+
 def collect_diff_name_status(
     root: Path,
     merge_base_sha: str,
@@ -492,18 +506,7 @@ def collect_diff_name_status(
     """Return `(status_code, old_relpath_or_none, new_relpath)` for `<merge_base_sha>..<git_head_sha>`."""
     excluded = {_norm_relpath(r) for r in exclude_relpaths if r}
     proc = subprocess.run(
-        [
-            "git",
-            "-C",
-            str(root),
-            "-c",
-            "core.quotepath=false",
-            "diff",
-            "--name-status",
-            "-z",
-            merge_base_sha,
-            git_head_sha,
-        ],
+        build_canonical_git_diff_cmd(root, ["--name-status", "-z", merge_base_sha, git_head_sha]),
         capture_output=True,
         check=False,
         timeout=20.0,
@@ -598,10 +601,11 @@ def _collect_diff_added_rule0_ok_hotspots(
     skip_dirs: Set[str],
 ) -> List[Dict[str, Any]]:
     hotspots: List[Dict[str, Any]] = []
+    skip_single, skip_multi = _normalize_skip_dir_entries(sorted(skip_dirs))
     for status, old_p, new_p in diff_entries:
         if status == "D" or not new_p.endswith(".py"):
             continue
-        if any(part in skip_dirs for part in Path(new_p).parts[:-1]):
+        if _is_relpath_under_skip_dirs(new_p, skip_single, skip_multi):
             continue
         new_src = _git_show_blob_text(root, git_head_sha, new_p)
         if new_src is None:
@@ -663,9 +667,14 @@ def _collect_diff_added_rule0_ok_hotspots(
 
 
 def first_changed_line_in_diff(root: Path, merge_base_sha: str, git_head_sha: str, rel_posix: str) -> int:
-    proc = run_git_review(
-        root,
-        ["diff", "-U0", "--no-ext-diff", merge_base_sha, git_head_sha, "--", rel_posix],
+    proc = subprocess.run(
+        build_canonical_git_diff_cmd(root, ["-U0", merge_base_sha, git_head_sha, "--", rel_posix]),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        timeout=GIT_TIMEOUT_S,
     )
     if proc.returncode == 0:
         for raw in proc.stdout.splitlines():
@@ -744,12 +753,13 @@ def _collect_diff_touched_test_nodes(
 ) -> Tuple[List[str], List[str]]:
     verified: Set[str] = set()
     negative: Set[str] = set()
+    skip_single, skip_multi = _normalize_skip_dir_entries(sorted(skip_dirs))
     for status, _old_p, new_p in diff_entries:
         if status == "D" or not new_p.endswith(".py"):
             continue
         if not is_under_any_dir_prefix(new_p, test_dirs):
             continue
-        if any(part in skip_dirs for part in Path(new_p).parts[:-1]):
+        if _is_relpath_under_skip_dirs(new_p, skip_single, skip_multi):
             continue
         src = _git_show_blob_text(root, git_head_sha, new_p)
         if src is None:

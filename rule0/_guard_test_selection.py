@@ -17,7 +17,7 @@ import subprocess
 import sys
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
-from rule0.config import ProjectConfig, load_config
+from rule0.config import ProjectConfig, build_canonical_git_diff_cmd, load_config
 
 _FULL_SUITE_FALLBACK_BASENAMES: frozenset[str] = frozenset(
     {
@@ -67,7 +67,7 @@ def _resolve_merge_base(root: Path, base_ref: str) -> Tuple[str, str]:
 
 def _collect_changed_relpaths(root: Path, merge_base: str, skip_dirs: Set[str]) -> List[str]:
     diff_proc = subprocess.run(
-        ["git", "-C", str(root), "-c", "core.quotepath=false", "diff", "--name-status", "-z", "-M", merge_base],
+        build_canonical_git_diff_cmd(root, ["--name-status", "-z", "-M", merge_base], allow_renames=True),
         capture_output=True,
         check=False,
         timeout=20.0,

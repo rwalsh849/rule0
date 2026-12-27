@@ -22,6 +22,7 @@ from rule0.config import (
     LayerDef,
     LayerGravityConfig,
     ProjectConfig,
+    build_canonical_git_diff_cmd,
 )
 
 _RULE0_OK_COMMENT_RE = re.compile(r"\brule0-ok\s*:\s*\S+", re.IGNORECASE)
@@ -749,36 +750,12 @@ def _collect_diff_added_all_lines(
     staged: bool,
 ) -> Dict[str, Set[int]]:
     if staged:
-        diff_cmd = [
-            "git",
-            "-C",
-            str(root),
-            "-c",
-            "core.quotepath=false",
-            "-c",
-            "diff.noprefix=false",
-            "diff",
-            "--cached",
-            "--no-renames",
-            "--unified=0",
-        ]
+        diff_cmd = build_canonical_git_diff_cmd(root, ["--cached", "--unified=0"])
         diff_label = "staged index"
     else:
         if resolved_base is None:
             return {}
-        diff_cmd = [
-            "git",
-            "-C",
-            str(root),
-            "-c",
-            "core.quotepath=false",
-            "-c",
-            "diff.noprefix=false",
-            "diff",
-            "--no-renames",
-            "--unified=0",
-            resolved_base,
-        ]
+        diff_cmd = build_canonical_git_diff_cmd(root, ["--unified=0", resolved_base])
         diff_label = resolved_base
     proc = _run_git_text(diff_cmd, timeout=30.0, label=f"git diff (layer_gravity against {diff_label})")
     if proc.returncode != 0:

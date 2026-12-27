@@ -96,6 +96,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RULE0_DIR: ${{ inputs.rule0_path }}
+          RULE0_DIR_IS_SET: ${{ inputs.rule0_path != null }}
           RULE0_REF: ${{ inputs.rule0_ref }}
           BASE_REF: ${{ inputs.base_ref }}
           PR_BASE_REF: ${{ github.base_ref }}
@@ -106,8 +107,12 @@ jobs:
           COMMENT_PR: ${{ inputs.comment_pr }}
         run: |
           set -euo pipefail
-          RULE0_DIR="${RULE0_DIR-.rule0}"
           RULE0_REF="${RULE0_REF:-v2.3.4}"
+          if [ "${RULE0_DIR_IS_SET:-false}" != "true" ] && [ -z "${RULE0_DIR:-}" ]; then
+            if [ -e ".rule0" ] || { [ -f .gitmodules ] && git config -f .gitmodules --get-regexp '^submodule\..*\.path$' 2>/dev/null | awk '{print $2}' | grep -Fxq -- ".rule0"; }; then
+              RULE0_DIR=".rule0"
+            fi
+          fi
 
           if [ -n "$RULE0_DIR" ] && [ -f "$RULE0_DIR/rule0/cli.py" ]; then
             RULE0_ABS_CLI="$(pwd)/$RULE0_DIR/rule0/cli.py"

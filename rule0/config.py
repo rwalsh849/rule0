@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import subprocess  # noqa: F401 — preserved for callers/tests patching rule0.config.subprocess.run
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from rule0._config_models import (
     CONFIG_CANDIDATE_RELPATHS as CONFIG_CANDIDATE_RELPATHS,
@@ -965,5 +965,41 @@ def load_config(
         plugins=plugins_cfg,
         config_path=resolved_path,
     )
+
+
+def build_canonical_git_diff_cmd(
+    repo_root: Path,
+    diff_args: Sequence[str],
+    *,
+    allow_renames: bool = False,
+) -> List[str]:
+    """Build a canonical `git diff` argv immune to user `diff.*` / `core.quotepath` overrides."""
+    extra = [str(a) for a in diff_args]
+    cmd: List[str] = [
+        "git",
+        "-C",
+        str(repo_root),
+        "-c",
+        "core.quotepath=false",
+        "-c",
+        "color.ui=false",
+        "-c",
+        "color.diff=false",
+        "-c",
+        "diff.noprefix=false",
+        "-c",
+        "diff.mnemonicPrefix=false",
+    ]
+    if not allow_renames:
+        cmd.extend(["-c", "diff.renames=false"])
+    cmd.append("diff")
+    if "--no-color" not in extra:
+        cmd.append("--no-color")
+    if "--no-ext-diff" not in extra:
+        cmd.append("--no-ext-diff")
+    if not allow_renames and "--no-renames" not in extra:
+        cmd.append("--no-renames")
+    cmd.extend(extra)
+    return cmd
 
 
