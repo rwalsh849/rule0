@@ -516,7 +516,11 @@ def build_review_receipt(
     )
     rel_att = resolve_repo_confined_relpath(root, att_path_obj)
     ignored_untracked = tuple(p for p in (rel_output, rel_att) if p is not None)
-    dirty_entries = inspect_working_tree_dirty_entries(root, ignore_untracked_relpaths=ignored_untracked)
+    dirty_entries = inspect_working_tree_dirty_entries(
+        root,
+        ignore_untracked_relpaths=ignored_untracked,
+        ignore_untracked_skip_dirs=cfg.rule0.skip_dirs,
+    )
     if dirty_entries and not allow_dirty:
         preview = ", ".join(dirty_entries[:5])
         raise ValueError(
@@ -758,8 +762,13 @@ def verify_review_receipt(
             errors.append(f"[ConfigError] {exc}")
 
     rel_receipt = resolve_repo_confined_relpath(root, rpath)
+    skip_dirs_for_dirty = cfg.rule0.skip_dirs if cfg is not None else ()
     try:
-        dirty_entries = inspect_working_tree_dirty_entries(root, ignore_untracked_relpath=rel_receipt)
+        dirty_entries = inspect_working_tree_dirty_entries(
+            root,
+            ignore_untracked_relpath=rel_receipt,
+            ignore_untracked_skip_dirs=skip_dirs_for_dirty,
+        )
     except ValueError as exc:
         errors.append(str(exc))
         dirty_entries = []
@@ -1247,7 +1256,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         f"[ColdAuditTrackedPath] Refusing to write cold-audit attestation to git-tracked path "
                         f"{rel_att!r}; write outside the tracked working tree (e.g. .git/cold_audit_attestation.json)"
                     )
-            dirty_entries = inspect_working_tree_dirty_entries(root, ignore_untracked_relpath=rel_att)
+            dirty_entries = inspect_working_tree_dirty_entries(
+                root,
+                ignore_untracked_relpath=rel_att,
+                ignore_untracked_skip_dirs=cfg.rule0.skip_dirs,
+            )
             if dirty_entries and not args.allow_dirty:
                 raise ValueError(
                     f"[ColdAuditDirtyTree] Refusing to seal cold-audit attestation on dirty working tree "

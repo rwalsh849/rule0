@@ -1232,6 +1232,28 @@ class TestPackagingAndResourceResolution(unittest.TestCase):
             ssc_skill.index("### 1. Chat & Ephemeral Context"),
         )
 
+    def test_session_shutdown_check_skill_audits_all_worktrees_and_handoff_path(self) -> None:
+        """Issue #324: ssc audits all linked worktrees, surfaces non-main primary checkout, and logs worktree path."""
+        ssc_skill = (REPO_ROOT / "skills" / "session-shutdown-check" / "SKILL.md").read_text(encoding="utf-8")
+        # Read-only-first and fail-closed contract remains intact
+        self.assertIn("Strictly Read-Only First", ssc_skill)
+        self.assertIn("UNVERIFIED / AT RISK", ssc_skill)
+        # Per-worktree porcelain inspection and upstream ahead-count audit
+        self.assertIn("git worktree list --porcelain", ssc_skill)
+        self.assertIn('git -C "$wt" status --short --branch', ssc_skill)
+        self.assertIn("@{u}..HEAD", ssc_skill)
+        self.assertIn("any linked Git worktree", ssc_skill)
+        # Read-only poweruser worktree cross-check when > 1 worktree exists
+        self.assertIn("poweruser worktree --repo-root . audit", ssc_skill)
+        self.assertNotIn("poweruser worktree --repo-root . cleanup", ssc_skill)
+        # Explicit worktree path and non-main primary checkout hygiene in handoff prompt
+        self.assertIn("Active Worktree Path:", ssc_skill)
+        self.assertIn("git checkout main && git pull", ssc_skill)
+        self.assertLess(
+            ssc_skill.index("git worktree list --porcelain"),
+            ssc_skill.index("Active Worktree Path:"),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

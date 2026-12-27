@@ -4,7 +4,7 @@
 
 ---
 
-## Operator Checklist (6 High-Leverage Habits)
+## Operator Checklist (7 High-Leverage Habits)
 
 1. **Choose a cache-durable standalone single model — never Orchestrator or `Gemini Helium` — for idle-wakeup (`> 2 min`) tabs**
    - **Rule:** Reserve **Orchestrator** (two-model Plan–Execute) and **`Gemini Helium` (`gemini-helium-*`)** strictly for short, bursty single-shot coding tasks (`< 1–2 min` between tool calls). Switch the UI model selector to a cache-durable **standalone single model** (`Gemini Carbon`, `Gemini Neon`, or `Gemini Hydrogen (Medium)`) before launching any long-lived tab that sleeps `> 2 min` between wakeups (SDLC `/swarm` coordinators, persistent train roles, Ops monitors, or multi-hour research/evaluation tabs) — **avoid `Gemini Helium` (`gemini-helium-*`) both standalone and as an Orchestrator executor on any session with `> 2 min` idle pauses**.
@@ -25,7 +25,14 @@
    | `gemini-4-hydrogen-high` | `99.3%` (`2920/2942`) | `83.3%` (`30/36`) | `59.3%` (`16/27`) | `60.0%` (`15/25`) | `66.7%` (`8/12`) |
    | `gemini-helium-high` | `98.8%` (`6527/6608`) | **`18.0%`** (`20/111`) | **`1.7%`** (`1/58`) | **`0.0%`** (`0/132`) | **`0.0%`** (`0/52`) |
 
-3. **Prefer `ssc` + fresh-tab handoff prompt over `/compact` (`~200k` context or wave/`main` checkpoints)**
+3. **Verify Workspace Trust & Hook Liveness before relying on automated `rule0` guards (Antigravity `2.43.0+`)**
+   - **Rule:** Before trusting mechanical `rule0` lifecycle hooks in a fresh checkout, new worktree, or after a desktop ↔ Remote Agents plugin sync:
+     1. Confirm the workspace is **Trusted** (`Settings -> Projects`, with **no** **`This project is in Restricted Mode`** banner above the composer) so repository `.agents/hooks.json` / `adapters/antigravity/hooks.json` is not silently disabled.
+     2. Check the Plugin Manager for any **`Needs review`** badge pausing `rule0` local shell hooks after desktop ↔ Remote Agents plugin syncs, and explicitly review/confirm the hook commands.
+     3. Prefer registering `rule0` in your global `plugins.json` (or installing via Plugin Manager) alongside repository hooks + Git hooks (`.git/hooks/{pre-commit,pre-push}`) so `rule0/guard.py` remains active across newly created worktrees — including `<appDataDir>`-managed worktrees.
+   - **Why:** Starting in Antigravity `2.43.0`, **Restricted Mode** continues loading inert Markdown (`AGENTS.md` rules and `SKILL.md` skills) while silently blocking repository `hooks.json` and repo-bundled executable hooks, creating a false sense of protection. Linked `git worktree add` folders inherit trust from a trusted main repo, but `<appDataDir>`-managed worktrees do **not** inherit trust from `~` or `<appDataDir>`, and newly synced hook-bearing plugins pause under **`Needs review`** until approved. Global `plugins.json` registration and Git hooks/CI stay active regardless.
+
+4. **Prefer `ssc` + fresh-tab handoff prompt over `/compact` (`~200k` context or wave/`main` checkpoints)**
    - **Rule:** When a session approaches `~200k` context tokens — or whenever a wave or `main` promotion checkpoint completes — run [`ssc`](../../skills/session-shutdown-check/SKILL.md) and paste its handoff prompt into a **fresh tab**. Reserve `/compact` strictly as an in-place fallback for active mid-wave `/swarm` boards.
    - **Why (`ssc` rollover vs. `/compact`):**
 
@@ -34,14 +41,14 @@
      | **`ssc` + fresh-tab handoff** *(default)* | `~200k` context, wave boundaries, `main` promotions, or wrong model mode | Skips a `200k–500k` summarization turn, starts cleanly at `~20k–30k` tokens with zero context rot, and lets you switch model modes (e.g., off Orchestrator). |
      | **`/compact`** *(in-place fallback only)* | Active mid-wave `/swarm` coordinator that cannot detach from live workers/board | Pays an immediate full-context summarization pass in-place and cannot change the tab's root model mode, though it caps subsequent turn growth. |
 
-4. **Stagger parallel SDLC `/swarm` trains & close finished trains promptly**
+5. **Stagger parallel SDLC `/swarm` trains & close finished trains promptly**
    - **Rule:** Prefer **1 active `/swarm` train** at a time (or cap concurrent trains tightly), and close/archive finished coordinator tabs immediately after shutdown verification so no background train keeps spawning waves.
    - **Why:** Running `3+` concurrent trains peaks at `35–40` active conversations/hour and can exhaust a rolling 5-hour quota window in `~3 hours` even with healthy prompt-cache hit rates.
 
-5. **Isolate recurring Ops / long-job monitoring into a fresh lightweight single-model tab**
+6. **Isolate recurring Ops / long-job monitoring into a fresh lightweight single-model tab**
    - **Rule:** Never leave `10–15 min` recurring checks attached to an accumulated coding or research tab (`> 100k` context). Run sustained monitoring via a dedicated lightweight single-model watcher/tab (`< 20k` context) per [`LONG_JOB_MONITORING.md`](https://github.com/rwalsh849/rule0-poweruser/blob/main/standards/LONG_JOB_MONITORING.md) in companion `rwalsh849/rule0-poweruser`, and cancel schedules as soon as the job or incident closes.
    - **Why:** A `10–15 min` timer inside a `200k–500k` tab reloads the entire history uncached (`0%` cache hit) just to evaluate a 2-line liveness check.
 
-6. **Batch replies to active coordinator or Orchestrator tabs**
+7. **Batch replies to active coordinator or Orchestrator tabs**
    - **Rule:** Combine `2–3` related decisions, approvals, or follow-ups into a single message rather than sending rapid back-to-back replies to an active coordinator or Orchestrator tab.
    - **Why:** Every separate mid-run user message interrupts execution and forces a Plan-mode hand-back — triggering an immediate full-context cold cache miss in two-model Orchestrator sessions.

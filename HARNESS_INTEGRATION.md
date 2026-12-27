@@ -93,7 +93,9 @@ or copy `.rule0/enforcement/github-actions/rule0-ci.yml` into your own `.github/
 
 ### Antigravity Operator Playbook (`adapters/antigravity/`)
 
-For Antigravity human-side UI controls that automated hooks cannot enforce (standalone single-model selection vs. Orchestrator on `> 2 min` idle-wakeup tabs, auditing `Settings -> Models -> Orchestrator Settings`, `ssc` fresh-tab rollover vs. `/compact` around `~200k` context, staggering `/swarm` trains, isolating `10–15 min` Ops watchers, and batching mid-run replies), see [`adapters/antigravity/OPERATOR_BEST_PRACTICES.md`](adapters/antigravity/OPERATOR_BEST_PRACTICES.md).
+For Antigravity human-side UI controls that automated hooks cannot enforce (standalone single-model selection vs. Orchestrator on `> 2 min` idle-wakeup tabs, auditing `Settings -> Agent -> Models -> Orchestrator Settings`, verifying Workspace Trust / hook liveness, `ssc` fresh-tab rollover vs. `/compact` around `~200k` context, staggering `/swarm` trains, isolating `10–15 min` Ops watchers, and batching mid-run replies), see [`adapters/antigravity/OPERATOR_BEST_PRACTICES.md`](adapters/antigravity/OPERATOR_BEST_PRACTICES.md).
+
+> **Antigravity `2.43.0+` Workspace Trust & Hook Liveness:** Confirm the repository is **Trusted** (`Settings -> Projects`, no `This project is in Restricted Mode` banner) and clear any **`Needs review`** badge after desktop ↔ Remote Agents plugin syncs so `.agents/hooks.json` / `adapters/antigravity/hooks.json` is not silently blocked while `AGENTS.md` still loads; prefer global `plugins.json` registration alongside Git hooks for full worktree coverage (including `<appDataDir>`-managed worktrees).
 
 ---
 
