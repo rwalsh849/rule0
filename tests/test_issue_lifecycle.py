@@ -642,10 +642,12 @@ class TestPrePushAndPreToolUseIssueClaimGate(unittest.TestCase):
 
     def test_managed_and_portable_pre_push_hooks_include_issue_claim_flag(self) -> None:
         rendered = cli._render_managed_hook("pre-push")
-        self.assertIn(f"{cli.MANAGED_HOOK_MARKER} v4", rendered)
+        self.assertIn(f"{cli.MANAGED_HOOK_MARKER} v5", rendered)
         self.assertIn("--check-issue-claim --pre-push-stdin", rendered)
+        self.assertIn('export RULE0_FRICTION_SOURCE="${RULE0_FRICTION_SOURCE:-pre_push}"', rendered)
         portable = PRE_PUSH_HOOK_PATH.read_text(encoding="utf-8")
         self.assertIn("--check-issue-claim --pre-push-stdin", portable)
+        self.assertIn('export RULE0_FRICTION_SOURCE="${RULE0_FRICTION_SOURCE:-pre_push}"', portable)
 
     def test_cold_audit_pre_push_stdin_refspecs_and_pretooluse_edge_cases(self) -> None:
         with tempfile.TemporaryDirectory() as td:

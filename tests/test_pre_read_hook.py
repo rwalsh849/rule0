@@ -11,7 +11,17 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr
 
-from rule0._cli_harnesses import build_claude_hook_entries, merge_claude_settings
+from rule0 import cli
+from rule0._cli_harnesses import (
+    ANTIGRAVITY_GUARD_HOOK_KEY,
+    ANTIGRAVITY_PRE_EDIT_MATCHERS,
+    ANTIGRAVITY_PRE_READ_MATCHERS,
+    build_antigravity_hook_entries,
+    build_claude_hook_entries,
+    merge_antigravity_hooks,
+    merge_claude_settings,
+    parse_and_validate_antigravity_hooks,
+)
 from rule0._guard_assets import format_claude_hook_response
 from rule0._guard_friction import (
     SPEC_GAP_LOG_FILENAME,
@@ -336,6 +346,96 @@ class TestPreReadHookAndSpecGapTelemetry(unittest.TestCase):
             sym_res = load_spec_gap_summary(root, since_days=14, now=now)
             self.assertFalse(sym_res["log_exists"])
             self.assertEqual(sym_res["total_events"], 0)
+
+    def test_antigravity_adapter_hooks_and_sync_pre_read_opt_in_profiles_a_and_b(self) -> None:
+        # 1. Bundled adapters/antigravity/hooks.json wires all Antigravity read-tool matchers
+        repo_root = Path(__file__).resolve().parent.parent
+        adapter_hooks = json.loads((repo_root / "adapters" / "antigravity" / "hooks.json").read_text(encoding="utf-8"))
+        adapter_matchers = [e["matcher"] for e in adapter_hooks[ANTIGRAVITY_GUARD_HOOK_KEY]["PreToolUse"]]
+        for expected in ("run_command", *ANTIGRAVITY_PRE_EDIT_MATCHERS, *ANTIGRAVITY_PRE_READ_MATCHERS):
+            self.assertIn(expected, adapter_matchers)
+
+        # 2. Pure builder/merger honors include_pre_read, preserves custom groups/wrappers, and cleans up on toggle off
+        default_agy = build_antigravity_hook_entries(include_pre_edit=False, include_pre_read=False)
+        self.assertEqual([e["matcher"] for e in default_agy["PreToolUse"]], ["run_command"])
+
+        existing_custom = {
+            "worktree-auto-bootstrap": {"SessionStart": [{"type": "command", "command": "echo boot"}]},
+            ANTIGRAVITY_GUARD_HOOK_KEY: {
+                "PreInvocation": [{"type": "command", "command": "python scripts/custom_guard.py", "timeout": 10}],
+                "PreToolUse": [
+                    {
+                        "matcher": "run_command",
+                        "hooks": [{"type": "command", "command": "python scripts/custom_guard.py", "timeout": 30}],
+                    },
+                    {
+                        "matcher": "custom_tool",
+                        "hooks": [{"type": "command", "command": "echo custom-tool"}],
+                    },
+                ],
+                "Stop": [{"type": "command", "command": "python scripts/custom_guard.py", "timeout": 25}],
+            },
+        }
+        merged_on = merge_antigravity_hooks(existing_custom, include_pre_edit=True, include_pre_read=True)
+        self.assertIn("worktree-auto-bootstrap", merged_on)
+        pre_on = merged_on[ANTIGRAVITY_GUARD_HOOK_KEY]["PreToolUse"]
+        matchers_on = [e["matcher"] for e in pre_on]
+        self.assertIn("custom_tool", matchers_on)
+        for m in ("run_command", *ANTIGRAVITY_PRE_EDIT_MATCHERS, *ANTIGRAVITY_PRE_READ_MATCHERS):
+            self.assertIn(m, matchers_on)
+        # Custom wrapper command is preserved across newly added read-tool matchers
+        read_entry = next(e for e in pre_on if e["matcher"] == "read_file")
+        self.assertEqual(read_entry["hooks"][0]["command"], "python scripts/custom_guard.py")
+
+        # Toggling include_pre_read back off removes read-tool matchers without touching custom groups/tools
+        merged_off = merge_antigravity_hooks(merged_on, include_pre_edit=False, include_pre_read=False)
+        matchers_off = [e["matcher"] for e in merged_off[ANTIGRAVITY_GUARD_HOOK_KEY]["PreToolUse"]]
+        self.assertIn("run_command", matchers_off)
+        self.assertIn("custom_tool", matchers_off)
+        for m in ANTIGRAVITY_PRE_READ_MATCHERS:
+            self.assertNotIn(m, matchers_off)
+
+        # 3. Profile B end-to-end: rule0 init --harness antigravity -> enable pre_read_hook -> rule0 sync
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            (root / "backend" / "app").mkdir(parents=True)
+            (root / "frontend" / "src").mkdir(parents=True)
+            (root / "backend" / "app" / "main.py").write_text("VALUE = 1\n", encoding="utf-8")
+            _init_repo(root)
+
+            rc_init = cli.main(["init", "--repo-root", str(root), "--level", "2", "--harness", "antigravity", "--skip-hooks"])
+            self.assertEqual(rc_init, 0)
+            hooks_path = root / ".agents" / "hooks.json"
+            self.assertTrue(hooks_path.is_file())
+            hooks_init = json.loads(hooks_path.read_text(encoding="utf-8"))
+            self.assertEqual(
+                [e["matcher"] for e in hooks_init[ANTIGRAVITY_GUARD_HOOK_KEY]["PreToolUse"]],
+                ["run_command"],
+            )
+
+            # Opt in to pre_read_hook and run rule0 sync -> read matchers are registered cleanly
+            cfg_path = root / ".agents" / "rule0.json"
+            cfg_data = json.loads(cfg_path.read_text(encoding="utf-8"))
+            cfg_data["rule0"]["pre_read_hook"] = True
+            cfg_path.write_text(json.dumps(cfg_data, indent=2) + "\n", encoding="utf-8")
+
+            rc_sync = cli.main(["sync", "--repo-root", str(root), "--skip-hooks"])
+            self.assertEqual(rc_sync, 0)
+            hooks_synced = json.loads(hooks_path.read_text(encoding="utf-8"))
+            synced_matchers = [e["matcher"] for e in hooks_synced[ANTIGRAVITY_GUARD_HOOK_KEY]["PreToolUse"]]
+            for m in ("run_command", *ANTIGRAVITY_PRE_READ_MATCHERS):
+                self.assertIn(m, synced_matchers)
+
+            # Corrupt .agents/hooks.json fails closed during preflight/sync
+            hooks_path.write_text("{corrupt-json", encoding="utf-8")
+            parsed, err = parse_and_validate_antigravity_hooks(hooks_path)
+            self.assertIsNone(parsed)
+            self.assertIsNotNone(err)
+            err_buf = io.StringIO()
+            with redirect_stderr(err_buf):
+                rc_bad = cli.main(["sync", "--repo-root", str(root), "--skip-hooks"])
+            self.assertEqual(rc_bad, 1)
+            self.assertIn(".agents/hooks.json", err_buf.getvalue())
 
 
 if __name__ == "__main__":

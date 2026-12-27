@@ -22,7 +22,9 @@ from rule0._config_models import (
 
 
 def is_friction_telemetry_enabled(config: Optional[ProjectConfig] = None) -> bool:
-    """Return True only when opted in via config or ``RULE0_FRICTION_TELEMETRY=1``."""
+    """Return True only when opted in via config or ``RULE0_FRICTION_TELEMETRY=1`` (and not disabled via ``RULE0_DISABLE_TELEMETRY=1``)."""
+    if os.environ.get("RULE0_DISABLE_TELEMETRY") == "1":
+        return False
     if os.environ.get("RULE0_FRICTION_TELEMETRY") == "1":
         return True
     return bool(config is not None and config.rule0.friction_telemetry)
