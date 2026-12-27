@@ -4,6 +4,8 @@
 #   Publishes a deterministic 30-second PR review card (Risk Tier 0/1/2, Attention Hotspots,
 #   Proof of Design / Testing / Evaluation) to `$GITHUB_STEP_SUMMARY` on every PR and optionally
 #   verifies any embedded PR-body receipt or posts/updates one sticky PR comment (`comment_pr: true`).
+#   Tip: when CI assembles the full receipt automatically, PR bodies only need the compact
+#   `<!-- rule0-cold-audit-attestation:begin -->` block (~500 bytes) rather than a full embedded receipt.
 #
 # Copy-paste caller workflow for `.github/workflows/review-pack.yml`:
 #   name: PR Review Pack

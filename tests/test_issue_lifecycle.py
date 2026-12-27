@@ -1061,12 +1061,16 @@ class TestServerSideIssueLifecycle(unittest.TestCase):
         self.assertTrue(LIFECYCLE_WORKFLOW_PATH.is_file())
         text = LIFECYCLE_WORKFLOW_PATH.read_text(encoding="utf-8")
 
-        # Required triggers, non-fork check, github.token, env passing, standalone submodule auto-detection
+        # Required triggers, non-fork check, github.token, $GITHUB_EVENT_PATH (never PR_BODY via env), standalone submodule auto-detection
         self.assertIn("types: [opened, reopened, edited, synchronize]", text)
         self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", text)
         self.assertIn("POWERUSER_DIR_IS_SET: ${{ inputs.poweruser_path != null }}", text)
-        self.assertIn("PR_TITLE: ${{ github.event.pull_request.title }}", text)
-        self.assertIn("PR_BODY: ${{ github.event.pull_request.body }}", text)
+        self.assertNotIn("PR_BODY:", text)
+        self.assertNotIn("PR_TITLE:", text)
+        self.assertNotIn("github.event.pull_request.body", text)
+        self.assertNotIn("github.event.pull_request.title", text)
+        self.assertIn('--github-event-path "$GITHUB_EVENT_PATH"', text)
+        self.assertIn('default: "v0.2.3"', text)
         self.assertIn("GITHUB_TOKEN: ${{ github.token }}", text)
         self.assertNotIn("secrets.GITHUB_TOKEN", text)
 
@@ -1107,6 +1111,70 @@ class TestServerSideIssueLifecycle(unittest.TestCase):
                 timeout=10.0,
             )
             self.assertEqual(chk.returncode, 0, f"run block {idx} syntax error: {chk.stderr}")
+
+        # PR lifecycle block fails closed on missing/symlinked GITHUB_EVENT_PATH and handles >150 KiB PR body without PR_BODY env
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            stub_queue = root / ".poweruser" / "poweruser" / "queue.py"
+            stub_queue.parent.mkdir(parents=True)
+            stub_queue.write_text(
+                "import json, os, sys\n"
+                "assert 'PR_BODY' not in os.environ and 'PR_TITLE' not in os.environ\n"
+                "idx = sys.argv.index('--github-event-path') + 1\n"
+                "data = json.loads(open(sys.argv[idx], encoding='utf-8').read())\n"
+                "print(f\"OK:{len(data['pull_request']['body'])}\")\n",
+                encoding="utf-8",
+            )
+            base_env = {
+                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                "GITHUB_REPO": "acme/demo",
+                "PR_OPEN_LABEL": "pr-open:local",
+                "REMOTE_PR_OPEN_LABEL": "pr-open:remote",
+            }
+            missing_proc = subprocess.run(
+                ["bash", "-c", run_blocks[0]],
+                cwd=root,
+                env=base_env,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10.0,
+            )
+            self.assertNotEqual(missing_proc.returncode, 0)
+            self.assertIn("GITHUB_EVENT_PATH", missing_proc.stderr)
+
+            big_event = root / "event.json"
+            big_body = "Fixes #42\n" + ("x" * (160 * 1024))
+            big_event.write_text(
+                json.dumps({"pull_request": {"title": "feat: big PR", "body": big_body}}),
+                encoding="utf-8",
+            )
+            ok_proc = subprocess.run(
+                ["bash", "-c", run_blocks[0]],
+                cwd=root,
+                env={**base_env, "GITHUB_EVENT_PATH": str(big_event)},
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10.0,
+            )
+            self.assertEqual(ok_proc.returncode, 0, ok_proc.stderr)
+            self.assertIn(f"OK:{len(big_body)}", ok_proc.stdout)
+
+            if os.name != "nt":
+                sym_event = root / "sym_event.json"
+                sym_event.symlink_to(big_event)
+                sym_proc = subprocess.run(
+                    ["bash", "-c", run_blocks[0]],
+                    cwd=root,
+                    env={**base_env, "GITHUB_EVENT_PATH": str(sym_event)},
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=10.0,
+                )
+                self.assertNotEqual(sym_proc.returncode, 0)
+                self.assertIn("GITHUB_EVENT_PATH", sym_proc.stderr)
 
         # Push cleanup block early-skips cleanly on zero SHA
         with tempfile.TemporaryDirectory() as td:
