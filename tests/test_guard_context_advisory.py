@@ -959,6 +959,59 @@ class TestPreInvocationContextAdvisory(unittest.TestCase):
                 {},
             )
 
+    def test_probe9_huge_integers_pre1970_timestamp_and_unconfined_git_head_ref(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo = base / "repo"
+            (repo / ".git").mkdir(parents=True)
+            # Adversarial absolute ref in .git/HEAD must not read outside .git
+            outside = base / "secret.txt"
+            outside.write_text("deadbeefcafebabe1234567890\n", encoding="utf-8")
+            (repo / ".git" / "HEAD").write_text(f"ref: {outside}\n", encoding="utf-8")
+
+            art = base / "art_p9"
+            tp = art / "transcript.jsonl"
+            huge = 10**400
+            _write_jsonl(
+                tp,
+                [
+                    {"input_tokens": huge, "cache_read_tokens": 0, "timestamp": huge},
+                    {"input_tokens": 210_000, "cache_read_tokens": 0, "timestamp": "1900-01-01T00:00:00Z"},
+                ],
+            )
+            # Seed watermark with >308-digit last_seen_ts -> must not raise OverflowError
+            wm_path = resolve_context_watermark_path(repo, str(art), "conv-p9")
+            wm_path.parent.mkdir(parents=True, exist_ok=True)
+            wm_path.write_text(
+                json.dumps(
+                    {
+                        "version": 2,
+                        "conversations": {
+                            "ignored": {},
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            cfg = ProjectConfig(rule0=Rule0Config(context_compact_hint_tokens=200_000))
+            res = evaluate_preinvocation_context_advisory(
+                {
+                    "hookEventName": "PreInvocation",
+                    "invocationNum": 0,
+                    "conversationId": "conv-p9",
+                    "artifactDirectoryPath": str(art),
+                    "transcriptPath": str(tp),
+                    "timestamp": huge,
+                },
+                repo_root=repo,
+                config=cfg,
+            )
+            msg = _extract_advisory(res)
+            self.assertIn("210,000", msg)
+            saved = json.loads(wm_path.read_text(encoding="utf-8"))
+            for conv_entry in saved["conversations"].values():
+                self.assertNotIn("deadbeef", str(conv_entry.get("last_git_head") or ""))
+
 
 if __name__ == "__main__":
     unittest.main()

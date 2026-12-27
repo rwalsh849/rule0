@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ast
 import hashlib
+from importlib import metadata as importlib_metadata
 import io
 import json
 import os
@@ -36,7 +37,10 @@ _BASELINE_INFRA_SKIP_DIRS: frozenset[str] = frozenset(
 _NOQA_RE = re.compile(r"#\s*noqa\s*:", re.IGNORECASE)
 _ISSUE_REF_RE = re.compile(r"(?<![A-Za-z0-9_])#(\d+)\b")
 _SEMVER_RE = re.compile(r"\bv?(\d+)\.(\d+)\.(\d+)\b")
-_GOVERNANCE_MENTION_RE = re.compile(r"\brule0(?:-sdid)?\b", re.IGNORECASE)
+_PKG_VERSION_MENTION_RE = re.compile(
+    r"\b(rule0-sdid|rule0)\b(?:\s*(?:==|>=|<=|@|:)?\s*|\s+)v?(\d+\.\d+\.\d+)\b",
+    re.IGNORECASE,
+)
 _MAX_TRACKER_ISSUE_LOOKUPS = 25
 _POLYGLOT_SOURCE_EXTS: Tuple[str, ...] = (".ts", ".tsx", ".go", ".rs", ".java", ".kt")
 _AGENTS_MD_ADVISE_BYTES = 8000
@@ -621,11 +625,19 @@ def _parse_semver_tuple(raw: str) -> Optional[Tuple[int, int, int]]:
     return (int(m.group(1)), int(m.group(2)), int(m.group(3)))
 
 
-def _run_gh_json(root: Path, argv: Sequence[str]) -> Tuple[Optional[Any], bool]:
-    """Run read-only `gh <argv>` inside ``root``; returns ``(parsed_json, gh_available)``."""
+def _run_gh_json(
+    root: Path,
+    argv: Sequence[str],
+    *,
+    github_repo: str = "",
+) -> Tuple[Optional[Any], bool, Optional[str]]:
+    """Run read-only `gh <argv>` inside ``root``; returns ``(parsed_json, gh_available, error_reason)``."""
+    cmd = ["gh", *argv]
+    if github_repo and "--repo" not in argv and "-R" not in argv:
+        cmd.extend(["--repo", github_repo])
     try:
         proc = subprocess.run(
-            ["gh", *argv],
+            cmd,
             cwd=str(root),
             capture_output=True,
             text=True,
@@ -635,24 +647,65 @@ def _run_gh_json(root: Path, argv: Sequence[str]) -> Tuple[Optional[Any], bool]:
             timeout=10.0,
         )
     except FileNotFoundError:
-        return None, False
-    except (OSError, subprocess.TimeoutExpired):
-        return None, True
-    if proc.returncode != 0 or not proc.stdout.strip():
-        return None, True
+        return None, False, "gh_not_installed"
+    except subprocess.TimeoutExpired:
+        return None, True, "gh_timeout"
+    except OSError as exc:
+        return None, False, f"gh_os_error: {exc}"
+    if proc.returncode != 0:
+        err_txt = (proc.stderr or "").strip()
+        err_low = err_txt.lower()
+        if any(tok in err_low for tok in ("auth", "login", "token", "network", "could not resolve", "not a git repository")):
+            return None, True, f"gh_unavailable: {err_txt[:120]}"
+        return None, True, f"gh_nonzero: {err_txt[:120]}" if err_txt else "gh_nonzero"
+    if not proc.stdout.strip():
+        return None, True, None
     try:
-        return json.loads(proc.stdout), True
+        return json.loads(proc.stdout), True, None
     except json.JSONDecodeError as exc:
         sys.stderr.write(f"WARNING: ignoring malformed JSON from `gh {' '.join(argv[:2])}`: {exc}\n")
-        return None, True
+        return None, True, f"gh_malformed_json: {exc}"
+
+
+def _resolve_package_versions_for_tracker(root: Path) -> Dict[str, Tuple[int, int, int]]:
+    """Resolve current installed/materialized SemVer tuples independently for `rule0` and `rule0-sdid`."""
+    versions: Dict[str, Tuple[int, int, int]] = {}
+    version_file = root / ".agents" / "rule0" / "VERSION"
+    if version_file.is_file() and not is_link_or_junction(version_file):
+        try:
+            parsed = _parse_semver_tuple(version_file.read_text(encoding="utf-8").strip())
+            if parsed is not None:
+                versions["rule0"] = parsed
+        except OSError:
+            pass
+    if "rule0" not in versions:
+        sub_init = root / ".rule0" / "rule0" / "__init__.py"
+        if sub_init.is_file() and not is_link_or_junction(sub_init):
+            try:
+                parsed = _parse_semver_tuple(sub_init.read_text(encoding="utf-8", errors="replace"))
+                if parsed is not None:
+                    versions["rule0"] = parsed
+            except OSError:
+                pass
+    try:
+        sdid_ver = importlib_metadata.version("rule0-sdid")
+        parsed_sdid = _parse_semver_tuple(sdid_ver)
+        if parsed_sdid is not None:
+            versions["rule0-sdid"] = parsed_sdid
+    except importlib_metadata.PackageNotFoundError:
+        pass
+    return versions
 
 
 def _run_optional_tracker_checks(
     root: Path,
     clustered_exemptions: Sequence[Mapping[str, Any]],
+    *,
+    github_repo: str = "",
 ) -> Dict[str, Any]:
     """Strictly opt-in read-only `gh` cross-checks for closed-issue exemption orphans & stale blocked issues."""
     gh_available = True
+    warnings: List[str] = []
     issue_states: Dict[int, Dict[str, Any]] = {}
     unique_nums: List[int] = []
     seen_nums: Set[int] = set()
@@ -666,10 +719,22 @@ def _run_optional_tracker_checks(
         if len(unique_nums) >= _MAX_TRACKER_ISSUE_LOOKUPS:
             break
 
+    abort_remaining_gh = False
     for num in unique_nums:
-        data, avail = _run_gh_json(root, ["issue", "view", str(num), "--json", "number,state,title"])
+        data, avail, err = _run_gh_json(
+            root,
+            ["issue", "view", str(num), "--json", "number,state,title"],
+            github_repo=github_repo,
+        )
         if not avail:
             gh_available = False
+            if err:
+                warnings.append(err)
+            abort_remaining_gh = True
+            break
+        if err and (err == "gh_timeout" or err.startswith("gh_unavailable:")):
+            warnings.append(err)
+            abort_remaining_gh = True
             break
         if isinstance(data, Mapping):
             issue_states[num] = {
@@ -698,23 +763,19 @@ def _run_optional_tracker_checks(
                 )
 
     stale_blocked: List[Dict[str, Any]] = []
-    version_file = root / ".agents" / "rule0" / "VERSION"
-    current_ver_str = ""
-    current_ver_tuple: Optional[Tuple[int, int, int]] = None
-    if version_file.is_file() and not is_link_or_junction(version_file):
-        try:
-            current_ver_str = version_file.read_text(encoding="utf-8").strip()
-            current_ver_tuple = _parse_semver_tuple(current_ver_str)
-        except OSError:
-            current_ver_tuple = None
-
-    if gh_available and current_ver_tuple is not None:
-        blocked_raw, avail = _run_gh_json(
+    pkg_versions = _resolve_package_versions_for_tracker(root)
+    if gh_available and not abort_remaining_gh and pkg_versions:
+        blocked_raw, avail, err = _run_gh_json(
             root,
             ["issue", "list", "--state", "open", "--label", "blocked", "--limit", "50", "--json", "number,title,body,labels"],
+            github_repo=github_repo,
         )
         if not avail:
             gh_available = False
+            if err:
+                warnings.append(err)
+        elif err and (err == "gh_timeout" or err.startswith("gh_unavailable:")):
+            warnings.append(err)
         elif isinstance(blocked_raw, list):
             for item in blocked_raw:
                 if not isinstance(item, Mapping):
@@ -722,29 +783,34 @@ def _run_optional_tracker_checks(
                 title = str(item.get("title") or "").strip()
                 body = str(item.get("body") or "")
                 haystack = f"{title}\n{body}"
-                if not _GOVERNANCE_MENTION_RE.search(haystack):
-                    continue
-                cited_versions = [
-                    (int(m.group(1)), int(m.group(2)), int(m.group(3)))
-                    for m in _SEMVER_RE.finditer(haystack)
-                ]
-                if not cited_versions:
-                    continue
-                highest_cited = max(cited_versions)
-                if highest_cited < current_ver_tuple:
-                    stale_blocked.append(
-                        {
-                            "number": int(item.get("number") or 0),
-                            "title": title,
-                            "cited_version": ".".join(str(x) for x in highest_cited),
-                            "current_version": ".".join(str(x) for x in current_ver_tuple),
-                        }
-                    )
+                cited_by_pkg: Dict[str, List[Tuple[int, int, int]]] = {}
+                for m in _PKG_VERSION_MENTION_RE.finditer(haystack):
+                    pkg_name = m.group(1).lower()
+                    parsed_v = _parse_semver_tuple(m.group(2))
+                    if parsed_v is not None:
+                        cited_by_pkg.setdefault(pkg_name, []).append(parsed_v)
+                for pkg_name, cited_list in sorted(cited_by_pkg.items()):
+                    current_ver_tuple = pkg_versions.get(pkg_name)
+                    if current_ver_tuple is None:
+                        continue
+                    highest_cited = max(cited_list)
+                    if highest_cited < current_ver_tuple:
+                        stale_blocked.append(
+                            {
+                                "number": int(item.get("number") or 0),
+                                "title": title,
+                                "package": pkg_name,
+                                "cited_version": ".".join(str(x) for x in highest_cited),
+                                "current_version": ".".join(str(x) for x in current_ver_tuple),
+                            }
+                        )
+                        break
 
     return {
         "enabled": True,
         "gh_available": gh_available,
         "checked_issue_count": len(issue_states),
+        "warnings": warnings,
         "orphaned_closed_issue_clusters": orphaned_clusters,
         "stale_blocked_issues": stale_blocked,
     }
@@ -844,7 +910,7 @@ def build_process_drift_inventory(
     config_wiring_missing = (not config_present) and (bool(suggested_dirs) or has_spec_dir or has_existing_scan)
 
     return {
-        "metadata_only": True,
+        "metadata_only": not include_files,
         "ok": parse_error_count == 0,
         "files_scanned": len(candidate_files),
         "total_rule0_ok_count": total_rule0_ok_count,
@@ -1237,6 +1303,7 @@ def build_adoption_advice(
     drift_with_files = build_process_drift_inventory(root, config=cfg, baseline=baseline, include_files=True)
     clusters_with_files = list(drift_with_files["clustered_exemptions"])
     drift = dict(drift_with_files)
+    drift["metadata_only"] = True
     drift["exemption_clusters"] = [
         {k: v for k, v in item.items() if k != "files"} for item in drift_with_files["exemption_clusters"]
     ]
@@ -1314,7 +1381,7 @@ def build_adoption_advice(
 
     tracker_check: Optional[Dict[str, Any]] = None
     if check_tracker:
-        tracker_check = _run_optional_tracker_checks(root, clusters_with_files)
+        tracker_check = _run_optional_tracker_checks(root, clusters_with_files, github_repo=cfg.github_repo)
         orphans = tracker_check["orphaned_closed_issue_clusters"]
         if orphans:
             orphan_parts: List[str] = []

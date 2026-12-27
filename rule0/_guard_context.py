@@ -19,7 +19,7 @@ from typing import Any, Dict, List, Mapping, Optional, Set, Tuple
 
 from rule0._guard_assets import is_claude_hook_payload
 from rule0._guard_test_selection import is_worker_feature_branch
-from rule0.config import ProjectConfig, load_config
+from rule0.config import ProjectConfig, load_config, safe_finite_float
 
 DEFAULT_MAX_SESSION_TRANSCRIPT_BYTES: int = 2_097_152
 DEFAULT_MAX_SESSION_PROMPT_TOKENS: int = 200_000
@@ -203,6 +203,9 @@ def _extract_nonneg_int(container: Mapping[str, Any], candidate_keys: Tuple[str,
         if raw is not None:
             if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0:
                 return None
+            # Reject astronomical >308-digit integers that would trigger OverflowError on float conversion
+            if safe_finite_float(raw) is None:
+                return None
             return raw
     return 0
 
@@ -215,8 +218,8 @@ def _parse_epoch_timestamp(raw: Any) -> Optional[float]:
     if raw is None or isinstance(raw, bool):
         return None
     if isinstance(raw, (int, float)):
-        val = float(raw)
-        if not math.isfinite(val) or val < 0.0:
+        val = safe_finite_float(raw)
+        if val is None or val < 0.0:
             return None
         # Heuristic: treat values >= 1e11 as epoch milliseconds
         if val >= 1e11:
@@ -230,7 +233,7 @@ def _parse_epoch_timestamp(raw: Any) -> Optional[float]:
             num = float(clean)
             if math.isfinite(num) and num >= 0.0:
                 return num / 1000.0 if num >= 1e11 else num
-        except ValueError:
+        except (ValueError, OverflowError):
             pass
         iso = clean[:-1] + "+00:00" if clean.endswith(("Z", "z")) else clean
         try:
@@ -239,7 +242,13 @@ def _parse_epoch_timestamp(raw: Any) -> Optional[float]:
             return None
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
-        return dt.timestamp()
+        try:
+            ts_val = dt.timestamp()
+        except (OSError, OverflowError, ValueError):
+            return None
+        if not math.isfinite(ts_val) or ts_val < 0.0:
+            return None
+        return ts_val
     return None
 
 
@@ -292,14 +301,24 @@ def _read_git_head_sha_fs(repo_root: Path) -> str:
     if not head_raw.startswith("ref:"):
         return head_raw[:40]
     ref_rel = head_raw.split(":", 1)[1].strip()
-    if not ref_rel or ".." in Path(ref_rel).parts:
+    if (
+        not ref_rel
+        or not ref_rel.startswith("refs/")
+        or Path(ref_rel).is_absolute()
+        or (len(ref_rel) >= 2 and ref_rel[1] == ":")
+        or ".." in Path(ref_rel).parts
+    ):
         return ""
     common_dir = _resolve_common_git_dir(root) or git_dir
     for base in (git_dir, common_dir):
-        ref_file = base / ref_rel
+        base_res = base.resolve()
+        ref_file = base_res / ref_rel
         if ref_file.is_file() and not _is_symlink_or_junction(ref_file):
             try:
-                return ref_file.read_text(encoding="utf-8", errors="replace").strip()[:40]
+                resolved_ref = ref_file.resolve()
+                if not resolved_ref.is_relative_to(base_res):
+                    continue
+                return resolved_ref.read_text(encoding="utf-8", errors="replace").strip()[:40]
             except OSError:
                 return ""
     packed_refs = common_dir / "packed-refs"
@@ -404,14 +423,14 @@ def inspect_transcript_tail(
 
     window = turns[-ROLLING_CACHE_WINDOW_TURNS:]
     has_cache_telemetry = any(has_ck for _, _, _, has_ck, _ in window)
-    win_uncached = sum(u for u, _, _, _, _ in window)
-    win_cached = sum(c for _, c, _, _, _ in window)
-    win_total = win_uncached + win_cached
+    win_uncached_f = safe_finite_float(sum(u for u, _, _, _, _ in window)) or 0.0
+    win_cached_f = safe_finite_float(sum(c for _, c, _, _, _ in window)) or 0.0
+    win_total_f = safe_finite_float(win_uncached_f + win_cached_f) or 0.0
     rolling_cache_hit_rate: Optional[float] = (
-        (win_cached / win_total) if (has_cache_telemetry and win_total > 0) else None
+        (win_cached_f / win_total_f) if (has_cache_telemetry and win_total_f > 0.0) else None
     )
-    rolling_uncached_mean = win_uncached / len(window)
-    rolling_cached_mean = win_cached / len(window)
+    rolling_uncached_mean = win_uncached_f / len(window)
+    rolling_cached_mean = win_cached_f / len(window)
 
     ts_values = [ts for _, _, _, _, ts in turns if ts is not None]
     latest_turn_ts = ts_values[-1] if ts_values else None
@@ -491,7 +510,8 @@ def _load_watermark_state(
     raw_last_adv = entry.get("last_advisory_turn", -1)
     last_adv = raw_last_adv if (isinstance(raw_last_adv, int) and not isinstance(raw_last_adv, bool) and raw_last_adv >= -1) else -1
     raw_ts = entry.get("last_seen_ts")
-    last_seen_ts = float(raw_ts) if (isinstance(raw_ts, (int, float)) and not isinstance(raw_ts, bool) and math.isfinite(float(raw_ts))) else None
+    parsed_ts = safe_finite_float(raw_ts)
+    last_seen_ts = parsed_ts if (parsed_ts is not None and parsed_ts >= 0.0) else None
     raw_head = entry.get("last_git_head")
     last_git_head = raw_head.strip() if isinstance(raw_head, str) else ""
 
@@ -566,9 +586,12 @@ def _parse_zero_invocation_num(raw_inv: Any) -> bool:
 
 
 def _format_k_tokens(tokens: float) -> str:
-    if tokens >= 1000.0:
-        return f"{int(round(tokens / 1000.0))}k"
-    return str(int(round(tokens)))
+    val = safe_finite_float(tokens)
+    if val is None:
+        return "n/a"
+    if val >= 1000.0:
+        return f"{int(round(val / 1000.0))}k"
+    return str(int(round(val)))
 
 
 def _compute_weighted_burn_and_breakeven(
@@ -578,9 +601,9 @@ def _compute_weighted_burn_and_breakeven(
 ) -> Tuple[float, Optional[int]]:
     """Compute cost-equivalent tokens/turn (`uncached + alpha * cached`) and break-even turns vs fresh tab."""
     if summary.has_cache_telemetry:
-        weighted = summary.rolling_uncached_mean + alpha * summary.rolling_cached_mean
+        weighted = safe_finite_float(summary.rolling_uncached_mean + alpha * summary.rolling_cached_mean) or 0.0
     else:
-        weighted = float(summary.latest_prompt_tokens)
+        weighted = safe_finite_float(summary.latest_prompt_tokens) or 0.0
     fresh_per_turn = alpha * FRESH_TAB_STARTUP_TOKENS
     savings_per_turn = weighted - fresh_per_turn
     if savings_per_turn <= 1000.0:
