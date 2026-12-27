@@ -61,6 +61,7 @@ from rule0._guard_ast import RULE0_OK_RE, scan_python_file
 from rule0._guard_context import (
     DEFAULT_MAX_SESSION_TRANSCRIPT_BYTES,
     evaluate_preinvocation_context_advisory,
+    parse_zero_invocation_num,
     run_session_budget_cli,
     should_run_stop_cold_audit,
 )
@@ -86,6 +87,7 @@ from rule0.config import (
     ConfigError,
     DEFAULT_FORBIDDEN_RUNTIME_PREFIXES,
     ProjectConfig,
+    build_canonical_git_diff_cmd,
     infer_friction_source,
     load_config,
     record_friction_event,
@@ -504,6 +506,13 @@ def _resolve_diff_base_ref(
     return None
 
 
+def _write_stamp_atomic(stamp_path: Path, sha: str) -> None:
+    stamp_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_sp = stamp_path.with_name(f"{stamp_path.name}.tmp.{os.getpid()}")
+    tmp_sp.write_text(sha, encoding="utf-8")
+    os.replace(tmp_sp, stamp_path)
+
+
 def _collect_diff_added_python_lines(
     root: Path,
     base_ref: Optional[str] = None,
@@ -512,13 +521,13 @@ def _collect_diff_added_python_lines(
     staged: bool = False,
 ) -> Dict[str, Set[int]]:
     if staged:
-        diff_cmd = ["git", "-C", str(root), "-c", "core.quotepath=false", "diff", "--cached", "--unified=0", "--", "*.py"]
+        diff_cmd = build_canonical_git_diff_cmd(root, ["--cached", "--unified=0", "--", "*.py"])
         diff_label = "staged index"
     else:
         eff_base = resolved_base if resolved_base is not None else _resolve_diff_base_ref(root, base_ref=base_ref)
         if eff_base is None:
             return {}
-        diff_cmd = ["git", "-C", str(root), "-c", "core.quotepath=false", "diff", "--unified=0", eff_base, "--", "*.py"]
+        diff_cmd = build_canonical_git_diff_cmd(root, ["--unified=0", eff_base, "--", "*.py"])
         diff_label = eff_base
     proc = subprocess.run(
         diff_cmd,
@@ -567,7 +576,7 @@ def compute_code_diff_sha256(root: Path, *, config: Optional[ProjectConfig] = No
             timeout=15.0,
         )
         df = subprocess.run(
-            ["git", "-C", str(resolved), "-c", "core.quotepath=false", "diff", "HEAD", "--", *existing_watches],
+            build_canonical_git_diff_cmd(resolved, ["HEAD", "--", *existing_watches]),
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -885,7 +894,7 @@ def handle_hook_payload(
     if event_name == "PreInvocation":
         # Capture exact pre-turn diff hash on invocationNum == 0 so Stop knows whether
         # THIS turn actually mutated watched files (eliminating read-only false positives).
-        if int(payload.get("invocationNum", 0) or 0) == 0:
+        if parse_zero_invocation_num(payload.get("invocationNum", 0)):
             try:
                 base_sha = compute_code_diff_sha256(root, config=cfg)
                 save_turn_baseline(root, artifact_dir, conv_id, base_sha)
@@ -1054,7 +1063,7 @@ def handle_hook_payload(
                 continue
         for p in stamp_paths:
             try:
-                p.write_text(diff_sha, encoding="utf-8")
+                _write_stamp_atomic(p, diff_sha)
             except OSError:
                 pass
         return {
@@ -1234,10 +1243,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.stamp_diff:
         sha = compute_code_diff_sha256(root, config=cfg)
         for sp in resolve_stamp_paths(root, args.artifact_dir):
-            sp.parent.mkdir(parents=True, exist_ok=True)
-            tmp_sp = sp.with_name(f"{sp.name}.tmp.{os.getpid()}")
-            tmp_sp.write_text(sha, encoding="utf-8")
-            os.replace(tmp_sp, sp)
+            _write_stamp_atomic(sp, sha)
         print(f"Stamped diff SHA-256: {sha or '(clean)'}")
 
     if args.list_swallowers is not None:

@@ -22,6 +22,7 @@
     "enforce_pr_integration_guard": true,
     "enforce_dependabot_gate": true,
     "use_ast_cache": true,
+    "cold_audit_policy": "advise",
     "extra_checks_module": "scripts/rule0_self_checks.py",
     "required_governance_files": [
       "AGENTS.md",
@@ -47,6 +48,14 @@
     "max_test_seconds": 5.0,
     "check_sleep_calls": true,
     "max_sleep_seconds": 0.2,
-    "max_subprocesses_per_test": 12
+    "max_subprocesses_per_test": 12,
+    "mutation_workers": 4
+  },
+  "plugins": {
+    "sdid": {
+      "spec": {
+        "index_mode": "auto"
+      }
+    }
   }
 }

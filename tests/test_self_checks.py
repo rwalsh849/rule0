@@ -739,7 +739,8 @@ class TestRule0SelfChecks(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             _write_minimal_repo(root)
-            (root / "rule0" / "config.py").write_text(
+            # Mirror the real rule0/_config_models.py + rule0/config.py re-export split (#286)
+            (root / "rule0" / "_config_models.py").write_text(
                 "from dataclasses import dataclass\n"
                 "@dataclass(frozen=True)\n"
                 "class Rule0Config:\n"
@@ -747,6 +748,10 @@ class TestRule0SelfChecks(unittest.TestCase):
                 "    str_only_key: bool = False\n"
                 "    kw_only_key: bool = False\n"
                 "    dead_key: bool = False\n",
+                encoding="utf-8",
+            )
+            (root / "rule0" / "config.py").write_text(
+                "from rule0._config_models import Rule0Config as Rule0Config\n",
                 encoding="utf-8",
             )
             (root / "rule0" / "guard.py").write_text(
@@ -769,6 +774,48 @@ class TestRule0SelfChecks(unittest.TestCase):
                 viols,
             )
             self.assertFalse(any("used_key" in v for v in viols), viols)
+
+            # Fail closed if config dataclasses move out of tracked files (0 fields discovered)
+            (root / "rule0" / "_config_models.py").unlink()
+            viols_empty = self.self_checks.audit_repo(root, None)
+            self.assertTrue(
+                any("[SelfCheckUnusedConfigField]" in v and "Discovered 0 config fields" in v for v in viols_empty),
+                viols_empty,
+            )
+
+    def test_canonical_git_diff_and_workflow_standalone_self_checks_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write_minimal_repo(root)
+            (root / "rule0" / "guard.py").write_text(
+                "BAD_CMD = ['git', '-C', '.', 'diff', '--unified=0']\n",
+                encoding="utf-8",
+            )
+            (root / "enforcement" / "github-actions" / "rule0-review-pack.yml").write_text(
+                "name: Review Pack\n"
+                "jobs:\n"
+                "  j:\n"
+                "    steps:\n"
+                "      - uses: actions/setup-python@v7\n"
+                "        with:\n"
+                "          python-version: ${{ inputs.python_version }}\n"
+                "      - run: |\n"
+                "          RULE0_DIR=\"${RULE0_DIR-.rule0}\"\n",
+                encoding="utf-8",
+            )
+            viols = self.self_checks.audit_repo(root, None)
+            self.assertTrue(
+                any("[SelfCheckCanonicalGitDiff]" in v and "rule0/guard.py" in v for v in viols),
+                viols,
+            )
+            self.assertTrue(
+                any("[SelfCheckWorkflowStandalone]" in v and "inputs.python_version" in v for v in viols),
+                viols,
+            )
+            self.assertTrue(
+                any("[SelfCheckWorkflowStandalone]" in v and "RULE0_DIR" in v for v in viols),
+                viols,
+            )
 
     def test_unannotated_git_dir_self_check_fails_closed(self) -> None:
         with tempfile.TemporaryDirectory() as td:

@@ -19,7 +19,7 @@ from typing import Any, Dict, List, Mapping, Optional, Set, Tuple
 
 from rule0._guard_assets import is_claude_hook_payload
 from rule0._guard_test_selection import is_worker_feature_branch
-from rule0.config import ProjectConfig, load_config, safe_finite_float
+from rule0.config import ProjectConfig, build_canonical_git_diff_cmd, load_config, safe_finite_float
 
 DEFAULT_MAX_SESSION_TRANSCRIPT_BYTES: int = 2_097_152
 DEFAULT_MAX_SESSION_PROMPT_TOKENS: int = 200_000
@@ -569,7 +569,7 @@ def _save_watermark_state(
         sys.stderr.write(f"WARNING: failed saving context watermark {watermark_path}: {exc}\n")
 
 
-def _parse_zero_invocation_num(raw_inv: Any) -> bool:
+def parse_zero_invocation_num(raw_inv: Any) -> bool:
     if isinstance(raw_inv, bool):
         return False
     if raw_inv is None or raw_inv == "":
@@ -707,7 +707,7 @@ def evaluate_preinvocation_context_advisory(
         return {}
     if str(payload.get("hookEventName") or "").strip() != "PreInvocation":
         return {}
-    if not _parse_zero_invocation_num(payload.get("invocationNum", 0)):
+    if not parse_zero_invocation_num(payload.get("invocationNum", 0)):
         return {}
 
     raw_conv = payload.get("conversationId")
@@ -948,7 +948,7 @@ def _count_changed_lines_against_base(repo_root: Path, cfg: ProjectConfig) -> Op
         return None
     try:
         ns = subprocess.run(
-            ["git", "-C", str(repo_root), "diff", "--numstat", base_sha],
+            build_canonical_git_diff_cmd(repo_root, ["--numstat", base_sha]),
             capture_output=True,
             text=True,
             encoding="utf-8",

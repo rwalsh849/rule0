@@ -44,11 +44,6 @@ def _split_lf_lines(text: str) -> List[str]:
     return norm.split("\n")
 
 
-def _compile_path_glob_local(pattern: str) -> re.Pattern[str]:
-    from rule0._guard_layer_gravity import compile_path_glob as _compile_path_glob
-    return _compile_path_glob(pattern)
-
-
 def match_layer_glob(rel_path: str, glob_pattern: str) -> bool:
     from rule0._guard_layer_gravity import match_layer_glob as _match_layer_glob
     return _match_layer_glob(rel_path, glob_pattern)

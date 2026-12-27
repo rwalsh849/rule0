@@ -21,8 +21,8 @@ from pathlib import Path
 import subprocess
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from rule0._review_pillars import SHA40_RE, is_under_any_dir_prefix, matches_module_glob, run_git_review
-from rule0.config import ProjectConfig
+from rule0._review_pillars import SHA40_RE, is_under_any_dir_prefix, matches_module_glob
+from rule0.config import ProjectConfig, build_canonical_git_diff_cmd
 from rule0.plugins import PluginLoadError, run_plugin_cold_audit_triggers
 
 _COLD_AUDIT_HOTSPOT_KINDS: frozenset[str] = frozenset(
@@ -118,11 +118,16 @@ def validate_cold_audit_attestation(
         "findings_p0",
         "findings_p1",
         "auditor_mode",
+        "notes",
         "attestation_sha256",
     )
     missing = [k for k in required if k not in attestation]
     if missing:
         return [f"[ColdAuditAttestationInvalid] Missing required field(s): {', '.join(missing)}"]
+
+    unknown = sorted(set(attestation.keys()) - set(required))
+    if unknown:
+        errors.append(f"[ColdAuditAttestationInvalid] Disallowed additional field(s): {', '.join(unknown)}")
 
     if attestation.get("schema_version") != "1.0":
         errors.append(
@@ -143,11 +148,11 @@ def validate_cold_audit_attestation(
     if not isinstance(rec_mode, str) or not rec_mode.strip():
         errors.append("[ColdAuditAttestationInvalid] auditor_mode must be a non-empty string")
 
-    if "notes" in attestation and not isinstance(attestation.get("notes"), str):
+    if not isinstance(attestation.get("notes"), str):
         errors.append("[ColdAuditAttestationInvalid] notes must be a string")
 
     rec_sha = attestation.get("attestation_sha256")
-    if not isinstance(rec_sha, str) or len(rec_sha) != 64:
+    if not isinstance(rec_sha, str) or len(rec_sha) != 64 or any(c not in "0123456789abcdef" for c in rec_sha):
         errors.append("[ColdAuditAttestationInvalid] Invalid attestation_sha256 format")
     else:
         try:
@@ -160,19 +165,28 @@ def validate_cold_audit_attestation(
                     f"[ColdAuditAttestationTampered] attestation_sha256 mismatch (recorded={rec_sha[:16]} vs computed={computed[:16]})"
                 )
 
-    if str(attestation.get("git_head_sha") or "").lower() != expected_head_sha.lower():
+    rec_head = attestation.get("git_head_sha")
+    if not isinstance(rec_head, str) or not SHA40_RE.match(rec_head):
+        errors.append(f"[ColdAuditAttestationInvalid] Invalid git_head_sha format: {rec_head!r}")
+    elif rec_head.lower() != expected_head_sha.lower():
         errors.append(
-            f"[ColdAuditStale] Attestation git_head_sha ({attestation.get('git_head_sha')}) "
+            f"[ColdAuditStale] Attestation git_head_sha ({rec_head}) "
             f"does not match live HEAD ({expected_head_sha})"
         )
-    if str(attestation.get("merge_base_sha") or "").lower() != expected_merge_base_sha.lower():
+    rec_mb = attestation.get("merge_base_sha")
+    if not isinstance(rec_mb, str) or not SHA40_RE.match(rec_mb):
+        errors.append(f"[ColdAuditAttestationInvalid] Invalid merge_base_sha format: {rec_mb!r}")
+    elif rec_mb.lower() != expected_merge_base_sha.lower():
         errors.append(
-            f"[ColdAuditStale] Attestation merge_base_sha ({attestation.get('merge_base_sha')}) "
+            f"[ColdAuditStale] Attestation merge_base_sha ({rec_mb}) "
             f"does not match live merge-base ({expected_merge_base_sha})"
         )
-    if str(attestation.get("diff_sha256") or "").lower() != expected_diff_sha256.lower():
+    rec_diff = attestation.get("diff_sha256")
+    if not isinstance(rec_diff, str) or len(rec_diff) != 64 or any(c not in "0123456789abcdef" for c in rec_diff):
+        errors.append(f"[ColdAuditAttestationInvalid] Invalid diff_sha256 format: {rec_diff!r}")
+    elif rec_diff.lower() != expected_diff_sha256.lower():
         errors.append(
-            f"[ColdAuditStale] Attestation diff_sha256 ({str(attestation.get('diff_sha256') or '')[:16]}) "
+            f"[ColdAuditStale] Attestation diff_sha256 ({rec_diff[:16]}) "
             f"does not match live diff ({expected_diff_sha256[:16]})"
         )
 
@@ -211,9 +225,13 @@ def _count_added_prod_lines(
     exclude_relpaths: Sequence[str] = (),
 ) -> int:
     try:
-        proc = run_git_review(
-            root,
-            ["diff", "--numstat", "--no-renames", f"{merge_base_sha}..{git_head_sha}"],
+        proc = subprocess.run(
+            build_canonical_git_diff_cmd(root, ["--numstat", f"{merge_base_sha}..{git_head_sha}"]),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
             timeout=15.0,
         )
     except subprocess.TimeoutExpired as exc:
@@ -268,15 +286,24 @@ def evaluate_cold_audit_gate(
     )
     new_prod_modules = sorted(
         new_p
-        for status, _old_p, new_p in diff_entries
-        if status == "A"
+        for status, old_p, new_p in diff_entries
+        if (
+            status == "A"
+            or (
+                status.startswith("R")
+                and (old_p is None or not is_under_any_dir_prefix(old_p, strict_dirs))
+            )
+        )
         and is_under_any_dir_prefix(new_p, strict_dirs)
         and not is_under_any_dir_prefix(new_p, test_dirs)
     )
     matched_glob_files = sorted(
-        new_p
-        for _status, _old_p, new_p in diff_entries
-        if any(matches_module_glob(new_p, pat) for pat in trigger_globs)
+        {
+            p
+            for _status, old_p, new_p in diff_entries
+            for p in ((new_p, old_p) if old_p is not None else (new_p,))
+            if any(matches_module_glob(p, pat) for pat in trigger_globs)
+        }
     )
     boundary_kinds = sorted(
         {
@@ -309,13 +336,25 @@ def evaluate_cold_audit_gate(
         plugin_triggers = run_plugin_cold_audit_triggers(root, cfg, plugin_ctx)
     except PluginLoadError as exc:
         if policy != "off":
+            safe_att = (
+                dict(attestation)
+                if isinstance(attestation, Mapping)
+                and not validate_cold_audit_attestation(
+                    attestation,
+                    expected_head_sha=git_head_sha,
+                    expected_merge_base_sha=merge_base_sha,
+                    expected_diff_sha256=diff_sha256,
+                    expected_base_ref=expected_base_ref,
+                )
+                else None
+            )
             return {
                 "policy": policy,
                 "triggered": True,
                 "triggers": sorted(set(triggers)),
                 "added_prod_loc": added_prod_loc,
                 "new_prod_modules": new_prod_modules,
-                "attestation": dict(attestation) if isinstance(attestation, Mapping) else None,
+                "attestation": safe_att,
                 "ok": False,
                 "status": "PLUGIN_ERROR",
                 "violations": [f"[ColdAuditPluginError] {exc}"],

@@ -98,7 +98,7 @@ def build_antigravity_guard_command(
             f"for v in {quoted_venvs}; do "
             'case "$v" in /*|[A-Za-z]:/*) p="$v" ;; *) p="$base/$v" ;; esac; '
             'for py in "$p/bin/python" "$p/Scripts/python.exe"; do '
-            'if [ -f "$py" ] && [ -x "$py" ]; then exec "$py" -m rule0.cli guard --repo-root "$ROOT"; fi; '
+            'if [ -f "$py" ] && [ -x "$py" ] && "$py" -c "import rule0" >/dev/null 2>&1; then exec "$py" -m rule0.cli guard --repo-root "$ROOT"; fi; '
             "done; done; done"
         )
     parts.append('exec rule0 guard --repo-root "$ROOT"')
@@ -817,7 +817,7 @@ def render_managed_hook(hook_name: str) -> str:
         '  "/opt/homebrew/bin/python3" \\\n'
         '  "/usr/local/bin/python3"\n'
         "do\n"
-        '  if [ -n "$py_cand" ] && [ -f "$py_cand" ] && [ -x "$py_cand" ]; then\n'
+        '  if [ -n "$py_cand" ] && [ -f "$py_cand" ] && [ -x "$py_cand" ] && "$py_cand" -c "import rule0" >/dev/null 2>&1; then\n'
         f'    exec "$py_cand" -m rule0.cli guard {guard_args}\n'
         "  fi\n"
         "done\n\n"

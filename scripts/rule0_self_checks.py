@@ -1066,6 +1066,12 @@ _CONFIG_SECTION_CLASSES: Tuple[str, ...] = (
 )
 
 
+_CONFIG_MODEL_FILENAMES: frozenset[str] = frozenset({"config.py", "_config_models.py"})
+_CANONICAL_GIT_DIFF_EXEMPT_MARKER = "rule0-canonical-diff-ok"
+_WORKFLOW_STANDALONE_PYTHON_RE = re.compile(r"python-version:\s*\$\{\{\s*inputs\.python_version\s*\}\}")
+_WORKFLOW_UNSAFE_DIR_FALLBACK_RE = re.compile(r"\$\{(?:RULE0_DIR|POWERUSER_DIR|SDID_DIR)-[^:}]+\}")
+
+
 def _check_config_fields_consumed(
     root: Path,
     violations: List[str],
@@ -1076,20 +1082,19 @@ def _check_config_fields_consumed(
     if not cfg_path.is_file():
         return
     mods = parsed_mods if parsed_mods is not None else _load_rule0_py_modules(root)
-    cfg_tree: Optional[ast.Module] = None
+    cfg_trees: List[Tuple[str, ast.Module]] = []
     for py_file, _source, tree, err in mods:
-        if py_file.name == "config.py":
+        if py_file.name in _CONFIG_MODEL_FILENAMES:
             if err is not None or tree is None:
-                violations.append(f"[SelfCheckUnusedConfigField] Failed parsing rule0/config.py: {err}")
+                violations.append(f"[SelfCheckUnusedConfigField] Failed parsing rule0/{py_file.name}: {err}")
                 return
-            cfg_tree = tree
-            break
-    if cfg_tree is None:
+            cfg_trees.append((py_file.name, tree))
+    if not cfg_trees:
         return
     referenced_attrs: set[str] = set()
     parsed_other = False
     for py_file, _source, other_tree, err in mods:
-        if py_file.name == "config.py":
+        if py_file.name in _CONFIG_MODEL_FILENAMES:
             continue
         if err is not None or other_tree is None:
             violations.append(f"[SelfCheckUnusedConfigField] Failed parsing rule0/{py_file.name}: {err}")
@@ -1101,19 +1106,99 @@ def _check_config_fields_consumed(
     if not parsed_other:
         return
 
-    for node in cfg_tree.body:
-        if not isinstance(node, ast.ClassDef) or node.name not in _CONFIG_SECTION_CLASSES:
+    discovered_fields = 0
+    for _mod_name, cfg_tree in cfg_trees:
+        for node in cfg_tree.body:
+            if not isinstance(node, ast.ClassDef) or node.name not in _CONFIG_SECTION_CLASSES:
+                continue
+            for stmt in node.body:
+                if not isinstance(stmt, ast.AnnAssign) or not isinstance(stmt.target, ast.Name):
+                    continue
+                fname = stmt.target.id
+                if fname.startswith("_") or fname == "extra" or (node.name, fname) in CONSUMER_SCRIPT_CONFIG_FIELDS:
+                    continue
+                discovered_fields += 1
+                if fname not in referenced_attrs:
+                    violations.append(
+                        f"[SelfCheckUnusedConfigField] {node.name}.{fname} is never accessed as an AST attribute in "
+                        "rule0/*.py outside config models (wire it, remove it, or document it in CONSUMER_SCRIPT_CONFIG_FIELDS)"
+                    )
+    if discovered_fields == 0:
+        violations.append(
+            "[SelfCheckUnusedConfigField] Discovered 0 config fields across "
+            f"{sorted(_CONFIG_MODEL_FILENAMES)} — update _CONFIG_MODEL_FILENAMES to match config dataclass definitions"
+        )
+
+
+def _check_canonical_git_diff(
+    root: Path,
+    violations: List[str],
+    parsed_mods: Optional[List[_ParsedRule0Mod]] = None,
+) -> None:
+    """Enforce that every `git diff` invocation in `rule0/` routes through `build_canonical_git_diff_cmd`."""
+    rule0_dir = root / "rule0"
+    if not rule0_dir.is_dir():
+        return
+    mods = parsed_mods if parsed_mods is not None else _load_rule0_py_modules(root)
+    for py_file, source, tree, err in mods:
+        if py_file.name == "config.py":
             continue
-        for stmt in node.body:
-            if not isinstance(stmt, ast.AnnAssign) or not isinstance(stmt.target, ast.Name):
+        if err is not None or tree is None or source is None:
+            continue
+        if '"diff"' not in source and "'diff'" not in source:
+            continue
+        lines = source.splitlines()
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.List, ast.Tuple)):
                 continue
-            fname = stmt.target.id
-            if fname.startswith("_") or fname == "extra" or (node.name, fname) in CONSUMER_SCRIPT_CONFIG_FIELDS:
+            const_strs = [
+                elt.value
+                for elt in node.elts
+                if isinstance(elt, ast.Constant) and isinstance(elt.value, str)
+            ]
+            if not const_strs or const_strs[0] != "git" or "diff" not in const_strs:
                 continue
-            if fname not in referenced_attrs:
+            if (
+                "core.quotepath=false" in const_strs
+                and "diff.noprefix=false" in const_strs
+                and "diff.mnemonicPrefix=false" in const_strs
+                and "--no-ext-diff" in const_strs
+            ):
+                continue
+            lineno = getattr(node, "lineno", 1)
+            end_lineno = getattr(node, "end_lineno", lineno)
+            span_lines = lines[max(0, lineno - 1) : min(len(lines), end_lineno)]
+            if any(_CANONICAL_GIT_DIFF_EXEMPT_MARKER in ln for ln in span_lines):
+                continue
+            violations.append(
+                f"[SelfCheckCanonicalGitDiff] rule0/{py_file.name}:L{lineno} builds raw `git diff` argv without "
+                "canonical prefix/ext-diff pinning (use `build_canonical_git_diff_cmd` from `rule0.config`)"
+            )
+
+
+def _check_workflow_standalone_safety(root: Path, violations: List[str]) -> None:
+    """Ensure reusable workflow templates under enforcement/github-actions/ remain safe in standalone trigger mode."""
+    wf_dir = root / "enforcement" / "github-actions"
+    if not wf_dir.is_dir():
+        return
+    for wf_path in sorted(wf_dir.glob("*.yml")):
+        rel = wf_path.relative_to(root).as_posix()
+        try:
+            lines = wf_path.read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeDecodeError) as exc:
+            violations.append(f"[SelfCheckWorkflowStandalone] Failed reading {rel}: {exc}")
+            continue
+        for lineno, line in enumerate(lines, start=1):
+            if _WORKFLOW_STANDALONE_PYTHON_RE.search(line):
                 violations.append(
-                    f"[SelfCheckUnusedConfigField] {node.name}.{fname} is never accessed as an AST attribute in "
-                    "rule0/*.py outside config.py (wire it, remove it, or document it in CONSUMER_SCRIPT_CONFIG_FIELDS)"
+                    f"[SelfCheckWorkflowStandalone] {rel}:L{lineno} uses bare `${{{{ inputs.python_version }}}}` "
+                    "without fallback (use `${{ inputs.python_version || '3.12' }}` for standalone triggers)"
+                )
+            m_dir = _WORKFLOW_UNSAFE_DIR_FALLBACK_RE.search(line)
+            if m_dir:
+                violations.append(
+                    f"[SelfCheckWorkflowStandalone] {rel}:L{lineno} uses `{m_dir.group(0)}` which evaluates to "
+                    "empty string on standalone triggers (use `*_DIR_IS_SET: ${{ inputs.*_path != null }}` instead)"
                 )
 
 
@@ -1371,6 +1456,8 @@ def audit_repo(repo_root: Path, config: Any) -> List[str]:
     _check_cli_uses_argparse(root, violations, parsed_mods)
     _check_mocked_cli_seam_tests(root, violations, parsed_mods)
     _check_config_fields_consumed(root, violations, parsed_mods)
+    _check_canonical_git_diff(root, violations, parsed_mods)
+    _check_workflow_standalone_safety(root, violations)
     _check_no_hardcoded_origin_main(root, violations, parsed_mods)
     _check_no_unannotated_git_dir(root, violations, parsed_mods)
     _check_starter_core_guards_parity(root, violations)
