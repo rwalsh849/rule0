@@ -33,6 +33,8 @@ from rule0.config import (
     safe_finite_float,
 )
 
+SPEC_GAP_LOG_FILENAME = "rule0_spec_gaps.jsonl"
+
 HUMAN_DIAGNOSTIC_NOTE = (
     "Human diagnostic only (not an agent optimization target). Repeated blocks often reflect "
     "task scope or model-tier limits; prefer task decomposition or model escalation over adding "
@@ -128,7 +130,7 @@ def load_friction_events(
         if cutoff is not None and parsed_ts < cutoff:
             continue
         outcome = obj.get("outcome")
-        if outcome not in ("pass", "block", "fail"):
+        if outcome not in ("pass", "block", "fail", "advisory"):
             skipped += 1
             continue
         raw_codes = obj.get("codes")
@@ -261,6 +263,91 @@ def check_thrash_advisory(
     )
 
 
+def load_spec_gap_summary(
+    repo_root: Path,
+    *,
+    since_days: Optional[float] = None,
+    now: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    """Read metadata-only `<common_gitdir>/rule0_spec_gaps.jsonl` telemetry (`#310` / `rule0-sdid#63`)."""
+    cutoff: Optional[datetime] = None
+    ref_now = now.astimezone(timezone.utc) if now is not None else datetime.now(timezone.utc)
+    if since_days is not None:
+        val = safe_finite_float(since_days)
+        if val is None or val < 0:
+            raise ValueError(f"since_days must be a finite number >= 0, got {since_days!r}")
+        try:
+            cutoff = ref_now - timedelta(days=val)
+        except OverflowError as exc:
+            raise ValueError(f"since_days out of datetime range: {since_days!r}") from exc
+
+    friction_path = resolve_friction_log_path(repo_root)
+    gap_path = (friction_path.parent / SPEC_GAP_LOG_FILENAME) if friction_path is not None else None
+    empty: Dict[str, Any] = {
+        "log_exists": bool(gap_path is not None and gap_path.is_file() and not gap_path.is_symlink()),
+        "total_events": 0,
+        "search_misses": 0,
+        "code_fallback_reads": 0,
+        "manual_gaps": 0,
+        "skipped_corrupt_lines": 0,
+        "top_nodes": [],
+    }
+    if gap_path is None or not gap_path.is_file() or gap_path.is_symlink():
+        return empty
+
+    search_misses = 0
+    code_fallback_reads = 0
+    manual_gaps = 0
+    skipped = 0
+    node_counts: Counter[str] = Counter()
+    try:
+        raw_text = gap_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return empty
+
+    for raw_line in raw_text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            skipped += 1
+            continue
+        if not isinstance(obj, dict):
+            skipped += 1
+            continue
+        parsed_ts = _parse_iso_utc(obj.get("ts"))
+        if parsed_ts is None:
+            skipped += 1
+            continue
+        if cutoff is not None and parsed_ts < cutoff:
+            continue
+        kind = str(obj.get("kind") or "").strip()
+        if kind == "search_miss":
+            search_misses += 1
+        elif kind == "code_fallback_read":
+            code_fallback_reads += 1
+        elif kind == "manual_gap":
+            manual_gaps += 1
+        else:
+            continue
+        raw_node = obj.get("node_id")
+        if isinstance(raw_node, str) and raw_node.strip():
+            node_counts[raw_node.strip()] += 1
+
+    total = search_misses + code_fallback_reads + manual_gaps
+    return {
+        "log_exists": True,
+        "total_events": total,
+        "search_misses": search_misses,
+        "code_fallback_reads": code_fallback_reads,
+        "manual_gaps": manual_gaps,
+        "skipped_corrupt_lines": skipped,
+        "top_nodes": [{"node_id": nid, "count": cnt} for nid, cnt in node_counts.most_common(10)],
+    }
+
+
 def build_friction_report(
     repo_root: Path,
     *,
@@ -276,14 +363,16 @@ def build_friction_report(
     window = timedelta(minutes=max(1, int(window_minutes)))
     repeat_thresh = max(2, int(thrash_repeat_threshold))
 
-    pass_events = sum(1 for ev in events if ev["outcome"] == "pass")
-    block_events = sum(1 for ev in events if ev["outcome"] == "block")
-    fail_events = sum(1 for ev in events if ev["outcome"] == "fail")
+    advisory_events = sum(1 for ev in events if ev["outcome"] == "advisory")
+    core_events = [ev for ev in events if ev["outcome"] != "advisory"]
+    pass_events = sum(1 for ev in core_events if ev["outcome"] == "pass")
+    block_events = sum(1 for ev in core_events if ev["outcome"] == "block")
+    fail_events = sum(1 for ev in core_events if ev["outcome"] == "fail")
     non_pass_events = block_events + fail_events
 
     rule_counts: Counter[str] = Counter()
     by_branch: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
-    for ev in events:
+    for ev in core_events:
         by_branch[ev["branch"]].append(ev)
         if ev["outcome"] != "pass":
             for code, cnt in ev["codes"].items():
@@ -351,7 +440,7 @@ def build_friction_report(
     avg_retries = round(sum(retry_cycles) / len(retry_cycles), 2) if retry_cycles else None
 
     model_events: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
-    for ev in events:
+    for ev in core_events:
         if "model" in ev:
             model_events[ev["model"]].append(ev)
 
@@ -390,6 +479,7 @@ def build_friction_report(
             }
         )
 
+    spec_gap_summary = load_spec_gap_summary(repo_root, since_days=since_days, now=now)
     top_rules_list = [{"code": code, "count": cnt} for code, cnt in rule_counts.most_common()]
     high_frequency_rules = [row for row in top_rules_list if row["count"] >= repeat_thresh]
     report: Dict[str, Any] = {
@@ -397,10 +487,11 @@ def build_friction_report(
         "log_exists": bool(log_path is not None and log_path.is_file()),
         "since_days": float(since_days) if since_days is not None else None,
         "skipped_corrupt_lines": skipped,
-        "total_events": len(events),
+        "total_events": len(core_events),
         "pass_events": pass_events,
         "block_events": block_events,
         "fail_events": fail_events,
+        "advisory_events": advisory_events,
         "non_pass_events": non_pass_events,
         "total_branches": total_branches,
         "first_try_pass_rate": first_try_rate,
@@ -408,6 +499,7 @@ def build_friction_report(
         "resolved_cycles": len(retry_cycles),
         "top_rules": top_rules_list,
         "high_frequency_rules": high_frequency_rules,
+        "spec_gap_telemetry": spec_gap_summary,
         "thrash_repeat_threshold": repeat_thresh,
         "thrash_window_minutes": int(window_minutes),
         "thrash_loop_count": len(thrash_loops),
@@ -509,6 +601,20 @@ def format_friction_report_text(report: Mapping[str, Any]) -> str:
             lines.append(
                 f"Exemption inventory parse errors: {parse_errs} ({', '.join(drift.get('parse_error_types') or ())})"
             )
+
+    spec_gaps = report.get("spec_gap_telemetry")
+    if isinstance(spec_gaps, Mapping) and int(spec_gaps.get("total_events") or 0) > 0:
+        lines.append(
+            "Spec-gap telemetry (metadata-only): "
+            f"{int(spec_gaps['total_events'])} event(s) "
+            f"(code_fallback_reads={int(spec_gaps.get('code_fallback_reads') or 0)}, "
+            f"search_misses={int(spec_gaps.get('search_misses') or 0)}, "
+            f"manual_gaps={int(spec_gaps.get('manual_gaps') or 0)})"
+        )
+        top_nodes = spec_gaps.get("top_nodes") or []
+        if top_nodes:
+            node_parts = ", ".join(f"{n['node_id']} ({n['count']})" for n in top_nodes[:5])
+            lines.append(f"  Top spec-gap nodes: {node_parts}")
 
     loops = report.get("thrash_loops") or []
     if loops:

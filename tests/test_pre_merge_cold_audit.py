@@ -699,6 +699,103 @@ class TestPreMergeColdAuditDualProfile(unittest.TestCase):
         with self.assertRaises(ValueError):
             render_pr_comment_card(small_card, max_chars=0)
 
+    def test_diff_sha256_is_invariant_across_git_abbrev_and_diff_config(self) -> None:
+        """Issue #311: diff_sha256 must be identical across developer clones (core.abbrev=8+) and CI (core.abbrev=7)."""
+        from rule0._review_pillars import compute_commit_range_diff_sha256
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            (root / ".agents").mkdir()
+            (root / "src").mkdir()
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "repo_name": "diff-sha-invariant-311",
+                        "rule0": {
+                            "scan_dirs": ["src"],
+                            "strict_src_dirs": ["src"],
+                            "cold_audit_policy": "enforce",
+                            "cold_audit_min_prod_loc": 200,
+                        },
+                        "worktree": {"default_branch": "main"},
+                    },
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            (root / "src" / "alpha.py").write_text("VALUE = 1\n", encoding="utf-8")
+            _init_repo(root)
+            _commit_all(root, "initial commit")
+            base_sha = _git(root, "rev-parse", "HEAD").strip()
+
+            _git(root, "checkout", "-b", "feat/abbrev-check")
+            (root / "src" / "alpha.py").write_text("VALUE = 2\n", encoding="utf-8")
+            (root / "src" / "beta.py").write_text("def helper() -> str:\n    return 'ok'\n", encoding="utf-8")
+            _commit_all(root, "modify alpha and add beta")
+            head_sha = _git(root, "rev-parse", "HEAD").strip()
+
+            # Baseline (default git config)
+            sha_default = compute_commit_range_diff_sha256(root, base_sha, head_sha)
+            self.assertEqual(len(sha_default), 64)
+
+            # Mutate local git config across all environment-sensitive settings
+            _git(root, "config", "core.abbrev", "7")
+            sha_abbrev7 = compute_commit_range_diff_sha256(root, base_sha, head_sha)
+            self.assertEqual(sha_abbrev7, sha_default)
+
+            _git(root, "config", "core.abbrev", "12")
+            _git(root, "config", "diff.algorithm", "histogram")
+            _git(root, "config", "diff.mnemonicPrefix", "true")
+            _git(root, "config", "diff.noprefix", "true")
+            _git(root, "config", "diff.renames", "copies")
+            _git(root, "config", "core.quotepath", "true")
+            sha_tweaked = compute_commit_range_diff_sha256(root, base_sha, head_sha)
+            self.assertEqual(sha_tweaked, sha_default)
+
+            # Seal a cold-audit attestation under core.abbrev=12 + custom diff settings, then verify under core.abbrev=7
+            att_path = root / ".git" / "att_311.json"
+            rc_seal, _o1, e1 = _run_rp_cli(
+                [
+                    "--repo-root",
+                    str(root),
+                    "--base-ref",
+                    "main",
+                    "--record-cold-audit",
+                    str(att_path),
+                    "--p0-findings",
+                    "0",
+                    "--p1-findings",
+                    "0",
+                ]
+            )
+            self.assertEqual(rc_seal, 0, e1)
+            receipt_md = Path(td).resolve() / "receipt_311.md"
+            rc_gen, _o2, e2 = _run_rp_cli(
+                [
+                    "--repo-root",
+                    str(root),
+                    "--base-ref",
+                    "main",
+                    "--cold-audit-attestation",
+                    str(att_path),
+                    "--output",
+                    str(receipt_md),
+                ]
+            )
+            self.assertEqual(rc_gen, 0, e2)
+            att_path.unlink()
+
+            # Simulate fresh CI clone with core.abbrev=7 and default diff config
+            _git(root, "config", "core.abbrev", "7")
+            _git(root, "config", "--unset", "diff.algorithm")
+            _git(root, "config", "--unset", "diff.mnemonicPrefix")
+            _git(root, "config", "--unset", "diff.noprefix")
+            _git(root, "config", "--unset", "diff.renames")
+            ver = verify_review_receipt(root, receipt_md, expected_base_ref="main")
+            self.assertTrue(ver["ok"], ver["errors"])
+
 
 if __name__ == "__main__":
     unittest.main()

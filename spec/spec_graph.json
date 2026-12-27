@@ -430,6 +430,7 @@
         "288",
         "289",
         "307",
+        "310",
         "4"
       ],
       "source_prs": [
@@ -488,6 +489,7 @@
         "288",
         "306",
         "307",
+        "310",
         "35",
         "38",
         "39",
@@ -529,6 +531,7 @@
         "184",
         "268",
         "288",
+        "310",
         "68",
         "72"
       ],
@@ -568,13 +571,15 @@
         "289",
         "295",
         "300",
-        "303"
+        "303",
+        "311"
       ],
       "source_prs": [],
       "status": "active",
       "tier": "service",
       "title": "Commit-Bound 3-Pillar PR Review Receipt & Risk-Tiered Review Routing",
       "verification_tests": [
+        "tests/test_pre_merge_cold_audit.py::TestPreMergeColdAuditDualProfile::test_diff_sha256_is_invariant_across_git_abbrev_and_diff_config",
         "tests/test_pre_merge_cold_audit.py::TestPreMergeColdAuditDualProfile::test_profile_a_risk_triggers_advise_enforce_attestation_and_staleness",
         "tests/test_pre_merge_cold_audit.py::TestPreMergeColdAuditDualProfile::test_receipt_marker_line_anchoring_standalone_attestation_and_comment_size_guard",
         "tests/test_review_pack.py::TestReviewPackMonorepoMutationEvalAndCli::test_pillar_evaluation_ledger_match_vs_env_drift_and_require_eval",
@@ -593,7 +598,7 @@
     "spec/contracts/CONTRACT-005-sdid-frontmatter-and-defrag.md"
   ],
   "coverage": {
-    "issue_count": 43,
+    "issue_count": 45,
     "issues": {
       "124": {
         "capabilities": [
@@ -853,6 +858,20 @@
         ],
         "decisions": []
       },
+      "310": {
+        "capabilities": [
+          "CAP-001",
+          "CAP-002",
+          "CAP-008"
+        ],
+        "decisions": []
+      },
+      "311": {
+        "capabilities": [
+          "CAP-009"
+        ],
+        "decisions": []
+      },
       "35": {
         "capabilities": [
           "CAP-002"
@@ -1028,6 +1047,8 @@
       "303",
       "306",
       "307",
+      "310",
+      "311",
       "35",
       "38",
       "39",

@@ -136,11 +136,17 @@ def is_claude_rule0_hook_entry(entry: Any) -> bool:
     return isinstance(hooks, list) and any(is_claude_rule0_hook_item(item) for item in hooks)
 
 
-def build_claude_hook_entries(*, include_pre_edit: bool = False) -> Dict[str, List[Dict[str, Any]]]:
+def build_claude_hook_entries(
+    *,
+    include_pre_edit: bool = False,
+    include_pre_read: bool = False,
+) -> Dict[str, List[Dict[str, Any]]]:
     cmd_hook = [{"type": "command", "command": CLAUDE_GUARD_HOOK_COMMAND}]
     pre_entries: List[Dict[str, Any]] = [{"matcher": "Bash", "hooks": list(cmd_hook)}]
     if include_pre_edit:
         pre_entries.append({"matcher": "Edit|Write|MultiEdit|NotebookEdit", "hooks": list(cmd_hook)})
+    if include_pre_read:
+        pre_entries.append({"matcher": "Read|Grep|Glob", "hooks": list(cmd_hook)})
     return {"PreToolUse": pre_entries, "Stop": [{"hooks": list(cmd_hook)}]}
 
 
@@ -169,11 +175,19 @@ def parse_and_validate_claude_settings(settings_path: Path) -> Tuple[Optional[Di
     return data, None
 
 
-def merge_claude_settings(existing: Dict[str, Any], *, include_pre_edit: bool = False) -> Dict[str, Any]:
+def merge_claude_settings(
+    existing: Dict[str, Any],
+    *,
+    include_pre_edit: bool = False,
+    include_pre_read: bool = False,
+) -> Dict[str, Any]:
     merged: Dict[str, Any] = dict(existing)
     existing_hooks = existing.get("hooks")
     hooks_obj: Dict[str, Any] = dict(existing_hooks) if isinstance(existing_hooks, dict) else {}
-    desired_entries = build_claude_hook_entries(include_pre_edit=include_pre_edit)
+    desired_entries = build_claude_hook_entries(
+        include_pre_edit=include_pre_edit,
+        include_pre_read=include_pre_read,
+    )
 
     for event_name, desired_list in desired_entries.items():
         current_list = list(hooks_obj.get(event_name, []))
@@ -333,8 +347,14 @@ def apply_harnesses(
         existing, err = parse_and_validate_claude_settings(settings_path)
         if err is not None or existing is None:
             raise ValueError(err or f"Failed parsing {CLAUDE_SETTINGS_RELPATH}")
-        include_pre_edit = is_pre_edit_context_enforced(load_config(repo_root))
-        merged = merge_claude_settings(existing, include_pre_edit=include_pre_edit)
+        cfg_loaded = load_config(repo_root)
+        include_pre_edit = is_pre_edit_context_enforced(cfg_loaded)
+        include_pre_read = bool(cfg_loaded.rule0.pre_read_hook)
+        merged = merge_claude_settings(
+            existing,
+            include_pre_edit=include_pre_edit,
+            include_pre_read=include_pre_read,
+        )
         _atomic_write_text(settings_path, json.dumps(merged, indent=2) + "\n")
         written.append(CLAUDE_SETTINGS_RELPATH)
 

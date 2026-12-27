@@ -99,7 +99,7 @@ VALID_WORKER_VERIFY_MODES: Tuple[str, ...] = ("full", "targeted")
 FRICTION_LOG_FILENAME = "rule0_friction.jsonl"
 VALID_FRICTION_SOURCES: Tuple[str, ...] = ("pre_tool_use", "stop", "pre_commit", "ci", "manual")
 VALID_FRICTION_TOOLS: Tuple[str, ...] = ("guard", "spec", "test_audit", "review_pack")
-VALID_FRICTION_OUTCOMES: Tuple[str, ...] = ("pass", "block", "fail")
+VALID_FRICTION_OUTCOMES: Tuple[str, ...] = ("pass", "block", "fail", "advisory")
 SAFE_RULE_CODE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,30}(?: [A-Za-z][A-Za-z0-9_-]{0,32}){0,3}$")
 PLUGIN_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,48}$")
 LEADING_CODE_TAG_RE = re.compile(r"^\[([A-Za-z][A-Za-z0-9_ -]{1,40})\]")
@@ -309,6 +309,7 @@ class Rule0Config:
     cold_audit_min_prod_loc: int = 200
     cold_audit_trigger_globs: Tuple[str, ...] = ()
     check_unsafe_path_strip: bool = False
+    pre_read_hook: bool = False
     layer_gravity: Optional[LayerGravityConfig] = None
 
 
@@ -566,6 +567,7 @@ KNOWN_RULE0_KEYS = frozenset(
         "cold_audit_min_prod_loc",
         "cold_audit_trigger_globs",
         "check_unsafe_path_strip",
+        "pre_read_hook",
         "layer_gravity",
     }
 )

@@ -328,16 +328,27 @@ def compute_commit_range_diff_sha256(
     *,
     exclude_relpaths: Sequence[str] = (),
 ) -> str:
-    """Compute canonical 64-hex SHA-256 over `git diff --no-ext-diff --binary <merge_base_sha> <git_head_sha>`."""
+    """Compute canonical 64-hex SHA-256 over a config- and object-count-invariant `git diff` range (`#311`)."""
     cmd: List[str] = [
         "git",
         "-C",
         str(root),
         "-c",
         "core.quotepath=false",
+        "-c",
+        "diff.algorithm=myers",
+        "-c",
+        "diff.mnemonicPrefix=false",
+        "-c",
+        "diff.noprefix=false",
+        "-c",
+        "diff.renames=false",
         "diff",
         "--no-ext-diff",
+        "--full-index",
+        "--no-renames",
         "--binary",
+        "-U3",
         merge_base_sha,
         git_head_sha,
         "--",

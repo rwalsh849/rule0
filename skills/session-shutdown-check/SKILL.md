@@ -39,6 +39,7 @@ When **zero** close blockers above remain, emit **`Safe to close`** even if the 
 
 ### 1. Conversation & Ephemeral Context (Lost Once Session Closes)
 - **Unlogged ideas, bugs, or Rule 0 follow-ups:** Flag ONLY genuinely unpersisted chat-only items (any prose-only `Follow-ups / Unlogged Discoveries:` bullet lacking a clickable GitHub issue URL or explicit waiver) and draft ready-to-file issue specs (`title`, `area:*`, T-shirt size `XS`–`XL`, target files, queue lane). **NEVER** list already-filed GitHub issues here: if every repo follow-up already has a GitHub issue URL, write `[x] Unlogged ideas, bugs, or Rule 0 follow-ups: None` and keep queued issues strictly in `Next-Session Handoff Prompt` without duplicating them.
+- **Code-Fallback Design/Spec Gaps (when `spec` is configured):** Audit whether the session had to inspect `strict_src_dirs` implementation files or informal non-SDID prose docs to answer design, architecture, hardware, or operational questions because SDID (`CAP-*`, `DEC-*`, `CONTRACT-*`, `HAZ-*`) did not cover the behavior. Flag any unbackfilled spec gaps before closing (or record them via `sdid spec --record-gap --topic "<topic>" --files <paths...>` / file a backfill issue).
 - **Defense-loop gaps (`LOOKING_FOR_TROUBLE.md` §5):** Flag any `P0`/`P1` or recurring bug class discovered this session that should be promoted to `scripts/rule0_repo_checks.py`, `docs/agents/DOMAIN_PROBES.md`, or as an optional upstream `rule0` PR/issue candidate (never edit `.rule0/` from a consumer repo; point to `.rule0/CONTRIBUTING.md`).
 - **Unconfirmed next steps & promises:** Verify every agreed next step or check was actually executed with evidence.
 - **Unresolved decisions / pending authorizations:** Flag open `needs-decision` trade-offs, `"do the workaround"` gates, or pending merge/release/deploy approvals.
@@ -92,6 +93,7 @@ Formatting rules:
 
 ### 1. Chat & Ephemeral Context  <!-- Order `[ ]` items before `[x]` items -->
 - [ ] / [x] Unlogged ideas, bugs, or Rule 0 follow-ups: <chat-only unfiled items ONLY, or "None" — never list already-filed GitHub issues here>
+- [ ] / [x] Code-fallback design/spec gaps (if `spec` configured): <unbackfilled SDID gaps discovered via code reads, or "None" / "N/A">
 - [ ] / [x] Defense-loop gaps (new guard or `DOMAIN_PROBES.md` candidate): <unfiled candidates ONLY, or "None">
 - [ ] / [x] Unconfirmed next steps / promises: <summary or "None">
 - [ ] / [x] Unresolved decisions / pending approvals: <in-session blockers ONLY, or "None">
