@@ -2,6 +2,25 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
+## 2.3.2 (2026-12-26)
+
+Drop-in patch release fixing Antigravity `.agents/hooks.json` `.venv`/worktree binary & repository-root resolution (`#317`) and preventing Linux `MAX_ARG_STRLEN` (`E2BIG`) failures in `enforcement/github-actions/rule0-issue-lifecycle.yml` on large (> 128 KiB) PR bodies (`#314`, coordinated with `rule0-poweruser v0.2.3`).
+
+### Fixed
+- **Antigravity `.agents/hooks.json` `.venv`/Worktree & Repo-Root Resolution (`rule0/_cli_harnesses.py`, `spec/capabilities/CAP-008.md`, `tests/test_pre_read_hook.py` — PR #318, closes #317):**
+  - Replaced bare `"rule0 guard --repo-root ."` with `build_antigravity_guard_command()`, emitting a POSIX `sh`-compatible command (preserving `"rule0 guard"`) that resolves `ROOT` via `git rev-parse --show-toplevel` (with a non-git `.agents/` parent fallback) and `COMMON_ROOT` via `git -C "$ROOT" rev-parse --git-common-dir` so hooks invoked from `cwd=.agents/` under minimal `PATH` always target the repository root and never write transient baseline files into `.agents/`.
+  - Respected configured `venv_candidates` from `.agents/rule0.json` across worktree-local and primary-repo virtualenvs (with fail-closed validation and `shlex.quote` escaping) before falling back to `PATH`, user/Homebrew bins, and venv `python -m rule0.cli`.
+  - Upgraded legacy bare `"rule0 guard --repo-root ."` and previously generated managed commands in-place during `rule0 sync --harness antigravity` across `PreInvocation`, `PreToolUse`, and `Stop`, while preferring recognized guard items so preceding non-guard sibling hooks and custom user wrappers are preserved intact.
+- **Avoid Linux `E2BIG` (`MAX_ARG_STRLEN`) in `rule0-issue-lifecycle.yml` (`enforcement/github-actions/rule0-issue-lifecycle.yml`, `enforcement/github-actions/rule0-review-pack.yml`, `tests/test_issue_lifecycle.py` — PR #318, closes #314):**
+  - Removed `PR_BODY` and `PR_TITLE` from `env:` in `enforcement/github-actions/rule0-issue-lifecycle.yml`, validated `$GITHUB_EVENT_PATH` fail-closed (non-empty regular non-symlink file), passed `--github-event-path "$GITHUB_EVENT_PATH"` to `poweruser-queue sync-pr-issues`, and updated default `poweruser_ref` to `v0.2.3`.
+  - Documented in `enforcement/github-actions/rule0-review-pack.yml` that PR bodies only need the compact `<!-- rule0-cold-audit-attestation:begin -->` block (~500 bytes) when CI assembles the full receipt automatically.
+
+### Upgrade Notes
+- **Drop-in patch release (`2.3.1` → `2.3.2`):** Zero breaking CLI, config, or Python public API changes.
+- **Refreshing Antigravity `.agents/hooks.json`:** Run `rule0 sync --repo-root . --harness antigravity --show-upgrade-notes` to upgrade legacy bare `"rule0 guard --repo-root ."` entries in-place to the `.venv`/worktree/repo-root resolver (custom user wrapper commands are preserved untouched).
+- **Updating `rule0-issue-lifecycle.yml`:** Copy the refreshed `enforcement/github-actions/rule0-issue-lifecycle.yml` template (or drop `PR_BODY`/`PR_TITLE` from `env:`, pass `--github-event-path "$GITHUB_EVENT_PATH"`, and bump `poweruser_ref` to `v0.2.3`).
+- **Recommended companion trio:** `pip install -U "rule0==2.3.2" "rule0-sdid==0.11.1" "rule0-poweruser==0.2.3" && rule0 sync --repo-root . --show-upgrade-notes` (or `git -C .rule0 fetch --tags && git -C .rule0 checkout v2.3.2`).
+
 ## 2.3.1 (2026-12-26)
 
 Drop-in patch release wiring Antigravity read-tool `PreToolUse` matchers and managed `.agents/hooks.json` sync for `rule0.pre_read_hook`, attributing Git `pre-commit` / `pre-push` friction events via `RULE0_FRICTION_SOURCE`, adding `RULE0_DISABLE_TELEMETRY=1` suppression for hermetic tests, and logging non-blocking `test_audit` budget warnings with `outcome="advisory"` (PR #315).
