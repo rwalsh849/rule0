@@ -5,6 +5,7 @@ from __future__ import annotations
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -610,12 +611,15 @@ class TestPreMergeColdAuditDualProfile(unittest.TestCase):
         ci_wf = (repo_root / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
         rp_wf = (repo_root / "enforcement" / "github-actions" / "rule0-review-pack.yml").read_text(encoding="utf-8")
 
-        # 1. Both workflows use standalone-line anchored grep (never substring grep -Fq)
+        # 1. ci.yml keeps standalone-line anchored grep while rule0-review-pack.yml uses unified BOM/CR Python parsing (#323)
         anchored_receipt = "grep -Eq '^[[:space:]]*<!-- rule0-review-receipt:begin -->[[:space:]]*$'"
         anchored_att = "grep -Eq '^[[:space:]]*<!-- rule0-cold-audit-attestation:begin -->[[:space:]]*$'"
         self.assertIn(anchored_receipt, ci_wf)
-        self.assertIn(anchored_receipt, rp_wf)
-        self.assertIn(anchored_att, rp_wf)
+        self.assertNotIn(anchored_receipt, rp_wf)
+        self.assertNotIn(anchored_att, rp_wf)
+        self.assertIn('lstrip("\\ufeff")', rp_wf)
+        self.assertIn("[ColdAuditParseError]", rp_wf)
+        self.assertIn("HAS_RECEIPT_FLAG", rp_wf)
         self.assertNotIn('grep -Fq "<!-- rule0-review-receipt:begin -->"', ci_wf)
         self.assertNotIn('grep -Fq "<!-- rule0-review-receipt:begin -->"', rp_wf)
         self.assertIn("max_chars = 60000", rp_wf)
@@ -800,6 +804,242 @@ class TestPreMergeColdAuditDualProfile(unittest.TestCase):
             _git(root, "config", "--unset", "diff.renames")
             ver = verify_review_receipt(root, receipt_md, expected_base_ref="main")
             self.assertTrue(ver["ok"], ver["errors"])
+
+    def _run_workflow_pr_body_parser(self, body_bytes: bytes) -> tuple[int, str, str, bool, dict | None]:
+        """Execute the exact PR-body parser block from enforcement/github-actions/rule0-review-pack.yml."""
+        wf_path = Path(__file__).resolve().parent.parent / "enforcement" / "github-actions" / "rule0-review-pack.yml"
+        wf_text = wf_path.read_text(encoding="utf-8")
+        start_marker = 'ATT_FILE="$RUNNER_TEMP/pr_cold_audit_attestation.json"'
+        end_marker = 'if [ -s "$ATT_FILE" ]; then'
+        s_idx = wf_text.index(start_marker)
+        e_idx = wf_text.index(end_marker, s_idx)
+        raw_block = wf_text[s_idx:e_idx]
+        # Strip the 10-space YAML run-block indentation while keeping Python heredoc lines at column 0
+        dedented_lines = [line[10:] if line.startswith("          ") else line.lstrip(" ") for line in raw_block.splitlines()]
+        script = "set -euo pipefail\nHAS_PR_BODY_RECEIPT='false'\n" + "\n".join(dedented_lines) + "\necho \"HAS_RECEIPT=$HAS_PR_BODY_RECEIPT\"\n"
+
+        with tempfile.TemporaryDirectory() as td:
+            tdir = Path(td).resolve()
+            pr_body = tdir / "pr_body_receipt.md"
+            summary = tdir / "step_summary.md"
+            pr_body.write_bytes(body_bytes)
+            summary.write_text("", encoding="utf-8")
+            env = {
+                **dict(os.environ),
+                "RUNNER_TEMP": str(tdir),
+                "PR_BODY_FILE": str(pr_body),
+                "GITHUB_STEP_SUMMARY": str(summary),
+            }
+            proc = subprocess.run(
+                ["bash", "-c", script],
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+                timeout=15.0,
+            )
+            att_file = tdir / "pr_cold_audit_attestation.json"
+            att_data = json.loads(att_file.read_text(encoding="utf-8")) if att_file.is_file() else None
+            has_receipt = "HAS_RECEIPT=true" in proc.stdout
+            return proc.returncode, proc.stderr, summary.read_text(encoding="utf-8"), has_receipt, att_data
+
+    def test_review_pack_workflow_unified_parser_bom_cr_crlf_and_inline_prose(self) -> None:
+        """Issue #323: unified Python pass handles BOM, CRLF, bare CR, inline prose, and embedded receipts."""
+        from rule0._review_render import (
+            COLD_AUDIT_ATTESTATION_BEGIN_MARKER,
+            COLD_AUDIT_ATTESTATION_END_MARKER,
+            RECEIPT_BEGIN_MARKER,
+            RECEIPT_END_MARKER,
+        )
+
+        # 1. Plain PR body and inline/backticked prose mentions do not trigger receipt or attestation detection
+        rc_plain, err_plain, sum_plain, has_plain, att_plain = self._run_workflow_pr_body_parser(
+            b"Normal PR description without any governance blocks.\n"
+        )
+        self.assertEqual(rc_plain, 0, err_plain)
+        self.assertFalse(has_plain)
+        self.assertIsNone(att_plain)
+        self.assertEqual(sum_plain, "")
+
+        inline_prose = (
+            f"Fixing `{RECEIPT_BEGIN_MARKER}` and `{COLD_AUDIT_ATTESTATION_BEGIN_MARKER}` / "
+            f"`{COLD_AUDIT_ATTESTATION_END_MARKER}` parsing.\n"
+        ).encode("utf-8")
+        rc_inl, err_inl, sum_inl, has_inl, att_inl = self._run_workflow_pr_body_parser(inline_prose)
+        self.assertEqual(rc_inl, 0, err_inl)
+        self.assertFalse(has_inl)
+        self.assertIsNone(att_inl)
+        self.assertEqual(sum_inl, "")
+
+        # 2. UTF-8 BOM-prefixed standalone cold-audit attestation with CRLF succeeds and writes ATT_FILE
+        sample_att = {"schema_version": "1.0", "findings_p0": 0, "findings_p1": 0, "auditor_mode": "subagent"}
+        bom_att_body = (
+            "\ufeff"
+            f"{COLD_AUDIT_ATTESTATION_BEGIN_MARKER}\r\n"
+            "```json\r\n"
+            + json.dumps(sample_att)
+            + "\r\n```\r\n"
+            f"{COLD_AUDIT_ATTESTATION_END_MARKER}\r\n"
+        ).encode("utf-8")
+        rc_bom, err_bom, sum_bom, has_bom, att_bom = self._run_workflow_pr_body_parser(bom_att_body)
+        self.assertEqual(rc_bom, 0, err_bom)
+        self.assertFalse(has_bom)
+        self.assertEqual(att_bom, sample_att)
+        self.assertEqual(sum_bom, "")
+
+        # 3. Bare CR (\r) + UTF-8 BOM embedded receipt propagates HAS_PR_BODY_RECEIPT=true and extracts attestation
+        embedded_payload = {"schema_version": "1.0", "cold_audit": {"attestation": sample_att}}
+        bare_cr_body = (
+            "\ufeff"
+            f"Summary\r{RECEIPT_BEGIN_MARKER}\r```json\r"
+            + json.dumps(embedded_payload)
+            + f"\r```\r{RECEIPT_END_MARKER}\r"
+        ).encode("utf-8")
+        rc_cr, err_cr, sum_cr, has_cr, att_cr = self._run_workflow_pr_body_parser(bare_cr_body)
+        self.assertEqual(rc_cr, 0, err_cr)
+        self.assertTrue(has_cr)
+        self.assertEqual(att_cr, sample_att)
+        self.assertEqual(sum_cr, "")
+
+    def test_review_pack_workflow_malformed_standalone_attestation_fails_fast(self) -> None:
+        """Issue #323: malformed standalone attestation markers/JSON fail fast with [ColdAuditParseError]."""
+        from rule0._review_render import (
+            COLD_AUDIT_ATTESTATION_BEGIN_MARKER,
+            COLD_AUDIT_ATTESTATION_END_MARKER,
+            RECEIPT_BEGIN_MARKER,
+            RECEIPT_END_MARKER,
+        )
+
+        valid_embedded = (
+            f"{RECEIPT_BEGIN_MARKER}\n```json\n"
+            + json.dumps({"schema_version": "1.0", "cold_audit": {"attestation": {"findings_p0": 0}}})
+            + f"\n```\n{RECEIPT_END_MARKER}\n"
+        )
+        malformed_cases = [
+            ("unpaired_begin", f"{COLD_AUDIT_ATTESTATION_BEGIN_MARKER}\n```json\n{{\"a\": 1}}\n```\n"),
+            ("orphan_end", f"PR notes\n{COLD_AUDIT_ATTESTATION_END_MARKER}\n"),
+            ("bom_orphan_end", f"\ufeff{COLD_AUDIT_ATTESTATION_END_MARKER}\r"),
+            (
+                "duplicate_begin",
+                f"{COLD_AUDIT_ATTESTATION_BEGIN_MARKER}\n{COLD_AUDIT_ATTESTATION_BEGIN_MARKER}\n"
+                f"{{\"a\": 1}}\n{COLD_AUDIT_ATTESTATION_END_MARKER}\n",
+            ),
+            (
+                "inverted_markers",
+                f"{COLD_AUDIT_ATTESTATION_END_MARKER}\n{{\"a\": 1}}\n{COLD_AUDIT_ATTESTATION_BEGIN_MARKER}\n",
+            ),
+            ("empty_block", f"{COLD_AUDIT_ATTESTATION_BEGIN_MARKER}\n```json\n```\n{COLD_AUDIT_ATTESTATION_END_MARKER}\n"),
+            ("invalid_json", f"{COLD_AUDIT_ATTESTATION_BEGIN_MARKER}\n{{not-json\n{COLD_AUDIT_ATTESTATION_END_MARKER}\n"),
+            (
+                "non_finite_nan",
+                f"{COLD_AUDIT_ATTESTATION_BEGIN_MARKER}\n{{\"findings_p0\": NaN}}\n{COLD_AUDIT_ATTESTATION_END_MARKER}\n",
+            ),
+            (
+                "non_dict_list",
+                f"{COLD_AUDIT_ATTESTATION_BEGIN_MARKER}\n[1, 2, 3]\n{COLD_AUDIT_ATTESTATION_END_MARKER}\n",
+            ),
+            ("empty_dict", f"{COLD_AUDIT_ATTESTATION_BEGIN_MARKER}\n{{}}\n{COLD_AUDIT_ATTESTATION_END_MARKER}\n"),
+            (
+                "embedded_receipt_plus_malformed_standalone",
+                valid_embedded + f"\n{COLD_AUDIT_ATTESTATION_BEGIN_MARKER}\n{{bad\n{COLD_AUDIT_ATTESTATION_END_MARKER}\n",
+            ),
+        ]
+        for label, body_text in malformed_cases:
+            with self.subTest(case=label):
+                rc, err, summary, _has_rec, att_data = self._run_workflow_pr_body_parser(body_text.encode("utf-8"))
+                self.assertNotEqual(rc, 0, f"{label}: expected non-zero exit")
+                self.assertIn("[ColdAuditParseError]", err, f"{label}: missing stderr diagnostic")
+                self.assertIn("[ColdAuditParseError]", summary, f"{label}: missing step summary diagnostic")
+                self.assertIsNone(att_data, f"{label}: must not write ATT_FILE on parse failure")
+
+    def test_verify_receipt_ignores_untracked_skip_dirs_but_fails_closed_otherwise(self) -> None:
+        """Issue #325 (standalone, zero sdid): --verify-receipt ignores untracked skip_dirs only."""
+        with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as out_td:
+            root = Path(td).resolve()
+            ext_dir = Path(out_td).resolve()
+            (root / ".agents").mkdir()
+            (root / "src").mkdir()
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "repo_name": "skip-dirs-325-standalone",
+                        "rule0": {
+                            "scan_dirs": ["src"],
+                            "strict_src_dirs": ["src"],
+                            "skip_dirs": [".git", "__pycache__", ".venv", "build", "runtime_out", "artifacts/local"],
+                        },
+                        "worktree": {"default_branch": "main"},
+                    },
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            (root / "src" / "app.py").write_text("VALUE = 1\n", encoding="utf-8")
+            (root / "runtime_out").mkdir()
+            (root / "runtime_out" / "committed.txt").write_text("baseline\n", encoding="utf-8")
+            _init_repo(root)
+            _commit_all(root, "initial commit")
+
+            _git(root, "checkout", "-b", "feat/skip-dirs-verify")
+            (root / "src" / "app.py").write_text("VALUE = 2\n", encoding="utf-8")
+            _commit_all(root, "update value")
+
+            receipt_md = ext_dir / "receipt.md"
+            rc_gen, _og, eg = _run_rp_cli(
+                ["--repo-root", str(root), "--base-ref", "main", "--output", str(receipt_md)]
+            )
+            self.assertEqual(rc_gen, 0, eg)
+
+            # 1. Untracked runtime directories inside configured rule0.skip_dirs pass --verify-receipt & generation
+            (root / "build" / "sub").mkdir(parents=True)
+            (root / "build" / "sub" / "artifact.bin").write_text("bin\n", encoding="utf-8")
+            (root / ".venv").mkdir()
+            (root / ".venv" / "pyvenv.cfg").write_text("home = /usr/bin\n", encoding="utf-8")
+            (root / "runtime_out" / "untracked_run.json").write_text('{"ok": true}\n', encoding="utf-8")
+            (root / "artifacts" / "local").mkdir(parents=True)
+            (root / "artifacts" / "local" / "cache.txt").write_text("cached\n", encoding="utf-8")
+
+            ver_ok = verify_review_receipt(root, receipt_md, expected_base_ref="main")
+            self.assertTrue(ver_ok["ok"], ver_ok["errors"])
+            rc_ver_cli, _ov, ev = _run_rp_cli(
+                ["--repo-root", str(root), "--base-ref", "main", "--verify-receipt", str(receipt_md)]
+            )
+            self.assertEqual(rc_ver_cli, 0, ev)
+
+            # 2. Untracked file outside skip_dirs fails closed with [ReceiptDirtyTree]
+            scratch = root / "scratch.txt"
+            scratch.write_text("stray\n", encoding="utf-8")
+            ver_scratch = verify_review_receipt(root, receipt_md, expected_base_ref="main")
+            self.assertFalse(ver_scratch["ok"])
+            self.assertTrue(any("[ReceiptDirtyTree]" in e for e in ver_scratch["errors"]), ver_scratch["errors"])
+            scratch.unlink()
+
+            # 3. Untracked sibling outside multi-segment skip_dirs prefix fails closed
+            sibling = root / "artifacts" / "stray.txt"
+            sibling.write_text("stray\n", encoding="utf-8")
+            ver_sib = verify_review_receipt(root, receipt_md, expected_base_ref="main")
+            self.assertFalse(ver_sib["ok"])
+            self.assertTrue(any("[ReceiptDirtyTree]" in e for e in ver_sib["errors"]), ver_sib["errors"])
+            sibling.unlink()
+
+            # 4. Modified tracked file inside a skip_dirs directory STILL fails closed with [ReceiptDirtyTree]
+            (root / "runtime_out" / "committed.txt").write_text("mutated\n", encoding="utf-8")
+            ver_tracked_in_skip = verify_review_receipt(root, receipt_md, expected_base_ref="main")
+            self.assertFalse(ver_tracked_in_skip["ok"])
+            self.assertTrue(
+                any("[ReceiptDirtyTree]" in e for e in ver_tracked_in_skip["errors"]),
+                ver_tracked_in_skip["errors"],
+            )
+            # Even passing --allow-dirty on CLI must NOT allow --verify-receipt to bypass tracked edits
+            rc_allow_dirty, _oa, ea = _run_rp_cli(
+                ["--repo-root", str(root), "--base-ref", "main", "--allow-dirty", "--verify-receipt", str(receipt_md)]
+            )
+            self.assertEqual(rc_allow_dirty, 1)
+            self.assertIn("[ReceiptDirtyTree]", ea)
 
 
 if __name__ == "__main__":

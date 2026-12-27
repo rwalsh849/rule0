@@ -1118,6 +1118,105 @@ class TestReviewPackVerificationAndTamperRejection(unittest.TestCase):
             self.assertIn("pillar_evaluation.ok=true", err_p3)
             self.assertNotEqual(head_p2, head_p3)
 
+    def test_verify_receipt_ignores_untracked_skip_dirs_across_profile_a_and_profile_b(self) -> None:
+        """Issue #325: dual-profile test ensuring --verify-receipt ignores untracked skip_dirs only."""
+        from rule0._review_pillars import inspect_working_tree_dirty_entries
+
+        # Profile A (src/ + scripts/) with custom skip_dirs runtime folder
+        with tempfile.TemporaryDirectory() as td_a, tempfile.TemporaryDirectory() as out_a:
+            root_a = Path(td_a).resolve()
+            ext_a = Path(out_a).resolve()
+            _setup_profile_a_repo(root_a)
+            cfg_path = root_a / ".agents" / "rule0.json"
+            cfg_data = json.loads(cfg_path.read_text(encoding="utf-8"))
+            cfg_data["rule0"]["skip_dirs"] = [".git", "__pycache__", ".venv", "build", "bench_runs"]
+            cfg_path.write_text(json.dumps(cfg_data, indent=2) + "\n", encoding="utf-8")
+            _commit_all(root_a, "chore: configure custom skip_dirs")
+
+            _git(root_a, "checkout", "-b", "feat/profile-a-skip-dirs")
+            (root_a / "src" / "service.py").write_text(
+                (root_a / "src" / "service.py").read_text(encoding="utf-8").replace(
+                    "val if val <= 100 else 100",
+                    "min(100, val)",
+                ),
+                encoding="utf-8",
+            )
+            _commit_all(root_a, "fix: simplify clamp")
+
+            rec_a = ext_a / "receipt_a.md"
+            rc_gen_a, _oa, ea = _run_review_cli(
+                ["--repo-root", str(root_a), "--base-ref", "main", "--output", str(rec_a)]
+            )
+            self.assertEqual(rc_gen_a, 0, ea)
+
+            # Untracked skip_dirs runtime outputs pass --verify-receipt
+            (root_a / "bench_runs" / "trial1").mkdir(parents=True)
+            (root_a / "bench_runs" / "trial1" / "results.json").write_text('{"score": 1}\n', encoding="utf-8")
+            (root_a / "build").mkdir()
+            (root_a / "build" / "pkg.whl").write_text("wheel\n", encoding="utf-8")
+            ver_a = review_pack.verify_review_receipt(root_a, rec_a)
+            self.assertTrue(ver_a["ok"], ver_a["errors"])
+
+            # Root-level untracked regular file outside skip_dirs fails closed
+            stray_a = root_a / "src" / "untracked_mod.py"
+            stray_a.write_text("X = 1\n", encoding="utf-8")
+            ver_a_stray = review_pack.verify_review_receipt(root_a, rec_a)
+            self.assertFalse(ver_a_stray["ok"])
+            self.assertTrue(any("[ReceiptDirtyTree]" in e for e in ver_a_stray["errors"]), ver_a_stray["errors"])
+            stray_a.unlink()
+
+            # Adversarial skip_dirs=[".", "..", ""] never ignores repo-root untracked files
+            root_file = root_a / "scratch.txt"
+            root_file.write_text("tmp\n", encoding="utf-8")
+            self.assertEqual(
+                inspect_working_tree_dirty_entries(root_a, ignore_untracked_skip_dirs=[".", "..", "", "build", "bench_runs"]),
+                ["?? scratch.txt"],
+            )
+            root_file.unlink()
+
+            # Tracked modification fails closed even when skip_dirs are present
+            (root_a / "scripts" / "helper.py").write_text("def format_banner(name: str) -> str:\n    return name\n", encoding="utf-8")
+            ver_a_mod = review_pack.verify_review_receipt(root_a, rec_a)
+            self.assertFalse(ver_a_mod["ok"])
+            self.assertTrue(any("[ReceiptDirtyTree]" in e for e in ver_a_mod["errors"]), ver_a_mod["errors"])
+
+        # Profile B (backend/ + frontend/ monorepo) with nested .venv/ and node_modules/
+        with tempfile.TemporaryDirectory() as td_b, tempfile.TemporaryDirectory() as out_b:
+            root_b = Path(td_b).resolve()
+            ext_b = Path(out_b).resolve()
+            _setup_profile_b_monorepo(root_b)
+            _git(root_b, "checkout", "-b", "feat/profile-b-skip-dirs")
+            (root_b / "backend" / "billing.py").write_text(
+                "def approve_charge(cents: int) -> bool:\n"
+                "    if cents < 0:\n"
+                "        raise ValueError('negative cents')\n"
+                "    return cents >= 50\n\n"
+                "# internal note\n",
+                encoding="utf-8",
+            )
+            _commit_all(root_b, "chore: annotate billing")
+
+            rec_b = ext_b / "receipt_b.json"
+            rc_gen_b, _ob, eb = _run_review_cli(
+                ["--repo-root", str(root_b), "--base-ref", "main", "--json", "--output", str(rec_b)]
+            )
+            self.assertEqual(rc_gen_b, 0, eb)
+
+            # Nested default skip_dirs (backend/.venv and frontend/node_modules) pass --verify-receipt
+            (root_b / "backend" / ".venv").mkdir()
+            (root_b / "backend" / ".venv" / "pyvenv.cfg").write_text("home = /usr/bin\n", encoding="utf-8")
+            (root_b / "frontend" / "node_modules" / "pkg").mkdir(parents=True)
+            (root_b / "frontend" / "node_modules" / "pkg" / "index.js").write_text("module.exports = {};\n", encoding="utf-8")
+            ver_b = review_pack.verify_review_receipt(root_b, rec_b)
+            self.assertTrue(ver_b["ok"], ver_b["errors"])
+
+            # Untracked file in frontend/ outside skip_dirs fails closed
+            stray_b = root_b / "frontend" / "draft.ts"
+            stray_b.write_text("export const draft = 1;\n", encoding="utf-8")
+            ver_b_stray = review_pack.verify_review_receipt(root_b, rec_b)
+            self.assertFalse(ver_b_stray["ok"])
+            self.assertTrue(any("[ReceiptDirtyTree]" in e for e in ver_b_stray["errors"]), ver_b_stray["errors"])
+
 
 class TestReviewPackMonorepoMutationEvalAndCli(unittest.TestCase):
     def test_profile_b_monorepo_with_mutation_and_cli_aliases(self) -> None:

@@ -214,6 +214,8 @@
 | `issue` | `307` | CAP-001, CAP-002 | - |
 | `issue` | `310` | CAP-001, CAP-002, CAP-008 | - |
 | `issue` | `311` | CAP-009 | - |
+| `issue` | `323` | CAP-009 | - |
+| `issue` | `325` | CAP-009 | - |
 | `issue` | `35` | CAP-002 | - |
 | `issue` | `38` | CAP-002 | - |
 | `issue` | `39` | CAP-002 | - |

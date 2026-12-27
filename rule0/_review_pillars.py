@@ -210,11 +210,93 @@ def resolve_repo_confined_relpath(root: Path, maybe_path: Optional[Path]) -> Opt
         return None
 
 
+def _normalize_skip_dir_entries(skip_dirs: Sequence[str]) -> Tuple[Set[str], Tuple[str, ...]]:
+    """Split normalized `skip_dirs` into single-segment dir names and multi-segment relative dir prefixes."""
+    single_names: Set[str] = set()
+    multi_prefixes: List[str] = []
+    for raw in skip_dirs:
+        norm = _norm_relpath(str(raw or "").strip()).strip("/")
+        if not norm:
+            continue
+        parts = [p for p in norm.split("/") if p]
+        if not parts or any(p in (".", "..") for p in parts):
+            continue
+        if len(parts) == 1:
+            single_names.add(parts[0])
+        else:
+            multi_prefixes.append("/".join(parts))
+    return single_names, tuple(sorted(set(multi_prefixes)))
+
+
+def _dir_tree_contains_only_skip_dirs(
+    root: Path,
+    rel_dir: str,
+    single_names: Set[str],
+    multi_prefixes: Tuple[str, ...],
+) -> bool:
+    """Return True strictly when an untracked directory tree contains only matched `skip_dirs` subtrees."""
+    prefix_needle = f"{rel_dir}/"
+    if not any(p.startswith(prefix_needle) for p in multi_prefixes):
+        return False
+    start_dir = root / rel_dir
+    if start_dir.is_symlink() or not start_dir.is_dir():
+        return False
+    multi_set = set(multi_prefixes)
+    matched_any_skip = False
+    for cur_root, dirnames, filenames in os.walk(start_dir, followlinks=False):
+        cur_path = Path(cur_root)
+        cur_rel = cur_path.relative_to(root).as_posix()
+        if filenames:
+            return False
+        kept_dirs: List[str] = []
+        for d in sorted(dirnames):
+            child_path = cur_path / d
+            child_rel = f"{cur_rel}/{d}"
+            if d in single_names or child_rel in multi_set:
+                matched_any_skip = True
+                continue
+            if child_path.is_symlink():
+                return False
+            kept_dirs.append(d)
+        dirnames[:] = kept_dirs
+    return matched_any_skip
+
+
+def _is_untracked_under_skip_dirs(
+    root: Path,
+    rel_path: str,
+    single_names: Set[str],
+    multi_prefixes: Tuple[str, ...],
+) -> bool:
+    """Return True strictly when an untracked (`??`) path lives inside a configured `skip_dirs` directory."""
+    if not single_names and not multi_prefixes:
+        return False
+    is_dir_entry = rel_path.endswith("/")
+    trimmed = rel_path.rstrip("/")
+    if not trimmed:
+        return False
+    parts = [p for p in trimmed.split("/") if p]
+    if not parts:
+        return False
+    dir_parts = parts if is_dir_entry else parts[:-1]
+    if not dir_parts:
+        return False
+    if any(part in single_names for part in dir_parts):
+        return True
+    for prefix in multi_prefixes:
+        if (is_dir_entry and trimmed == prefix) or trimmed.startswith(f"{prefix}/"):
+            return True
+    if is_dir_entry and _dir_tree_contains_only_skip_dirs(root, trimmed, single_names, multi_prefixes):
+        return True
+    return False
+
+
 def inspect_working_tree_dirty_entries(
     root: Path,
     *,
     ignore_untracked_relpath: Optional[str] = None,
     ignore_untracked_relpaths: Sequence[str] = (),
+    ignore_untracked_skip_dirs: Sequence[str] = (),
 ) -> List[str]:
     """Return non-empty porcelain entries if the Git working tree has uncommitted or untracked changes."""
     proc = subprocess.run(
@@ -240,6 +322,7 @@ def inspect_working_tree_dirty_entries(
     ignored_untracked: Set[str] = set(ignore_untracked_relpaths)
     if ignore_untracked_relpath is not None:
         ignored_untracked.add(ignore_untracked_relpath)
+    skip_single, skip_multi = _normalize_skip_dir_entries(ignore_untracked_skip_dirs)
 
     tokens = proc.stdout.decode("utf-8", errors="replace").split("\x00")
     dirty: List[str] = []
@@ -253,7 +336,9 @@ def inspect_working_tree_dirty_entries(
         rel_path = _norm_relpath(entry[3:])
         if status_xy[0] in ("R", "C") and idx < len(tokens):
             idx += 1
-        if status_xy == "??" and rel_path in ignored_untracked:
+        if status_xy == "??" and (
+            rel_path in ignored_untracked or _is_untracked_under_skip_dirs(root, rel_path, skip_single, skip_multi)
+        ):
             continue
         dirty.append(f"{status_xy} {rel_path}")
     return dirty

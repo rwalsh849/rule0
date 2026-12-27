@@ -21,7 +21,7 @@ Execute whenever the user types **`ssc`** or **`session shutdown check`** (case-
 - Unconfirmed local steps or promises agreed in the session that were not executed with evidence.
 - In-session unresolved decisions or authorization gates blocking landing or cleanup of current session work.
 - Unlogged experiment runs (`experiment_ledger.jsonl`) or unpromoted durable scratch artifacts.
-- Dirty/untracked git files, unpushed commits (`@{u}` / `origin/main`), active stashes, detached `HEAD`, unmerged worktrees, open PRs from this session needing action, or claimed `in-progress:*` queue locks.
+- Dirty/untracked git files or unpushed commits (`@{u}` / `origin/main`) in the primary checkout **or any linked Git worktree**, active stashes, detached `HEAD`, unmerged worktrees, open PRs from this session needing action, or claimed `in-progress:*` queue locks.
 - Stale, failing, or unverified Rule 0 / test / CI / SDID checks on `HEAD`, unmapped new `strict_src_dirs` modules, or `blocking_for != "none"` SDID `pending_decision`s.
 - Lingering session-spawned background tasks, dev servers, simulators, or temporary indices.
 - Any `UNVERIFIED / AT RISK` read-only inspection error.
@@ -51,11 +51,22 @@ When **zero** close blockers above remain, emit **`Safe to close`** even if the 
 git status --short --branch
 git rev-parse --abbrev-ref HEAD
 git stash list
-git worktree list
+git worktree list --porcelain
 git log --oneline origin/main..HEAD
+while IFS= read -r wt; do
+  echo "=== WORKTREE: $wt ==="
+  git -C "$wt" status --short --branch
+  git -C "$wt" rev-list --count '@{u}..HEAD' 2>/dev/null || echo "NO_UPSTREAM (ahead of origin/main: $(git -C "$wt" rev-list --count origin/main..HEAD 2>/dev/null || echo UNVERIFIED))"
+done < <(git worktree list --porcelain | awk '/^worktree /{sub(/^worktree /,""); print}')
 ```
-- Check uncommitted/untracked files, commits ahead of `@{u}` or `origin/main`, active stashes, detached `HEAD`, or in-progress rebase/merge/cherry-pick.
-- Check open PRs for the active branch (`gh pr list --head "$(git rev-parse --abbrev-ref HEAD)" --state open --json number,title,url,isDraft`) and any claimed `in-progress:*` queue issues.
+- **Per-worktree dirty/unpushed audit:** Inspect every worktree returned by `git worktree list --porcelain` (primary checkout and all linked worktrees). Emit **`Action needed before closing`** if **any** linked worktree has uncommitted/untracked changes, unpushed commits (`@{u}..HEAD > 0` or a local-only branch ahead of `origin/main` with no upstream), active rebase/merge/cherry-pick, or inspection failure (`UNVERIFIED / AT RISK`).
+- **Stale / merged linked-worktree cross-check:** Whenever `git worktree list` reports `> 1` worktree and companion [`rwalsh849/rule0-poweruser`](https://github.com/rwalsh849/rule0-poweruser) (`poweruser`) is installed, run the strictly read-only audit:
+  ```bash
+  poweruser worktree --repo-root . audit
+  ```
+  to flag merged or stale linked worktrees ready for cleanup (never invoke cleanup/prune mutations until the user explicitly authorizes them).
+- **Non-`main` primary checkout hygiene:** Check whether the primary checkout is left on a pushed feature branch with no pending local edits — if so, surface switching back to `main` under `Proposed Actions` (or include `git checkout main && git pull` as Step 0 in `Next-Session Handoff Prompt`) so the next session cannot accidentally branch unrelated work off a feature branch.
+- Check active stashes, detached `HEAD`, or in-progress rebase/merge/cherry-pick, plus open PRs for the active branch (`gh pr list --head "$(git rev-parse --abbrev-ref HEAD)" --state open --json number,title,url,isDraft`) and any claimed `in-progress:*` queue issues.
 
 ### 3. Verification & Runtime State
 - Confirm `rule0/guard.py --check --check-diff`, cold diff audit, relevant unit/integration tests, and any triggered CI run passed against the latest `HEAD` (flag stale checks after subsequent edits).
@@ -101,7 +112,8 @@ Formatting rules:
 - [ ] / [x] Ephemeral artifacts to promote/attach: <summary or "None">
 
 ### 2. Git, Branch & Queue State  <!-- Order `[ ]` items before `[x]` items -->
-- [ ] / [x] Working tree (`git status`): <clean | details | UNVERIFIED / AT RISK: error>
+- [ ] / [x] Working tree (`git status`) & primary checkout branch: <clean on `main` | clean on pushed feature branch `<branch>` — return to `main` recommended | details | UNVERIFIED / AT RISK: error>
+- [ ] / [x] Linked Git worktrees (`git worktree list --porcelain` + optional `poweruser worktree --repo-root . audit`): <all clean & pushed (0 stale) | dirty/unpushed linked worktree blocker (`[ ]`) | merged/stale worktrees ready for cleanup | UNVERIFIED / AT RISK: error>
 - [ ] / [x] Commits, upstream, stashes & rebase/merge state: <summary | UNVERIFIED / AT RISK: error>
 - [ ] / [x] Open PR / Draft PR & queue locks: <clickable GitHub links | UNVERIFIED / AT RISK: error>
 
@@ -116,7 +128,8 @@ Formatting rules:
 Continue work on <concise active goal>.
 
 Repo & State:
-- Repo / Working dir: <repo-name> (<branch> @ HEAD <short-sha>, working tree <clean | note>)
+- Repo / Branch: <repo-name> (<branch> @ HEAD <short-sha>, working tree <clean | note>)
+- Active Worktree Path: <exact worktree directory path> (primary checkout: <`main` | pushed feature branch `<branch>` — switch back to `main` before new work>)
 - Open PR(s): <PR #N — title (https://github.com/<org>/<repo>/pull/N) | None>
 - Active / Queued Issue(s): <Issue #M — title (https://github.com/<org>/<repo>/issues/M)>
 
@@ -125,6 +138,7 @@ Settled Decisions & Verified Context:
 - <Decision / invariant 2 + latest verification/CI status on HEAD>
 
 Exact Next Step:
+0. <Include ONLY when primary checkout is on a pushed feature branch with no pending local edits: `git checkout main && git pull`>
 1. <First concrete command or edit to execute immediately>
 2. <Verification gate to run before opening/updating PR>
 

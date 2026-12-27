@@ -164,56 +164,98 @@ jobs:
             TARGET_ROOT="$WT_DIR"
 
             gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq '.body // ""' > "$PR_BODY_FILE"
-            HAS_STANDALONE_ATTESTATION="false"
-            if grep -Eq '^[[:space:]]*<!-- rule0-review-receipt:begin -->[[:space:]]*$' "$PR_BODY_FILE"; then
-              HAS_PR_BODY_RECEIPT="true"
-            fi
-            if grep -Eq '^[[:space:]]*<!-- rule0-cold-audit-attestation:begin -->[[:space:]]*$' "$PR_BODY_FILE"; then
-              HAS_STANDALONE_ATTESTATION="true"
-            fi
-            if [ "$HAS_PR_BODY_RECEIPT" = "true" ] || [ "$HAS_STANDALONE_ATTESTATION" = "true" ]; then
-              ATT_FILE="$RUNNER_TEMP/pr_cold_audit_attestation.json"
-              rm -f "$ATT_FILE"
-              PR_BODY_FILE="$PR_BODY_FILE" ATT_FILE="$ATT_FILE" python3 - <<'PY'
+            ATT_FILE="$RUNNER_TEMP/pr_cold_audit_attestation.json"
+            HAS_RECEIPT_FLAG="$RUNNER_TEMP/has_pr_body_receipt.flag"
+            PARSE_STDERR="$RUNNER_TEMP/pr_body_parse.stderr"
+            rm -f "$ATT_FILE" "$HAS_RECEIPT_FLAG" "$PARSE_STDERR"
+            PARSE_RC=0
+            PR_BODY_FILE="$PR_BODY_FILE" ATT_FILE="$ATT_FILE" HAS_RECEIPT_FLAG="$HAS_RECEIPT_FLAG" python3 - <<'PY' 2> "$PARSE_STDERR" || PARSE_RC=$?
           import json
           import os
           import re
+          import sys
           from pathlib import Path
 
-          text = Path(os.environ["PR_BODY_FILE"]).read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+          RECEIPT_BEGIN = "<!-- rule0-review-receipt:begin -->"
+          RECEIPT_END = "<!-- rule0-review-receipt:end -->"
+          ATT_BEGIN = "<!-- rule0-cold-audit-attestation:begin -->"
+          ATT_END = "<!-- rule0-cold-audit-attestation:end -->"
 
-          def _extract_block(begin_marker: str, end_marker: str) -> str | None:
-              begins = list(re.finditer(rf"^[ \t]*{re.escape(begin_marker)}[ \t]*$", text, flags=re.MULTILINE))
-              ends = list(re.finditer(rf"^[ \t]*{re.escape(end_marker)}[ \t]*$", text, flags=re.MULTILINE))
-              if len(begins) != 1 or len(ends) != 1 or ends[0].start() <= begins[0].end():
-                  return None
-              lines = text[begins[0].end():ends[0].start()].strip().splitlines()
+          text = (
+              Path(os.environ["PR_BODY_FILE"])
+              .read_text(encoding="utf-8", errors="replace")
+              .lstrip("\ufeff")
+              .replace("\r\n", "\n")
+              .replace("\r", "\n")
+          )
+
+          def _find_markers(marker: str) -> list[re.Match[str]]:
+              return list(re.finditer(rf"^[ \t]*{re.escape(marker)}[ \t]*$", text, flags=re.MULTILINE))
+
+          def _unwrap_fence(block: str) -> str:
+              lines = block.strip().splitlines()
               if lines and lines[0].strip().startswith("```"):
                   lines = lines[1:]
               if lines and lines[-1].strip() == "```":
                   lines = lines[:-1]
               return "\n".join(lines).strip()
 
-          att_obj = None
-          att_blob = _extract_block(
-              "<!-- rule0-cold-audit-attestation:begin -->",
-              "<!-- rule0-cold-audit-attestation:end -->",
+          def _reject_non_finite(const_str: str) -> None:
+              raise ValueError(f"Non-finite JSON constant forbidden: {const_str!r}")
+
+          receipt_begins = _find_markers(RECEIPT_BEGIN)
+          receipt_ends = _find_markers(RECEIPT_END)
+          Path(os.environ["HAS_RECEIPT_FLAG"]).write_text(
+              "true\n" if (receipt_begins or receipt_ends) else "false\n",
+              encoding="utf-8",
           )
-          if att_blob:
+
+          att_begins = _find_markers(ATT_BEGIN)
+          att_ends = _find_markers(ATT_END)
+          att_obj = None
+
+          if att_begins or att_ends:
+              if len(att_begins) != 1 or len(att_ends) != 1:
+                  print(
+                      f"[ColdAuditParseError] PR body: expected exactly one {ATT_BEGIN!r} and one {ATT_END!r} "
+                      f"block (found begin={len(att_begins)}, end={len(att_ends)})",
+                      file=sys.stderr,
+                  )
+                  raise SystemExit(1)
+              if att_ends[0].start() <= att_begins[0].end():
+                  print(
+                      "[ColdAuditParseError] PR body: standalone attestation end marker precedes begin marker",
+                      file=sys.stderr,
+                  )
+                  raise SystemExit(1)
+              att_blob = _unwrap_fence(text[att_begins[0].end():att_ends[0].start()])
+              if not att_blob:
+                  print(
+                      "[ColdAuditParseError] PR body: standalone cold-audit attestation block is empty",
+                      file=sys.stderr,
+                  )
+                  raise SystemExit(1)
               try:
-                  parsed = json.loads(att_blob, parse_constant=lambda c: (_ for _ in ()).throw(ValueError(c)))
-              except (ValueError, json.JSONDecodeError):
-                  parsed = None
-              if isinstance(parsed, dict):
-                  att_obj = parsed
-          else:
-              rec_blob = _extract_block(
-                  "<!-- rule0-review-receipt:begin -->",
-                  "<!-- rule0-review-receipt:end -->",
-              )
+                  parsed = json.loads(att_blob, parse_constant=_reject_non_finite)
+              except (ValueError, json.JSONDecodeError) as exc:
+                  print(
+                      f"[ColdAuditParseError] PR body: invalid standalone attestation JSON: {exc}",
+                      file=sys.stderr,
+                  )
+                  raise SystemExit(1)
+              if not isinstance(parsed, dict) or not parsed:
+                  kind = "empty JSON object" if isinstance(parsed, dict) else type(parsed).__name__
+                  print(
+                      f"[ColdAuditParseError] PR body: expected non-empty JSON object for standalone attestation, got {kind}",
+                      file=sys.stderr,
+                  )
+                  raise SystemExit(1)
+              att_obj = parsed
+          elif len(receipt_begins) == 1 and len(receipt_ends) == 1 and receipt_ends[0].start() > receipt_begins[0].end():
+              rec_blob = _unwrap_fence(text[receipt_begins[0].end():receipt_ends[0].start()])
               if rec_blob:
                   try:
-                      payload = json.loads(rec_blob, parse_constant=lambda c: (_ for _ in ()).throw(ValueError(c)))
+                      payload = json.loads(rec_blob, parse_constant=_reject_non_finite)
                   except (ValueError, json.JSONDecodeError):
                       payload = None
                   if isinstance(payload, dict):
@@ -227,9 +269,23 @@ jobs:
                   encoding="utf-8",
               )
           PY
-              if [ -s "$ATT_FILE" ]; then
-                EXTRA_ARGS+=(--cold-audit-attestation "$ATT_FILE")
-              fi
+            if [ -s "$PARSE_STDERR" ]; then
+              cat "$PARSE_STDERR" >&2
+            fi
+            if [ "$PARSE_RC" -ne 0 ]; then
+              {
+                echo "### PR-Body Cold-Audit Attestation Parse Failed (exit ${PARSE_RC})"
+                echo '```text'
+                cat "$PARSE_STDERR"
+                echo '```'
+              } >> "$GITHUB_STEP_SUMMARY"
+              exit "$PARSE_RC"
+            fi
+            if [ -f "$HAS_RECEIPT_FLAG" ] && [ "$(cat "$HAS_RECEIPT_FLAG")" = "true" ]; then
+              HAS_PR_BODY_RECEIPT="true"
+            fi
+            if [ -s "$ATT_FILE" ]; then
+              EXTRA_ARGS+=(--cold-audit-attestation "$ATT_FILE")
             fi
           fi
 
