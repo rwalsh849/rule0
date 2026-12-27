@@ -2,6 +2,21 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
+## 2.3.4 (2026-12-27)
+
+Drop-in patch release updating `review_receipt.schema.json`, `FALLBACK_REVIEW_RECEIPT_SCHEMA`, Markdown receipt rendering, and `--verify-receipt` tamper checks so `rule0 review-pack` validates `pillar_design.co_amendment_prompts` and `decision_co_amendment_check` attention hotspots emitted by `rule0-sdid==0.12.0` (`#328`, PR #329).
+
+### Fixed
+- **SDID `0.12.0` Co-Amendment Prompt & Hotspot Receipt Schema Support (`spec/schemas/review_receipt.schema.json`, `rule0/_review_render.py`, `rule0/_review_pillars.py`, `rule0/review_pack.py`, `spec/capabilities/CAP-009.md`, `tests/test_review_pack.py`, `tests/test_plugins.py` — PR #329, closes #328):**
+  - Added optional `pillar_design.co_amendment_prompts` (`decision_id`, `decision_path`, `untouched_capabilities[{id, path}]`, `untouched_companion_refs`, `message`, with `additionalProperties: false`) to both `spec/schemas/review_receipt.schema.json` and `FALLBACK_REVIEW_RECEIPT_SCHEMA`.
+  - Added `"decision_co_amendment_check"` to `_ATTENTION_HOTSPOT_KINDS`, `attention_hotspots[].kind`, and `HOTSPOT_KIND_PRIORITY`.
+  - Rendered non-empty `co_amendment_prompts` in the 3-Pillar summary row and Pillar 1 advisory section of Markdown receipts (leaving empty prompt arrays silent), and enforced fail-closed `[ReceiptTampered]` verification on `pillar_design.co_amendment_prompts` in `verify_review_receipt()`.
+  - Added live `rule0-sdid` (Profile A) and standalone plugin-isolated (Profile B) regression tests verifying canonical/fallback schema parity, Markdown rendering, `--verify-receipt`, tamper rejection, and negative schema checks.
+
+### Upgrade Notes
+- **Drop-in patch release (`2.3.3` → `2.3.4`):** Zero breaking CLI, config, or Python public API changes. Resolves `[ReceiptSchema]` failures when running `rule0 review-pack` alongside `rule0-sdid==0.12.0`.
+- **Recommended companion trio:** `pip install -U "rule0==2.3.4" "rule0-sdid==0.12.0" "rule0-poweruser==0.2.5" && rule0 sync --repo-root . --show-upgrade-notes` (or `git -C .rule0 fetch --tags && git -C .rule0 checkout v2.3.4`).
+
 ## 2.3.3 (2026-12-27)
 
 Drop-in patch release hardening PR-body cold-audit parsing in `rule0-review-pack.yml` (`#323`), allowing `--verify-receipt` to ignore untracked `rule0.skip_dirs` runtime directories (`#325`), strengthening `ssc` multi-worktree audits (`#324`), documenting Antigravity `v2.43.0+` Workspace Trust / `Needs review` hook guards (`#320`), updating companion `start-sdlc-session` doc pointers (`#321`), and bumping `rule0-issue-lifecycle.yml`'s default `poweruser_ref` to `v0.2.5` (closing-keyword-only `sync-pr-issues` symmetry).
