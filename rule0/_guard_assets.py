@@ -68,6 +68,20 @@ def check_materialized_asset_version_drift(repo_root: Path) -> Optional[str]:
 
 
 _CLAUDE_SHELL_TOOL_NAMES: frozenset[str] = frozenset({"bash", "shell", "run_command"})
+READ_TOOL_NAMES: frozenset[str] = frozenset(
+    {
+        "read",
+        "read_file",
+        "view_file",
+        "grep",
+        "grep_search",
+        "glob",
+        "find_by_name",
+        "list_dir",
+        "view_file_outline",
+        "view_code_item",
+    }
+)
 _TRANSCRIPT_MUTATING_TOOL_NAMES: frozenset[str] = frozenset(
     {
         "write_file",
@@ -199,6 +213,10 @@ def normalize_claude_hook_payload(payload: Mapping[str, Any]) -> Dict[str, Any]:
             if isinstance(raw_path, str) and raw_path.strip():
                 tool_args.setdefault("Path", raw_path.strip())
                 tool_args[path_key] = raw_path.strip()
+        for pat_key in ("pattern", "glob", "query"):
+            raw_pat = tool_input.get(pat_key)
+            if isinstance(raw_pat, str) and raw_pat.strip():
+                tool_args[pat_key] = raw_pat.strip()
         raw_edits = tool_input.get("edits")
         if isinstance(raw_edits, list):
             edit_paths = [
@@ -242,6 +260,15 @@ def format_claude_hook_response(event_name: str, antigravity_result: Mapping[str
                 }
             }
         if decision in ("", "allow"):
+            raw_ctx = antigravity_result.get("additionalContext")
+            if isinstance(raw_ctx, str) and raw_ctx.strip():
+                return {
+                    "hookSpecificOutput": {
+                        "hookEventName": "PreToolUse",
+                        "permissionDecision": "allow",
+                        "additionalContext": raw_ctx.strip(),
+                    }
+                }
             return {}
         raise ValueError(f"Unexpected PreToolUse hook decision: {decision!r}")
 

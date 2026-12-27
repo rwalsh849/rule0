@@ -47,6 +47,7 @@ from rule0._guard_advise import (
     walk_py_files,
 )
 from rule0._guard_assets import (
+    READ_TOOL_NAMES,
     check_materialized_asset_version_drift,
     format_claude_hook_response,
     is_claude_hook_payload,
@@ -94,6 +95,7 @@ from rule0.plugins import (
     run_plugin_checks,
     run_plugin_diff_checks,
     run_plugin_pre_tool_use,
+    run_plugin_read_tool_use,
 )
 
 _WORKAROUND_AUTH_RE = re.compile(
@@ -894,6 +896,7 @@ def handle_hook_payload(
 
     if event_name == "PreToolUse":
         tool_call = payload.get("toolCall") or {}
+        tool_name = str(tool_call.get("name") or "").strip()
         args = tool_call.get("args") or {}
         cmd_line = str(args.get("CommandLine") or args.get("commandLine") or "")
         raw_cmd_cwd = str(args.get("Cwd") or args.get("cwd") or payload.get("cwd") or "").strip()
@@ -906,6 +909,24 @@ def handle_hook_payload(
         )
         hook_root = audit_root if audit_root != root else (cmd_worktree if has_local_repo_marker else root)
         hook_cfg = _resolve_hook_target_config(hook_root, root, cfg)
+
+        if tool_name.lower() in READ_TOOL_NAMES and not cmd_line.strip():
+            if not hook_cfg.rule0.pre_read_hook:
+                return {"decision": "allow"}
+            read_payload = {
+                **payload,
+                "_rule0_hook_root": str(hook_root),
+                "_rule0_repo_root": str(root),
+                "_rule0_cmd_worktree": str(cmd_worktree),
+            }
+            try:
+                read_advisory = run_plugin_read_tool_use(hook_root, hook_cfg, read_payload)
+            except PluginLoadError as exc:
+                print(f"WARNING: read-tool plugin advisory skipped: {exc}", file=sys.stderr)
+                return {"decision": "allow"}
+            if isinstance(read_advisory, Mapping) and read_advisory.get("additionalContext"):
+                return {"decision": "allow", "additionalContext": str(read_advisory["additionalContext"])}
+            return {"decision": "allow"}
 
         integration_violation = check_pr_integration_command_guard(
             cmd_line,

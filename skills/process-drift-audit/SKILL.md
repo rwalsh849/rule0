@@ -26,7 +26,7 @@ Group the returned `--advise` output cleanly into **Actionable Burn-Down / Hygie
 2. **Disabled core guards (`actionable_disabled_core_guards`):** Default-on `check_*` / `enforce_*` flags set to `false` without narrow `# rule0-ok: <reason>` boundaries.
 3. **Stagnant / zeroed `ratchet_caps` (`zero_ratchet_caps`, `tighten_ratchet_caps`) & SDID numeric ratchets (`sdid_numeric_ratchet_burndown`):** Zeroed caps ready for deletion and remaining brownfield allowlists ready to ratchet down (`RULE0.md` §5.4).
 4. **Missing governance config wiring (`config_wiring_missing`) & unmapped sibling modules (`sdid_unmapped_sibling_modules`):** Governed source or `spec/` trees missing `.agents/rule0.json` or `system_graph.json` registrations.
-5. **High-frequency `rule0 stats` block/thrash rules (`high_frequency_rules`, `thrash_loops`):** Rules repeatedly tripping agents — candidates to refine, document more clearly, or scope to diff-only (`--check-diff`).
+5. **High-frequency `rule0 stats` block/thrash rules (`high_frequency_rules`, `thrash_loops`) & Spec-Gap telemetry (`spec_gap_telemetry`, `sdid_backfill_gap`):** Rules repeatedly tripping agents — candidates to refine, document more clearly, or scope to diff-only (`--check-diff`) — plus any repeated `sdid spec --search` misses or read-before-spec code-fallback hotspots signaling missing SDID coverage.
 
 ## Step 2 — Compare Escapes, Custom Checks & ADR Reopen Triggers
 

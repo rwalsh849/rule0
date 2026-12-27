@@ -35,6 +35,7 @@ __all__ = [
     "run_plugin_diff_checks",
     "run_plugin_mutation_tests",
     "run_plugin_pre_tool_use",
+    "run_plugin_read_tool_use",
     "run_plugin_review_pack",
     "run_plugin_verify",
     "unregister_builtin_plugin_factory",
@@ -85,6 +86,15 @@ class Rule0Plugin:
         config: ProjectConfig,
         payload: Mapping[str, Any],
     ) -> Optional[Dict[str, Any]]:
+        return None
+
+    def on_read_tool_use(
+        self,
+        repo_root: Path,
+        config: ProjectConfig,
+        payload: Mapping[str, Any],
+    ) -> Optional[Dict[str, Any]]:
+        """Optional strictly non-blocking read-tool PreToolUse observation seam (`#310`)."""
         return None
 
     def on_advise(
@@ -452,6 +462,31 @@ def run_plugin_pre_tool_use(
         if decision is not None:
             return dict(decision)
     return None
+
+
+def run_plugin_read_tool_use(
+    repo_root: Path,
+    config: ProjectConfig,
+    payload: Mapping[str, Any],
+    *,
+    plugins: Optional[Sequence[Rule0Plugin]] = None,
+) -> Optional[Dict[str, Any]]:
+    """Dispatch read-tool `PreToolUse` observation hooks in strictly non-blocking advisory mode (`#310`)."""
+    active = tuple(plugins) if plugins is not None else load_plugins(repo_root, config)
+    advisories: List[str] = []
+    for plugin in active:
+        res = plugin.on_read_tool_use(repo_root, config, payload)
+        if not isinstance(res, Mapping):
+            continue
+        raw_ctx = res.get("additionalContext") or res.get("advisory") or res.get("reason")
+        if isinstance(raw_ctx, str) and raw_ctx.strip():
+            advisories.append(raw_ctx.strip())
+    if not advisories:
+        return None
+    return {
+        "decision": "allow",
+        "additionalContext": "\n".join(advisories),
+    }
 
 
 def run_plugin_advise(
