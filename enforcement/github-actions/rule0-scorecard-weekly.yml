@@ -31,7 +31,7 @@ on:
       rule0_ref:
         description: "Pinned rule0 git tag or commit SHA when installing via pip"
         required: false
-        default: "v2.3.4"
+        default: "v2.3.5"
         type: string
       install_sdid:
         description: "Also install companion rule0-sdid when spec/ exists"
@@ -92,7 +92,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          RULE0_REF="${RULE0_REF:-v2.3.4}"
+          RULE0_REF="${RULE0_REF:-v2.3.5}"
           WINDOW_DAYS="${WINDOW_DAYS:-30}"
           ISSUE_TITLE="${ISSUE_TITLE:-Engineering Health Scorecard (Rolling 30d)}"
           if ! [[ "$WINDOW_DAYS" =~ ^[1-9][0-9]*$ ]]; then

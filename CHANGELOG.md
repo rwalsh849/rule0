@@ -2,6 +2,29 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
+## 2.3.5 (2026-12-27)
+
+Drop-in patch release shipping P0–P2 cold-audit hardening — canonical `git diff` prefix/rename pinning across all diff guards, `git mv` boundary & Cold-Audit hardening, CI `base_ref` alias fallback fixes, restored `[SelfCheckUnusedConfigField]` + new `[SelfCheckCanonicalGitDiff]` / `[SelfCheckWorkflowStandalone]` self-checks, standalone GitHub Actions template fixes, schema `"const"` & attestation parity, hook venv `import rule0` probing, and compact `SPEC_INDEX.md` config hygiene (PR #334) — alongside codifying the universal **Test-Until-Failure & Honest-Harness Principle** across `RULE0.md`, `LOOKING_FOR_TROUBLE.md`, audit/onboarding skills, and `DOMAIN_PROBES.md` (`#332`, PR #333).
+
+### Fixed & Added
+- **P0 Canonical `git diff` Pinning Across All Diff Guards (`rule0/config.py`, `guard.py`, `_guard_layer_gravity.py`, `_guard_test_diff.py`, `_guard_test_selection.py`, `_guard_context.py`, `_review_pillars.py`, `_review_cold_audit.py`, `scorecard.py`, `tests/test_cold_audit_hardening.py` — PR #334):**
+  - Added `build_canonical_git_diff_cmd()` pinning `core.quotepath=false`, `color.ui=false`, `color.diff=false`, `diff.noprefix=false`, `diff.mnemonicPrefix=false`, `diff.renames=false`, `--no-color`, `--no-ext-diff`, and `--no-renames` so user Git config preferences (`diff.noprefix=true`, `diff.mnemonicPrefix=true`, `diff.renames=true`) can never silently bypass Rule 0 diff guards, Cascading Layer Gravity, diff mutation testing, or scorecard churn classification.
+- **P1 `git mv` Boundary & Cold-Audit Hardening + CI `base_ref` Alias Fallback (`rule0/_review_pillars.py`, `rule0/review_pack.py`, `rule0/_review_cold_audit.py` — PR #334):**
+  - Pinned `diff.renames=false` in `collect_diff_name_status()` and added rename defense-in-depth inspecting `old_p` in `classify_boundary_hotspots()` and `evaluate_cold_audit_gate()`, preventing `git mv` bypasses of boundary escalation or enforced pre-merge Cold Audit.
+  - Propagated resolved `eff_live_base_ref` (`origin/main`) into Pillar 1 & Pillar 2 recomputation during `verify_review_receipt()` when verifying locally built `base_ref="main"` receipts in CI clones containing `tests/`.
+- **P1 Defense-Loop Self-Checks & Standalone Workflow Template Fixes (`scripts/rule0_self_checks.py`, `enforcement/github-actions/{rule0-review-pack,rule0-resolve-main,rule0-ci}.yml`, `.github/workflows/rule0-ci.yml`, `tests/test_self_checks.py` — PR #334):**
+  - Restored `[SelfCheckUnusedConfigField]` to scan both `rule0/config.py` and `rule0/_config_models.py` (failing closed if `0` fields are discovered), and added `[SelfCheckCanonicalGitDiff]` and `[SelfCheckWorkflowStandalone]`.
+  - Added `RULE0_DIR_IS_SET: ${{ inputs.rule0_path != null }}` in `rule0-review-pack.yml` and `|| '3.12'` fallbacks on `inputs.python_version` in `rule0-resolve-main.yml` and `rule0-ci.yml` so standalone workflow triggers work reliably.
+- **P2 Schema `"const"` & Attestation Parity, Hook Venv Probing & Robustness (`rule0/_review_render.py`, `rule0/_review_cold_audit.py`, `rule0/_cli_harnesses.py`, `rule0/guard.py`, `rule0/_guard_context.py`, `rule0/_review_pillars.py`, `rule0/_guard_layer_lex.py` — PR #334):**
+  - Enforced JSON Schema `"const"` in `_validate_node_against_schema()`, aligned `validate_cold_audit_attestation()` with `review_receipt.schema.json` (required `notes`, `additionalProperties: false`, hex patterns), probed `"import rule0"` before `exec` in Antigravity and managed Git hooks, made Stop-hook stamp writes atomic and `invocationNum` parsing non-throwing, applied multi-segment `skip_dirs` in `_review_pillars.py`, and compacted `spec/SPEC_INDEX.md` (`38 KB` → `3 KB`) via `plugins.sdid.spec.index_mode: "auto"`.
+- **Universal Test-Until-Failure & Honest-Harness Principle (`standards/RULE0.md`, `standards/LOOKING_FOR_TROUBLE.md`, `skills/{looking-for-trouble,rule0-diff-audit,adopt-rule0}/SKILL.md`, `docs/agents/DOMAIN_PROBES.md` — PR #333, closes #332):**
+  - Codified monotonic stress sweeps until failure, honest-harness non-masking + the **"Prove the Harness Can Fail"** negative calibration litmus test, default append-only ledger persistence, and simultaneous 4-rung Defense Ladder escalation across standards, cold-context audit gates, and onboarding probes.
+
+### Upgrade Notes
+- **Drop-in patch release (`2.3.4` → `2.3.5`):** Zero breaking CLI, config, or Python public API changes.
+- **Refreshing GitHub Actions workflow templates & hooks:** Copy refreshed `enforcement/github-actions/{rule0-review-pack,rule0-resolve-main,rule0-ci}.yml` if using standalone workflow triggers, and run `rule0 sync --repo-root . --show-upgrade-notes` to refresh managed hooks with `"import rule0"` venv probing and materialized `RULE0.md` / `LOOKING_FOR_TROUBLE.md` standards.
+- **Recommended companion trio:** `pip install -U "rule0==2.3.5" "rule0-sdid==0.12.1" "rule0-poweruser==0.2.6" && rule0 sync --repo-root . --show-upgrade-notes` (or `git -C .rule0 fetch --tags && git -C .rule0 checkout v2.3.5`).
+
 ## 2.3.4 (2026-12-27)
 
 Drop-in patch release updating `review_receipt.schema.json`, `FALLBACK_REVIEW_RECEIPT_SCHEMA`, Markdown receipt rendering, and `--verify-receipt` tamper checks so `rule0 review-pack` validates `pillar_design.co_amendment_prompts` and `decision_co_amendment_check` attention hotspots emitted by `rule0-sdid==0.12.0` (`#328`, PR #329).
