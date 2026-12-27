@@ -2,6 +2,26 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
+## 2.3.3 (2026-12-27)
+
+Drop-in patch release hardening PR-body cold-audit parsing in `rule0-review-pack.yml` (`#323`), allowing `--verify-receipt` to ignore untracked `rule0.skip_dirs` runtime directories (`#325`), strengthening `ssc` multi-worktree audits (`#324`), documenting Antigravity `v2.43.0+` Workspace Trust / `Needs review` hook guards (`#320`), updating companion `start-sdlc-session` doc pointers (`#321`), and bumping `rule0-issue-lifecycle.yml`'s default `poweruser_ref` to `v0.2.5` (closing-keyword-only `sync-pr-issues` symmetry).
+
+### Fixed & Added
+- **Unified BOM/CR PR-Body Parser & `[ColdAuditParseError]` Fail-Fast (`enforcement/github-actions/rule0-review-pack.yml`, `tests/test_pre_merge_cold_audit.py` — PR #326, closes #323):**
+  - Removed the duplicate POSIX `grep -Eq` pre-filter and unified PR-body detection into a single unconditional Python pass normalizing UTF-8 BOM (`\ufeff`), CRLF, and bare CR (`\r`), emitting explicit `[ColdAuditParseError]` diagnostics (with unset-safe `$GITHUB_STEP_SUMMARY` guards) on malformed standalone cold-audit attestation blocks.
+- **`--verify-receipt` Untracked `rule0.skip_dirs` Filtering (`rule0/_review_pillars.py`, `rule0/review_pack.py`, `spec/capabilities/CAP-009.md`, `tests/test_review_pack.py`, `tests/test_pre_merge_cold_audit.py` — PR #326, closes #325):**
+  - Ignored untracked (`??`) working-tree entries exclusively inside configured `rule0.skip_dirs` during `--verify-receipt`, `build_review_receipt()`, and `--record-cold-audit`, while continuing to fail closed (`[ReceiptDirtyTree]`) on any tracked/staged edit, untracked file outside `skip_dirs`, directory symlink matching `skip_dirs`, `os.walk` `OSError`, or POSIX literal-backslash filename spoofing.
+- **Multi-Worktree `ssc` Audits & Antigravity `v2.43.0+` Docs (`skills/session-shutdown-check/SKILL.md`, `adapters/antigravity/OPERATOR_BEST_PRACTICES.md`, `skills/adopt-rule0/SKILL.md`, `HARNESS_INTEGRATION.md`, `spec/decisions/DEC-017.md`, `tests/test_cli.py` — PR #326, closes #320, #321, #324):**
+  - Upgraded `ssc` §2 and the Next-Session Handoff Prompt to inspect every linked worktree via `git worktree list --porcelain`, cross-check `poweruser worktree --repo-root . audit`, surface non-`main` primary checkouts, and print the explicit `Active Worktree Path:`.
+  - Documented Antigravity `v2.43.0+` Workspace Trust (`Restricted Mode`), plugin-sync `Needs review` hook pauses, global `plugins.json` worktree coverage, and companion `rwalsh849/rule0-poweruser` skill paths.
+- **Coordinated `rule0-poweruser v0.2.5` Lifecycle Alignment (`enforcement/github-actions/rule0-issue-lifecycle.yml`, `tests/test_issue_lifecycle.py`):**
+  - Bumped default `poweruser_ref` to `v0.2.5` so `sync-pr-issues` and `cleanup-merged-issues` operate symmetrically on closing-keyword references (`Closes`/`Fixes`/`Resolves #<N>`), leaving informational `Refs #<N>` untouched.
+
+### Upgrade Notes
+- **Drop-in patch release (`2.3.2` → `2.3.3`):** Zero breaking CLI, config, or Python public API changes.
+- **Refreshing GitHub Actions workflow templates:** Update copied `.github/workflows/rule0-review-pack.yml` (unified BOM/CR parser + `[ColdAuditParseError]`) and `.github/workflows/rule0-issue-lifecycle.yml` (default `poweruser_ref: "v0.2.5"` — non-closing `Refs #<N>` mentions are no longer labeled `pr-open:*` or blocked by `blocked`/`needs-decision`).
+- **Recommended companion trio:** `pip install -U "rule0==2.3.3" "rule0-sdid==0.12.0" "rule0-poweruser==0.2.5" && rule0 sync --repo-root . --show-upgrade-notes` (or `git -C .rule0 fetch --tags && git -C .rule0 checkout v2.3.3`).
+
 ## 2.3.2 (2026-12-26)
 
 Drop-in patch release fixing Antigravity `.agents/hooks.json` `.venv`/worktree binary & repository-root resolution (`#317`) and preventing Linux `MAX_ARG_STRLEN` (`E2BIG`) failures in `enforcement/github-actions/rule0-issue-lifecycle.yml` on large (> 128 KiB) PR bodies (`#314`, coordinated with `rule0-poweruser v0.2.3`).

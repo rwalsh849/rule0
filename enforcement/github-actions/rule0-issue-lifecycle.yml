@@ -5,9 +5,10 @@
 #   `needs-design-and-approval`, `integrated:train`) mechanically synchronized on GitHub
 #   even when a developer or agent opens a PR or merges from the Web UI or a hookless host:
 #   1. On non-fork `pull_request` (`opened`, `reopened`, `edited`, `synchronize`):
-#      - Parses referenced `#<N>` issues from PR title/body read directly from `$GITHUB_EVENT_PATH`
+#      - Parses closing-keyword `#<N>` issues (`Closes|Fixes|Resolves #<N>`, ignoring informational
+#        `Refs #N` / `Part of #N`) from PR title/body read directly from `$GITHUB_EVENT_PATH`
 #        (avoiding Linux `MAX_ARG_STRLEN` / `E2BIG` when PR bodies exceed 128 KiB).
-#      - Fails closed if any referenced open issue carries `blocked` or `needs-decision`.
+#      - Fails closed if any closing-keyword open issue carries `blocked` or `needs-decision`.
 #      - Idempotently applies `pr-open:local` (or `pr-open:remote` when on a remote lane)
 #        and strips `in-progress:*` and `needs-design-and-approval`.
 #   2. On `push` to the default branch:
@@ -34,7 +35,7 @@
 #       uses: ./.github/workflows/rule0-issue-lifecycle.yml
 #       with:
 #         poweruser_path: "" # or ".poweruser" if mounted as a submodule
-#         poweruser_ref: "v0.2.3" # rule0-version-exempt (rule0-poweruser pin)
+#         poweruser_ref: "v0.2.5" # rule0-version-exempt (rule0-poweruser pin)
 name: Rule 0 Issue Lifecycle Guard
 
 on:
@@ -52,7 +53,7 @@ on:
       rule0_ref:
         description: "Legacy optional rule0 git tag/SHA (retained for workflow_call compatibility)"
         required: false
-        default: "v2.3.2"
+        default: "v2.3.3"
         type: string
       poweruser_path:
         description: "Relative path to an optional rule0-poweruser submodule (set empty '' for pip install mode)"
@@ -62,7 +63,7 @@ on:
       poweruser_ref:
         description: "Pinned rule0-poweruser git tag or commit SHA to install via pip when no submodule is present"
         required: false
-        default: "v0.2.3" # rule0-version-exempt (rule0-poweruser pin)
+        default: "v0.2.5" # rule0-version-exempt (rule0-poweruser pin)
         type: string
       python_version:
         description: "Python version (>= 3.12)"
@@ -70,12 +71,12 @@ on:
         default: "3.12"
         type: string
       pr_open_label:
-        description: "Default label applied to open referenced issues on non-fork PRs (e.g. pr-open:local or pr-open:remote)"
+        description: "Default label applied to open closing-keyword issues on non-fork PRs (e.g. pr-open:local or pr-open:remote)"
         required: false
         default: "pr-open:local"
         type: string
       remote_pr_open_label:
-        description: "Label applied when a referenced open issue was claimed on a remote/cloud lane"
+        description: "Label applied when a closing-keyword open issue was claimed on a remote/cloud lane"
         required: false
         default: "pr-open:remote"
         type: string
@@ -129,7 +130,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          POWERUSER_REF="${POWERUSER_REF:-v0.2.3}"
+          POWERUSER_REF="${POWERUSER_REF:-v0.2.5}"
           PR_OPEN_LABEL="${PR_OPEN_LABEL:-pr-open:local}"
           REMOTE_PR_OPEN_LABEL="${REMOTE_PR_OPEN_LABEL:-pr-open:remote}"
           if [ -z "${GITHUB_EVENT_PATH:-}" ] || [ -L "$GITHUB_EVENT_PATH" ] || [ ! -f "$GITHUB_EVENT_PATH" ]; then
@@ -195,7 +196,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          POWERUSER_REF="${POWERUSER_REF:-v0.2.3}"
+          POWERUSER_REF="${POWERUSER_REF:-v0.2.5}"
           if [ "${POWERUSER_DIR_IS_SET:-false}" != "true" ] && [ -z "${POWERUSER_DIR:-}" ]; then
             if [ -e ".poweruser" ] || { [ -f .gitmodules ] && git config -f .gitmodules --get-regexp '^submodule\..*\.path$' 2>/dev/null | awk '{print $2}' | grep -Fxq -- ".poweruser"; }; then
               POWERUSER_DIR=".poweruser"
