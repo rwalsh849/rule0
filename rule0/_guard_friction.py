@@ -26,6 +26,7 @@ if __package__ in (None, ""):
 from rule0._guard_advise import build_brownfield_baseline_report, build_process_drift_inventory
 from rule0.config import (
     ProjectConfig,
+    is_friction_telemetry_enabled,
     load_config,
     record_friction_event,
     resolve_friction_branch,
@@ -189,7 +190,7 @@ def record_hook_block(
 
     Zero subprocess calls and zero disk I/O when friction telemetry is disabled.
     """
-    if not config.rule0.friction_telemetry and os.environ.get("RULE0_FRICTION_TELEMETRY") != "1":
+    if not is_friction_telemetry_enabled(config):
         return reason
     eff_branch = (branch or "").strip() or resolve_friction_branch(repo_root)
     ts_str = (

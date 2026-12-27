@@ -662,6 +662,106 @@ class TestFrictionReportingAndThrashAdvisory(unittest.TestCase):
                         f"{sf} imports from forbidden extracted module {node.module}",
                     )
 
+    def test_managed_and_portable_git_hooks_export_friction_source(self) -> None:
+        pre_commit_portable = (REPO_ROOT / "enforcement" / "git-hooks" / "pre-commit").read_text(encoding="utf-8")
+        pre_push_portable = (REPO_ROOT / "enforcement" / "git-hooks" / "pre-push").read_text(encoding="utf-8")
+        self.assertIn('export RULE0_FRICTION_SOURCE="${RULE0_FRICTION_SOURCE:-pre_commit}"', pre_commit_portable)
+        self.assertIn('export RULE0_FRICTION_SOURCE="${RULE0_FRICTION_SOURCE:-pre_push}"', pre_push_portable)
+
+        if os.name == "nt":
+            return
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp).resolve()
+            _init_git_repo(repo, branch="feat/friction-hook-source")
+            _write_config(repo, friction_telemetry=True)
+            (repo / "src").mkdir()
+            (repo / "src" / "clean.py").write_text("VALUE = 1\n", encoding="utf-8")
+            _git(repo, "add", ".")
+
+            written = cli._write_managed_hooks(repo / ".git" / "hooks", only_existing_managed=False)
+            self.assertEqual(written, ["pre-commit", "pre-push"])
+
+            # Stub .venv/bin/rule0 to invoke this repo's rule0.cli directly so the hook executes end-to-end
+            venv_rule0 = repo / ".venv" / "bin" / "rule0"
+            venv_rule0.parent.mkdir(parents=True)
+            venv_rule0.write_text(
+                f"#!/bin/sh\nPYTHONPATH={REPO_ROOT} exec {sys.executable} -m rule0.cli \"$@\"\n",
+                encoding="utf-8",
+            )
+            venv_rule0.chmod(0o755)
+
+            clean_env = {
+                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                "HOME": os.environ.get("HOME", str(repo)),
+            }
+            pc = subprocess.run(
+                [str(repo / ".git" / "hooks" / "pre-commit")],
+                cwd=repo,
+                env=clean_env,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=15.0,
+            )
+            self.assertEqual(pc.returncode, 0, pc.stderr + pc.stdout)
+
+            pp = subprocess.run(
+                [str(repo / ".git" / "hooks" / "pre-push")],
+                cwd=repo,
+                input="",
+                env=clean_env,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=15.0,
+            )
+            self.assertEqual(pp.returncode, 0, pp.stderr + pp.stdout)
+
+            log_path = resolve_friction_log_path(repo)
+            self.assertIsNotNone(log_path)
+            assert log_path is not None
+            entries = [json.loads(ln) for ln in log_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+            sources = {e["source"] for e in entries}
+            self.assertIn("pre_commit", sources)
+            self.assertIn("pre_push", sources)
+            self.assertNotIn("manual", sources)
+
+    def test_disable_telemetry_env_suppresses_friction_and_hook_blocks(self) -> None:
+        from rule0._guard_friction import record_hook_block
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp).resolve()
+            _init_git_repo(repo, branch="feat/no-telemetry")
+            _write_config(repo, friction_telemetry=True)
+            cfg = load_config(repo)
+            log_path = resolve_friction_log_path(repo)
+            self.assertIsNotNone(log_path)
+            assert log_path is not None
+
+            with mock.patch.dict(
+                os.environ,
+                _clean_env({"RULE0_FRICTION_TELEMETRY": "1", "RULE0_DISABLE_TELEMETRY": "1"}),
+                clear=False,
+            ):
+                wrote = record_friction_event(
+                    repo,
+                    source="manual",
+                    tool="guard",
+                    outcome="fail",
+                    messages=["[BroadExcept] blocked"],
+                    config=cfg,
+                )
+                self.assertFalse(wrote)
+                reason = record_hook_block(
+                    repo,
+                    source="pre_tool_use",
+                    reason="[Rule 0 AST Gate] blocked",
+                    config=cfg,
+                )
+                self.assertEqual(reason, "[Rule 0 AST Gate] blocked")
+                self.assertFalse(log_path.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

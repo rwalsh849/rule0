@@ -44,7 +44,7 @@ Defines the exact `stdin`/`stdout` JSON wire protocols for `PreInvocation`, `Pre
     }
     ```
 - `PreToolUse`:
-  - Allow: `{"decision": "allow"}`
+  - Allow: `{"decision": "allow"}` (or `{"decision": "allow", "additionalContext": "<advisory>"}` for opt-in non-blocking `rule0.pre_read_hook` plugin advisories)
   - Deny: `{"decision": "deny", "reason": "<diagnostic message>"}`
 - `Stop`:
   - Allow stop: `{"decision": "stop"}`
@@ -147,11 +147,11 @@ Evaluated in strict sequence; first violation denies immediately:
 
 ## Opt-In Local Friction Telemetry & Thrash Circuit-Breaker (`DEC-010`)
 
-- **Activation & Zero-Overhead Default:** Disabled unless `rule0.friction_telemetry` is `true` or `RULE0_FRICTION_TELEMETRY == "1"`. When disabled, emits zero subprocess calls and zero disk writes.
+- **Activation & Zero-Overhead Default:** Disabled unless `rule0.friction_telemetry` is `true` or `RULE0_FRICTION_TELEMETRY == "1"`. Setting `RULE0_DISABLE_TELEMETRY == "1"` explicitly suppresses all telemetry writes (for hermetic tests and programmatic wrappers). When disabled, emits zero subprocess calls and zero disk writes.
 - **Append-Only Log (`<common_gitdir>/rule0_friction.jsonl`):** Written with mode `0600` as compact ASCII JSONL outside the working tree (never tracked by Git). Each record is a closed JSON object with keys:
   - `ts`: ISO-8601 UTC timestamp (`...Z`).
   - `branch`: Git branch name (truncated to 128 chars; `"unknown"` fallback).
-  - `source`: `"pre_tool_use"` | `"stop"` | `"pre_commit"` | `"ci"` | `"manual"`.
+  - `source`: `"pre_tool_use"` | `"stop"` | `"pre_commit"` | `"pre_push"` | `"ci"` | `"manual"`.
   - `tool`: `"guard"` | `"spec"` | `"test_audit"` | `"review_pack"`.
   - `outcome`: `"pass"` | `"block"` | `"fail"`.
   - `codes`: mapping of sanitized `[RuleCode]` identifiers (`"unspecified"` fallback) to positive integer counts (never raw commands, paths, diffs, or secrets).

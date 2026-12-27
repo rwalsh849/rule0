@@ -67,6 +67,76 @@
             "timeout": 15
           }
         ]
+      },
+      {
+        "matcher": "read_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python \"../../rule0/guard.py\" || (python -c \"\" && exit 1 || python3 \"../../rule0/guard.py\")",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "view_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python \"../../rule0/guard.py\" || (python -c \"\" && exit 1 || python3 \"../../rule0/guard.py\")",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "grep_search",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python \"../../rule0/guard.py\" || (python -c \"\" && exit 1 || python3 \"../../rule0/guard.py\")",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "find_by_name",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python \"../../rule0/guard.py\" || (python -c \"\" && exit 1 || python3 \"../../rule0/guard.py\")",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "list_dir",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python \"../../rule0/guard.py\" || (python -c \"\" && exit 1 || python3 \"../../rule0/guard.py\")",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "view_file_outline",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python \"../../rule0/guard.py\" || (python -c \"\" && exit 1 || python3 \"../../rule0/guard.py\")",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "view_code_item",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python \"../../rule0/guard.py\" || (python -c \"\" && exit 1 || python3 \"../../rule0/guard.py\")",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "Stop": [

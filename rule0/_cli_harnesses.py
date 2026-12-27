@@ -19,7 +19,32 @@ CLAUDE_SETTINGS_RELPATH = ".claude/settings.json"
 CURSOR_RULE_RELPATH = ".cursor/rules/rule0.mdc"
 CODEX_AGENTS_RELPATH = "AGENTS.md"
 ANTIGRAVITY_RULE_RELPATH = ".agents/rules/rule0.md"
+ANTIGRAVITY_HOOKS_RELPATH = ".agents/hooks.json"
+ANTIGRAVITY_GUARD_HOOK_KEY = "rule0-anti-hack-guard"
 CLAUDE_GUARD_HOOK_COMMAND = "rule0 guard --repo-root ."
+ANTIGRAVITY_GUARD_HOOK_COMMAND = "rule0 guard --repo-root ."
+ANTIGRAVITY_PRE_EDIT_MATCHERS: Tuple[str, ...] = (
+    "edit_file",
+    "write_file",
+    "write_to_file",
+    "replace_file_content",
+    "multi_replace_file_content",
+)
+ANTIGRAVITY_PRE_READ_MATCHERS: Tuple[str, ...] = (
+    "read_file",
+    "view_file",
+    "grep_search",
+    "find_by_name",
+    "list_dir",
+    "view_file_outline",
+    "view_code_item",
+)
+_ANTIGRAVITY_MANAGED_MATCHERS = frozenset({"run_command", *ANTIGRAVITY_PRE_EDIT_MATCHERS, *ANTIGRAVITY_PRE_READ_MATCHERS})
+_ANTIGRAVITY_PREINVOCATION_TIMEOUT_S = 10
+_ANTIGRAVITY_RUN_COMMAND_TIMEOUT_S = 30
+_ANTIGRAVITY_PRE_EDIT_TIMEOUT_S = 15
+_ANTIGRAVITY_PRE_READ_TIMEOUT_S = 10
+_ANTIGRAVITY_STOP_TIMEOUT_S = 25
 
 
 def _atomic_write_text(path: Path, content: str) -> None:
@@ -211,6 +236,162 @@ def merge_claude_settings(
     return merged
 
 
+def _is_antigravity_guard_hook_item(item: Any, *, managed_command: str) -> bool:
+    if not isinstance(item, dict) or item.get("type") != "command":
+        return False
+    cmd = item.get("command")
+    if not isinstance(cmd, str):
+        return False
+    return (
+        cmd == managed_command
+        or "rule0 guard" in cmd
+        or "rule0-guard" in cmd
+        or "rule0/guard.py" in cmd
+    )
+
+
+def _extract_existing_antigravity_guard_command(guard_group: Dict[str, Any]) -> Optional[str]:
+    pre_entries = guard_group.get("PreToolUse")
+    if isinstance(pre_entries, list):
+        for target_first in (True, False):
+            for entry in pre_entries:
+                if not isinstance(entry, dict):
+                    continue
+                if target_first and entry.get("matcher") != "run_command":
+                    continue
+                hooks = entry.get("hooks")
+                if not isinstance(hooks, list):
+                    continue
+                for item in hooks:
+                    if isinstance(item, dict) and item.get("type") == "command":
+                        cmd = item.get("command")
+                        if isinstance(cmd, str) and cmd.strip():
+                            return cmd
+    for event_name in ("PreInvocation", "Stop"):
+        entries = guard_group.get(event_name)
+        if isinstance(entries, list):
+            for item in entries:
+                if isinstance(item, dict) and item.get("type") == "command":
+                    cmd = item.get("command")
+                    if isinstance(cmd, str) and cmd.strip():
+                        return cmd
+    return None
+
+
+def build_antigravity_hook_entries(
+    *,
+    command: str = ANTIGRAVITY_GUARD_HOOK_COMMAND,
+    include_pre_edit: bool = False,
+    include_pre_read: bool = False,
+) -> Dict[str, List[Dict[str, Any]]]:
+    pre_entries: List[Dict[str, Any]] = [
+        {
+            "matcher": "run_command",
+            "hooks": [{"type": "command", "command": command, "timeout": _ANTIGRAVITY_RUN_COMMAND_TIMEOUT_S}],
+        }
+    ]
+    if include_pre_edit:
+        for matcher in ANTIGRAVITY_PRE_EDIT_MATCHERS:
+            pre_entries.append(
+                {
+                    "matcher": matcher,
+                    "hooks": [{"type": "command", "command": command, "timeout": _ANTIGRAVITY_PRE_EDIT_TIMEOUT_S}],
+                }
+            )
+    if include_pre_read:
+        for matcher in ANTIGRAVITY_PRE_READ_MATCHERS:
+            pre_entries.append(
+                {
+                    "matcher": matcher,
+                    "hooks": [{"type": "command", "command": command, "timeout": _ANTIGRAVITY_PRE_READ_TIMEOUT_S}],
+                }
+            )
+    return {
+        "PreInvocation": [{"type": "command", "command": command, "timeout": _ANTIGRAVITY_PREINVOCATION_TIMEOUT_S}],
+        "PreToolUse": pre_entries,
+        "Stop": [{"type": "command", "command": command, "timeout": _ANTIGRAVITY_STOP_TIMEOUT_S}],
+    }
+
+
+def parse_and_validate_antigravity_hooks(hooks_path: Path) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    if not hooks_path.exists() and not hooks_path.is_symlink():
+        return {}, None
+    try:
+        raw_text = hooks_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        err_msg = f"Failed reading {ANTIGRAVITY_HOOKS_RELPATH}: {exc}"
+        return None, err_msg
+    try:
+        data = json.loads(raw_text)
+    except json.JSONDecodeError as exc:
+        err_msg = f"Invalid JSON in {ANTIGRAVITY_HOOKS_RELPATH}: {exc}"
+        return None, err_msg
+    if not isinstance(data, dict):
+        return None, f"{ANTIGRAVITY_HOOKS_RELPATH} must contain a JSON object."
+    if ANTIGRAVITY_GUARD_HOOK_KEY in data:
+        group = data[ANTIGRAVITY_GUARD_HOOK_KEY]
+        if not isinstance(group, dict):
+            return None, f"{ANTIGRAVITY_HOOKS_RELPATH} field '{ANTIGRAVITY_GUARD_HOOK_KEY}' must be a JSON object."
+        for event_name in ("PreInvocation", "PreToolUse", "Stop"):
+            if event_name in group and not isinstance(group[event_name], list):
+                return (
+                    None,
+                    f"{ANTIGRAVITY_HOOKS_RELPATH} field '{ANTIGRAVITY_GUARD_HOOK_KEY}.{event_name}' must be a JSON array.",
+                )
+    return data, None
+
+
+def merge_antigravity_hooks(
+    existing: Dict[str, Any],
+    *,
+    include_pre_edit: bool = False,
+    include_pre_read: bool = False,
+) -> Dict[str, Any]:
+    merged: Dict[str, Any] = dict(existing)
+    existing_group_raw = existing.get(ANTIGRAVITY_GUARD_HOOK_KEY)
+    group_obj: Dict[str, Any] = dict(existing_group_raw) if isinstance(existing_group_raw, dict) else {}
+    eff_command = _extract_existing_antigravity_guard_command(group_obj) or ANTIGRAVITY_GUARD_HOOK_COMMAND
+    desired = build_antigravity_hook_entries(
+        command=eff_command,
+        include_pre_edit=include_pre_edit,
+        include_pre_read=include_pre_read,
+    )
+
+    for simple_event in ("PreInvocation", "Stop"):
+        current_items = list(group_obj.get(simple_event, []))
+        has_guard = any(_is_antigravity_guard_hook_item(item, managed_command=eff_command) for item in current_items)
+        if not has_guard:
+            current_items.extend(desired[simple_event])
+        group_obj[simple_event] = current_items
+
+    current_pre = list(group_obj.get("PreToolUse", []))
+    new_pre: List[Any] = []
+    replaced = False
+    for entry in current_pre:
+        if (
+            isinstance(entry, dict)
+            and entry.get("matcher") in _ANTIGRAVITY_MANAGED_MATCHERS
+            and isinstance(entry.get("hooks"), list)
+            and any(_is_antigravity_guard_hook_item(item, managed_command=eff_command) for item in entry["hooks"])
+        ):
+            other_items = [
+                item for item in entry["hooks"] if not _is_antigravity_guard_hook_item(item, managed_command=eff_command)
+            ]
+            if other_items:
+                new_pre.append({**entry, "hooks": other_items})
+            if not replaced:
+                new_pre.extend(desired["PreToolUse"])
+                replaced = True
+        else:
+            new_pre.append(entry)
+    if not replaced:
+        new_pre.extend(desired["PreToolUse"])
+    group_obj["PreToolUse"] = new_pre
+
+    merged[ANTIGRAVITY_GUARD_HOOK_KEY] = group_obj
+    return merged
+
+
 def render_cursor_rule_mdc(level: int) -> str:
     lines = [
         "---",
@@ -313,6 +494,10 @@ def check_harnesses_preflight(
         _, claude_err = parse_and_validate_claude_settings(repo_root / CLAUDE_SETTINGS_RELPATH)
         if claude_err is not None:
             return claude_err
+    if "antigravity" in harnesses:
+        _, agy_err = parse_and_validate_antigravity_hooks(repo_root / ANTIGRAVITY_HOOKS_RELPATH)
+        if agy_err is not None:
+            return agy_err
 
     if mode == "init" and not force:
         conflicts: List[str] = []
@@ -340,16 +525,21 @@ def apply_harnesses(
     written: List[str] = []
     notes: List[str] = []
 
-    if "claude" in harnesses:
+    cfg_loaded = None
+    include_pre_edit = False
+    include_pre_read = False
+    if "claude" in harnesses or "antigravity" in harnesses:
         from rule0._guard_assets import is_pre_edit_context_enforced
 
+        cfg_loaded = load_config(repo_root)
+        include_pre_edit = is_pre_edit_context_enforced(cfg_loaded)
+        include_pre_read = bool(cfg_loaded.rule0.pre_read_hook)
+
+    if "claude" in harnesses:
         settings_path = repo_root / CLAUDE_SETTINGS_RELPATH
         existing, err = parse_and_validate_claude_settings(settings_path)
         if err is not None or existing is None:
             raise ValueError(err or f"Failed parsing {CLAUDE_SETTINGS_RELPATH}")
-        cfg_loaded = load_config(repo_root)
-        include_pre_edit = is_pre_edit_context_enforced(cfg_loaded)
-        include_pre_read = bool(cfg_loaded.rule0.pre_read_hook)
         merged = merge_claude_settings(
             existing,
             include_pre_edit=include_pre_edit,
@@ -357,6 +547,19 @@ def apply_harnesses(
         )
         _atomic_write_text(settings_path, json.dumps(merged, indent=2) + "\n")
         written.append(CLAUDE_SETTINGS_RELPATH)
+
+    if "antigravity" in harnesses:
+        hooks_path = repo_root / ANTIGRAVITY_HOOKS_RELPATH
+        existing_agy, agy_err = parse_and_validate_antigravity_hooks(hooks_path)
+        if agy_err is not None or existing_agy is None:
+            raise ValueError(agy_err or f"Failed parsing {ANTIGRAVITY_HOOKS_RELPATH}")
+        merged_agy = merge_antigravity_hooks(
+            existing_agy,
+            include_pre_edit=include_pre_edit,
+            include_pre_read=include_pre_read,
+        )
+        _atomic_write_text(hooks_path, json.dumps(merged_agy, indent=2) + "\n")
+        written.append(ANTIGRAVITY_HOOKS_RELPATH)
 
     for harness, relpath in harness_file_targets(harnesses):
         target = repo_root / relpath
@@ -412,15 +615,18 @@ def is_rule0_managed_hook(hook_path: Path) -> bool:
 def render_managed_hook(hook_name: str) -> str:
     if hook_name == "pre-commit":
         guard_args = '--repo-root "$REPO_ROOT" --check --check-diff --staged'
+        friction_source = "pre_commit"
     elif hook_name == "pre-push":
         guard_args = '--repo-root "$REPO_ROOT" --check --no-cache --check-diff --check-issue-claim --pre-push-stdin'
+        friction_source = "pre_push"
     else:
         raise ValueError(f"Unsupported managed hook name: {hook_name}")
     return (
         "#!/usr/bin/env sh\n"
-        f"{MANAGED_HOOK_MARKER} v4\n"
+        f"{MANAGED_HOOK_MARKER} v5\n"
         "# Installed by `rule0 init` and refreshed by `rule0 sync`.\n"
         "set -eu\n\n"
+        f'export RULE0_FRICTION_SOURCE="${{RULE0_FRICTION_SOURCE:-{friction_source}}}"\n\n'
         'REPO_ROOT="$(git rev-parse --show-toplevel)"\n'
         'REPO_ROOT_PHYS="$(CDPATH= cd -- "$REPO_ROOT" 2>/dev/null && pwd -P || printf \'%s\' "$REPO_ROOT")"\n'
         'COMMON_ROOT=""\n'

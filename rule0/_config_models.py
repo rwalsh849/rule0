@@ -97,7 +97,7 @@ VALID_COLD_AUDIT_POLICIES: Tuple[str, ...] = ("off", "advise", "enforce")
 VALID_WORKER_VERIFY_MODES: Tuple[str, ...] = ("full", "targeted")
 
 FRICTION_LOG_FILENAME = "rule0_friction.jsonl"
-VALID_FRICTION_SOURCES: Tuple[str, ...] = ("pre_tool_use", "stop", "pre_commit", "ci", "manual")
+VALID_FRICTION_SOURCES: Tuple[str, ...] = ("pre_tool_use", "stop", "pre_commit", "pre_push", "ci", "manual")
 VALID_FRICTION_TOOLS: Tuple[str, ...] = ("guard", "spec", "test_audit", "review_pack")
 VALID_FRICTION_OUTCOMES: Tuple[str, ...] = ("pass", "block", "fail", "advisory")
 SAFE_RULE_CODE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,30}(?: [A-Za-z][A-Za-z0-9_-]{0,32}){0,3}$")

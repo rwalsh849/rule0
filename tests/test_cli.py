@@ -392,7 +392,12 @@ class TestInitSyncAndAssetMaterialization(unittest.TestCase):
     def test_managed_hooks_v3_resolve_primary_repo_venv_via_git_common_dir_in_linked_worktree(self) -> None:
         for hook_name in ("pre-commit", "pre-push"):
             rendered = cli._render_managed_hook(hook_name)
-            self.assertIn(f"{cli.MANAGED_HOOK_MARKER} v4", rendered)
+            self.assertIn(f"{cli.MANAGED_HOOK_MARKER} v5", rendered)
+            expected_source = "pre_commit" if hook_name == "pre-commit" else "pre_push"
+            self.assertIn(
+                f'export RULE0_FRICTION_SOURCE="${{RULE0_FRICTION_SOURCE:-{expected_source}}}"',
+                rendered,
+            )
             self.assertIn("--git-common-dir", rendered)
             self.assertIn("COMMON_ROOT", rendered)
             idx_local = rendered.index('"$REPO_ROOT/.venv/bin/rule0"')
@@ -503,18 +508,20 @@ class TestInitSyncAndAssetMaterialization(unittest.TestCase):
             self.assertEqual(proc_py.returncode, 0, proc_py.stderr)
             self.assertIn(f"primary-python:-m rule0.cli guard --repo-root {wt_dir}", proc_py.stdout)
 
-            # 4. rule0 sync upgrades an existing v2/v3 managed hook to v4 cleanly
+            # 4. rule0 sync upgrades an existing v2/v3/v4 managed hook to v5 cleanly
             rc_init, _o, err_init = _run_cli(["init", "--repo-root", str(primary), "--level", "1", "--harness", "none"])
             self.assertEqual(rc_init, 0, err_init)
             pre_commit.write_text(f"#!/usr/bin/env sh\n{cli.MANAGED_HOOK_MARKER} v2\necho legacy-v2\n", encoding="utf-8")
             rc_sync, _os, err_sync = _run_cli(["sync", "--repo-root", str(primary)])
             self.assertEqual(rc_sync, 0, err_sync)
             refreshed = pre_commit.read_text(encoding="utf-8")
-            self.assertIn(f"{cli.MANAGED_HOOK_MARKER} v4", refreshed)
+            self.assertIn(f"{cli.MANAGED_HOOK_MARKER} v5", refreshed)
             self.assertIn("--git-common-dir", refreshed)
+            self.assertIn("RULE0_FRICTION_SOURCE", refreshed)
             pre_push_text = (primary / ".git" / "hooks" / "pre-push").read_text(encoding="utf-8")
-            self.assertIn(f"{cli.MANAGED_HOOK_MARKER} v4", pre_push_text)
+            self.assertIn(f"{cli.MANAGED_HOOK_MARKER} v5", pre_push_text)
             self.assertIn("--check-issue-claim", pre_push_text)
+            self.assertIn("RULE0_FRICTION_SOURCE", pre_push_text)
 
     def test_init_refuses_to_clobber_custom_hooks_and_preserves_submodule_hooks(self) -> None:
         # 1. Existing non-rule0 .git/hooks/pre-commit fails closed without writing partial config.
@@ -718,10 +725,16 @@ class TestMultiHarnessInitAndSync(unittest.TestCase):
             self.assertEqual(rc, 0, err)
             summary = json.loads(out)
             self.assertEqual(summary["harnesses"], ["antigravity"])
-            self.assertEqual(summary["harness_files"], [".agents/rules/rule0.md"])
+            self.assertEqual(summary["harness_files"], [".agents/hooks.json", ".agents/rules/rule0.md"])
             ag_text = (root / ".agents" / "rules" / "rule0.md").read_text(encoding="utf-8")
             self.assertIn(cli.MANAGED_ADAPTER_MARKER, ag_text)
             self.assertIn(".agents/rule0/standards/RULE0.md", ag_text)
+            ag_hooks = json.loads((root / ".agents" / "hooks.json").read_text(encoding="utf-8"))
+            self.assertIn("rule0-anti-hack-guard", ag_hooks)
+            self.assertEqual(
+                [e["matcher"] for e in ag_hooks["rule0-anti-hack-guard"]["PreToolUse"]],
+                ["run_command"],
+            )
             self.assertTrue((root / ".agents" / "rule0" / "standards" / "RULE0.md").is_file())
 
     def test_harness_auto_detection_and_repeatable_comma_parsing(self) -> None:
