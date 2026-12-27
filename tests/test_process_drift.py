@@ -426,6 +426,46 @@ class TestProcessDriftAndExemptionHarvest(unittest.TestCase):
             self.assertEqual(rc_bad, 2)
             self.assertIn("--check-tracker requires --advise", err_buf.getvalue())
 
+            # 4. Cold-audit regressions: `rule0-sdid` future version is NOT compared against `rule0`'s VERSION,
+            #    gh timeout bails out early (no 25x timeout storm), and include_files=True marks metadata_only=False.
+            inv_with_files = build_process_drift_inventory(repo, include_files=True)
+            self.assertFalse(inv_with_files["metadata_only"])
+
+            def _fake_gh_sdid_future(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+                if cmd[:3] == ["gh", "issue", "view"]:
+                    return subprocess.CompletedProcess(
+                        cmd, 0, stdout=json.dumps({"number": int(cmd[3]), "state": "OPEN", "title": "Open"}), stderr=""
+                    )
+                if cmd[:3] == ["gh", "issue", "list"]:
+                    return subprocess.CompletedProcess(
+                        cmd,
+                        0,
+                        stdout=json.dumps(
+                            [
+                                {
+                                    "number": 901,
+                                    "title": "Blocked on future rule0-sdid v9.9.9 feature",
+                                    "body": "Requires rule0-sdid v9.9.9 and Python 3.12.0",
+                                    "labels": [{"name": "blocked"}],
+                                }
+                            ]
+                        ),
+                        stderr="",
+                    )
+                return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="unexpected")
+
+            with mock.patch("rule0._guard_advise.subprocess.run", side_effect=_fake_gh_sdid_future):
+                adv_sdid = build_adoption_advice(repo, check_tracker=True)
+            self.assertEqual(adv_sdid["tracker_check"]["stale_blocked_issues"], [])
+
+            with mock.patch(
+                "rule0._guard_advise.subprocess.run",
+                side_effect=subprocess.TimeoutExpired(cmd=["gh"], timeout=10.0),
+            ) as mocked_to:
+                adv_to = build_adoption_advice(repo, check_tracker=True)
+            self.assertEqual(mocked_to.call_count, 1)
+            self.assertIn("gh_timeout", adv_to["tracker_check"]["warnings"])
+
 
 if __name__ == "__main__":
     unittest.main()

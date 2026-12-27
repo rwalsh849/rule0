@@ -2,6 +2,26 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
+## 2.2.0 (2026-12-26)
+
+Minor feature release adding rich actionable `--advise` follow-up grouping & opt-in `--check-tracker` orphan detection (`#306`), upgrading `Rule0ContextAdvisory` to a multi-signal quota-burn advisor (`#307`), and hardening all Pre-Release Zero-Context Cold Audit findings.
+
+### Added
+- **Rich Actionable `--advise` Follow-Ups, Full Exemption Cluster Breakdowns & Opt-In `--check-tracker` (`rule0/_guard_advise.py`, `rule0/guard.py`, `skills/upgrade-rule0/SKILL.md`, `skills/process-drift-audit/SKILL.md`, `tests/test_process_drift.py` — PR #308, closes #306):**
+  - Expanded `clustered_exemption_harvest` in `rule0/_guard_advise.py` to report every `>= cluster_min_files` `# rule0-ok:` cluster with occurrence count, file count, sorted repo-relative file paths, and extracted `#<N>` `referenced_issues` in both `--advise --json` and human-readable `--advise` output while keeping `build_process_drift_inventory()` strictly path-free (`metadata_only: True`) per `DEC-023`.
+  - Classified all `--advise` recommendations into `actionable_followup` vs. `config_opt_in` (including companion `rule0-sdid` v0.10.0 advisories) and grouped human-readable `rule0 guard --advise` output under **Actionable Burn-Down / Hygiene Follow-Ups** vs. **Config Opt-Ins**.
+  - Added strictly opt-in, read-only `rule0 guard --advise --check-tracker` (offline-safe default `False`, never executed on `--check`/`--check-diff`/CI hot paths) to query `gh` for `CLOSED` tracking issues (`orphaned_closed_issue_exemptions`) and open `blocked` governance issues citing older `rule0` / `rule0-sdid` versions (`stale_blocked_governance_issues`, comparing each package strictly against its own version and bailing out cleanly on `gh` timeouts/auth errors).
+  - Updated `skills/upgrade-rule0/SKILL.md` and `skills/process-drift-audit/SKILL.md` to present grouped actionable follow-ups with tracker deduplication before proposing new issues.
+- **Multi-Signal `Rule0ContextAdvisory` v2 (`rule0/_guard_context.py`, `rule0/_config_models.py`, `rule0/config.py`, `spec/schemas/rule0_config.schema.json`, `tests/test_guard_context_advisory.py` — PR #308, closes #307):**
+  - Upgraded `evaluate_preinvocation_context_advisory()` to score 4 quota-burn signals per `conversationId`: (1) rolling cache hit rate (warm high-context boundary hint vs. cold-cache thrash alert), (2) idle-gap / KV-TTL cliff detection (suppressing redundant mid-burst nags while warning on `>= 150k` resumes past the KV TTL), (3) weighted burn (`uncached + alpha * cached`) & break-even horizon vs. a fresh single-model tab, and (4) boundary-aware hysteresis cooldown (firing on regime escalation, watermark crossing, or Git `HEAD` commit boundary) with graceful scalar-watermark fallback when cache/timestamp metadata is absent.
+  - Added 5 validated `.agents/rule0.json` knobs (`rule0.context_cache_hit_warn_floor`, `rule0.context_cache_hit_warm_floor`, `rule0.context_idle_ttl_minutes`, `rule0.context_cached_token_weight`, `rule0.context_advisory_cooldown_turns`) in `Rule0Config` and `spec/schemas/rule0_config.schema.json`.
+  - Hardened Probe 9 numeric parsing (`safe_finite_float` guards against `>308`-digit JSON integer `OverflowError`, cross-platform pre-1970 ISO timestamp guards) and confined `.git/HEAD` symbolic ref reads strictly under `<gitdir>/refs/`.
+
+### Upgrade Notes
+- **Drop-in minor release (`2.1.2` → `2.2.0`):** Zero breaking CLI, config, or Python public API changes. All 5 new `rule0.context_*` knobs carry conservative defaults and fail open gracefully to the existing scalar watermark when telemetry is absent.
+- **New opt-in CLI flag (`#306`):** Run `rule0 guard --repo-root . --advise --check-tracker` interactively when online to surface closed-issue exemption orphans and stale `blocked` governance issues (default remains 100% offline/read-only).
+- **Recommended companion pair:** Pair `rule0==2.2.0` with `rule0-sdid==0.10.0` and `rule0-poweruser==0.2.1` (`pip install -U "rule0==2.2.0" "rule0-sdid==0.10.0" && rule0 sync --repo-root . --show-upgrade-notes`, or `git -C .rule0 fetch --tags && git -C .rule0 checkout v2.2.0`).
+
 ## 2.1.2 (2026-12-26)
 
 Drop-in patch release hardening PR Review Pack receipt detection & GitHub 65 KB body/comment limits (`#300`, `#303`), splitting all five `>1,500`-LOC core modules below `1,200` LOC (`#288`), completing migration of the Level-3 `start-sdlc-session` Antigravity skill to `rule0-poweruser` (`#287`), and adding empirical benchmark links to `README.md` (`#299`).
