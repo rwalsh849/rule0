@@ -2,6 +2,26 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
+## 2.3.1 (2026-12-26)
+
+Drop-in patch release wiring Antigravity read-tool `PreToolUse` matchers and managed `.agents/hooks.json` sync for `rule0.pre_read_hook`, attributing Git `pre-commit` / `pre-push` friction events via `RULE0_FRICTION_SOURCE`, adding `RULE0_DISABLE_TELEMETRY=1` suppression for hermetic tests, and logging non-blocking `test_audit` budget warnings with `outcome="advisory"` (PR #315).
+
+### Added & Fixed
+- **Antigravity Read-Tool `PreToolUse` Matchers & Managed `.agents/hooks.json` Sync (`adapters/antigravity/hooks.json`, `rule0/_cli_harnesses.py`, `rule0/cli.py`, `spec/capabilities/CAP-008.md`, `tests/test_pre_read_hook.py` — PR #315):**
+  - Added all 7 Antigravity read tools (`read_file`, `view_file`, `grep_search`, `find_by_name`, `list_dir`, `view_file_outline`, `view_code_item`) to `adapters/antigravity/hooks.json` (still zero-overhead when `rule0.pre_read_hook` is `false`).
+  - Added `build_antigravity_hook_entries()`, `parse_and_validate_antigravity_hooks()`, and non-clobbering `merge_antigravity_hooks()` wired into `rule0 init` / `rule0 sync --harness antigravity` (preserving unrelated hook groups, custom matchers, and custom wrapper commands, and failing closed on corrupt JSON).
+- **Git Hook `RULE0_FRICTION_SOURCE` Attribution & `RULE0_DISABLE_TELEMETRY=1` (`rule0/_config_models.py`, `rule0/_config_friction.py`, `rule0/_guard_friction.py`, `rule0/_cli_harnesses.py`, `enforcement/git-hooks/{pre-commit,pre-push}`, `spec/contracts/CONTRACT-004-hook-protocols.md`, `tests/test_friction.py` — PR #315):**
+  - Added `"pre_push"` to `VALID_FRICTION_SOURCES`, bumped managed Git hooks to `v5`, and exported `RULE0_FRICTION_SOURCE` (`pre_commit` / `pre_push`) in managed and portable Git hooks.
+  - Honored `RULE0_DISABLE_TELEMETRY=1` in `is_friction_telemetry_enabled()` and `record_hook_block()` so hermetic test suites and programmatic wrappers emit zero friction writes.
+- **`test_audit` Advisory Outcome Logging (`rule0/test_audit.py`, `tests/test_friction.py` — PR #315):**
+  - Logged `outcome="advisory"` (instead of `"pass"`) when `test_audit` exits `0` with non-blocking warning codes (such as `TestCaseRegression` / `TestCaseBudgetExceeded`) so `rule0 stats` surfaces timing drift clearly without distorting core pass/fail rates.
+
+### Upgrade Notes
+- **Drop-in patch release (`2.3.0` → `2.3.1`):** Zero breaking CLI, config, or Python public API changes.
+- **Activating Antigravity `pre_read_hook` & `v5` Git hooks:** Run `rule0 sync --repo-root . --harness antigravity --show-upgrade-notes` to create/update `.agents/hooks.json` and refresh managed `.git/hooks/{pre-commit,pre-push}` to `v5`.
+- **Suppressing telemetry in hermetic test suites:** Set `os.environ.setdefault("RULE0_DISABLE_TELEMETRY", "1")` in `conftest.py` (paired with `rule0-sdid==0.11.1`).
+- **Recommended companion trio:** `pip install -U "rule0==2.3.1" "rule0-sdid==0.11.1" "rule0-poweruser==0.2.2" && rule0 sync --repo-root . --show-upgrade-notes` (or `git -C .rule0 fetch --tags && git -C .rule0 checkout v2.3.1`).
+
 ## 2.3.0 (2026-12-26)
 
 Minor feature release pinning canonical `git diff` settings in `compute_commit_range_diff_sha256` (`#311`), adding an opt-in, default-off, strictly non-blocking `PreToolUse` read-tool observability seam + `rule0 stats` spec-gap telemetry summary (`#310`, paired with `rule0-sdid v0.11.0`), and hardening all Pre-Release Zero-Context Cold Audit findings.
