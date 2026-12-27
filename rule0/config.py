@@ -65,6 +65,7 @@ from rule0._config_models import (
     DEPRECATED_WORKTREE_KEYS as _DEPRECATED_WORKTREE_KEYS,
     reject_unknown_keys as _reject_unknown_keys,
     require_bool as _require_bool,
+    require_float as _require_float,
     require_int as _require_int,
     require_mapping as _require_mapping,
     require_str as _require_str,
@@ -233,6 +234,33 @@ def _parse_rule0_section(raw: Mapping[str, Any]) -> Rule0Config:
         raise ConfigError(
             f"Config field 'rule0.cold_audit_policy' must be one of {VALID_COLD_AUDIT_POLICIES}, got {cold_audit_policy!r}"
         )
+    context_cache_hit_warn_floor = (
+        _require_float(
+            raw["context_cache_hit_warn_floor"],
+            "rule0.context_cache_hit_warn_floor",
+            minimum=0.0,
+            maximum=1.0,
+            exclusive_minimum=True,
+        )
+        if "context_cache_hit_warn_floor" in raw
+        else defaults.context_cache_hit_warn_floor
+    )
+    context_cache_hit_warm_floor = (
+        _require_float(
+            raw["context_cache_hit_warm_floor"],
+            "rule0.context_cache_hit_warm_floor",
+            minimum=0.0,
+            maximum=1.0,
+            exclusive_minimum=True,
+        )
+        if "context_cache_hit_warm_floor" in raw
+        else defaults.context_cache_hit_warm_floor
+    )
+    if context_cache_hit_warm_floor < context_cache_hit_warn_floor:
+        raise ConfigError(
+            "Config field 'rule0.context_cache_hit_warm_floor' "
+            f"({context_cache_hit_warm_floor}) must be >= 'rule0.context_cache_hit_warn_floor' ({context_cache_hit_warn_floor})"
+        )
     return Rule0Config(
         scan_dirs=_require_str_tuple(raw["scan_dirs"], "rule0.scan_dirs")
         if "scan_dirs" in raw
@@ -393,6 +421,29 @@ def _parse_rule0_section(raw: Mapping[str, Any]) -> Rule0Config:
         )
         if "context_cold_reload_hint_min_count" in raw
         else defaults.context_cold_reload_hint_min_count,
+        context_cache_hit_warn_floor=context_cache_hit_warn_floor,
+        context_cache_hit_warm_floor=context_cache_hit_warm_floor,
+        context_idle_ttl_minutes=_require_float(
+            raw["context_idle_ttl_minutes"],
+            "rule0.context_idle_ttl_minutes",
+            minimum=0.0,
+            maximum=1440.0,
+        )
+        if "context_idle_ttl_minutes" in raw
+        else defaults.context_idle_ttl_minutes,
+        context_cached_token_weight=_require_float(
+            raw["context_cached_token_weight"],
+            "rule0.context_cached_token_weight",
+            minimum=0.0,
+            maximum=1.0,
+        )
+        if "context_cached_token_weight" in raw
+        else defaults.context_cached_token_weight,
+        context_advisory_cooldown_turns=_require_int(
+            raw["context_advisory_cooldown_turns"], "rule0.context_advisory_cooldown_turns", minimum=0
+        )
+        if "context_advisory_cooldown_turns" in raw
+        else defaults.context_advisory_cooldown_turns,
         cold_audit_scope=cold_audit_scope,
         cold_audit_min_changed_lines=_require_int(
             raw["cold_audit_min_changed_lines"], "rule0.cold_audit_min_changed_lines", minimum=0

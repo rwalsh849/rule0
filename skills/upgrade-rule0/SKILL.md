@@ -48,11 +48,15 @@ Never jump across tags blindly, and **never** read the full `CHANGELOG.md` file:
 
 ```bash
 rule0 guard --repo-root . --advise --json
+# Optional (when online with `gh` auth): cross-check closed tracking issues & stale `blocked` governance issues:
+rule0 guard --repo-root . --advise --check-tracker --json
 # or with a .rule0 submodule:
 python3 .rule0/rule0/guard.py --repo-root . --advise --json
 ```
 
-Present **all** available opt-in recommendations — both every item emitted by `rule0 guard --advise --json` (already sorted in deterministic priority order) and any newly introduced opt-in capabilities from intermediate `### Upgrade Notes` or companion plugins (`rule0-sdid`, `rule0-poweruser`) — in priority order (`high` → `medium` → `low`) with one-line rationale and enablement hints (e.g., tightening burned-down `ratchet_caps` or `spec.unspecd_node_cap`, enabling `check_unsafe_path_strip` / `cold_audit_policy` / `check_dockerignore_airgap`, tuning `test_audit.mutation_workers`, wiring `extra_check_commands`, migrating legacy top-level Level-3 keys under `plugins.poweruser`, or slimming bloated `AGENTS.md` / `SPEC_INDEX.md`). **Never** auto-enable new gates without explicit human sign-off.
+Present **all** recommendations grouped clearly into two priority-ordered (`high` → `medium` → `low`) sections so concrete cleanup items never get buried in raw JSON:
+1. **Actionable Burn-Down / Hygiene Follow-Ups (`category: "actionable_followup"`):** Tightenable/zeroed `ratchet_caps`, full per-cluster `# rule0-ok:` breakdowns with exact file counts/paths, closed-issue exemption orphans (`orphaned_closed_issue_exemptions`), stale `blocked` governance issues, SDID `numeric_audit_ratchet` burn-down counts / unmapped sibling modules / unmined ML FP gaps, and bloated `AGENTS.md` / `SPEC_INDEX.md` / leaf spec docs. Before proposing any new follow-up issue, check the repository's open issue tracker to deduplicate items that are already logged.
+2. **Config Opt-Ins (`category: "config_opt_in"`):** Newly applicable capabilities from `--advise` and intermediate `### Upgrade Notes` or companion plugins (`rule0-sdid`, `rule0-poweruser`) with one-line rationale and enablement hints (e.g., `check_unsafe_path_strip`, `cold_audit_policy`, `check_dockerignore_airgap`, `test_audit.mutation_workers`, `extra_check_commands`, `plugins.poweruser` migration, or §7 `EVAL-*.md` gates). **Never** auto-enable new gates without explicit human sign-off.
 
 ---
 
