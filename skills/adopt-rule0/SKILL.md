@@ -64,9 +64,9 @@ Because what *"looking for trouble"* means depends entirely on the project's sta
 1. Survey the codebase's high-impact failure surfaces and historical bug commits/issues across relevant lenses:
    - **Web / API / Data services:** Auth/RBAC boundaries, N+1 or memory exhaustion, schema/migration drift, PII/secret leakage, serving vs. offline-tooling air-gap.
    - **ML / Data / Geospatial pipelines:** Train/val/holdout leakage, coordinate/CRS/unit parity, `NaN`/`Inf`/nodata silent propagation, checkpoint/artifact provenance, batch OOM / edge seams.
-   - **Hardware / Robotics / Simulation:** Safety supervisors/watchdogs, sim-to-real math parity, stale-telemetry fail-closed behavior, destructive cleanup guards.
+   - **Hardware / Robotics / Simulation:** Safety supervisors/watchdogs, sim-to-real math parity, stale-telemetry fail-closed behavior, destructive cleanup guards, honest-harness non-masking (negative calibration tests proving harnesses fail on illegal inputs, finite inertia/fault fidelity, and test-until-failure boundary sweeps persisted to the ledger; `standards/RULE0.md` §7).
    - **CLI / Libraries / Infra:** Destructive path/symlink safety, lockfile/dependency drift, non-deterministic builds, CI/release path scoping.
-2. Draft concise, read-only probes (4 lines per probe: **Failure class**, **Origin / Rationale**, **Read-only check & sibling surfaces**, **Fail criterion**) in `docs/agents/DOMAIN_PROBES.md` and propose any statically checkable invariants for `scripts/rule0_repo_checks.py`.
+2. Draft concise, read-only probes (4 lines per probe: **Failure class**, **Origin / Rationale**, **Read-only check & sibling surfaces**, **Fail criterion**) in `docs/agents/DOMAIN_PROBES.md` — including a **Harness Honesty & Boundary-Envelope Probe** (`standards/LOOKING_FOR_TROUBLE.md` §6) whenever the repo contains simulators, control loops, concurrency engines, rate limiters, or stateful test doubles — and propose any statically checkable invariants for `scripts/rule0_repo_checks.py`.
 3. Present the proposed probes to the user for quick confirmation/trimming so every probe reflects real risk in *this* project.
 
 ---

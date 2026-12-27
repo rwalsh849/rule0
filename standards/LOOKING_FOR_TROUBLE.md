@@ -68,3 +68,15 @@ Most real defects are first discovered *outside* `looking-for-trouble` (producti
   2. **Origin:** Clickable issue/PR/incident link (or cold-start rationale).
   3. **Read-only check & sibling surfaces:** Exact read-only command/query and modules to sweep.
   4. **Fail criterion:** Unambiguous pass/fail signal.
+
+---
+
+## 6. Test-Until-Failure & Harness-Honesty Audit Gate
+
+Whenever a full audit or diff-scoped cold audit touches simulators, emulators, stateful test doubles, or safety-critical / control-loop / concurrency / rate-limiting / boundary-envelope subsystems, evaluate three behavioral questions rather than relying on fragile keyword scans ([`RULE0.md`](RULE0.md) §7):
+
+1. **Can the harness fail? (Non-Masking & Negative Calibration):** Does any simulator, mock, or test double silently clamp, auto-correct, retry, or absorb a violation that the System Under Test (SUT) is responsible for preventing? Confirm a **negative calibration test** feeds a known-illegal input directly into the harness (bypassing the SUT guard) and asserts that the harness itself emits a fault/collision/error.
+2. **Are governing constraints modeled honestly? (Fidelity):** Does the harness omit finite actuator/physical inertia, latency, sensor/network dropout, concurrency races, or memory/quota ceilings that invalidate the SUT's apparent safety margin?
+3. **Are failure thresholds characterized and persisted? (Envelope + Ledger):** Did verification sweep stress axes past nominal until failure (or a proven invariant) rather than testing only happy-path points, with BEFORE vs. AFTER failure thresholds and rates persisted to the append-only experiment ledger by default?
+
+Every confirmed harness-masking flaw or uncharacterized failure boundary MUST climb the 4-Rung Defense Ladder (§5): fix both the SUT and the harness, add the deterministic negative calibration/regression test, add a repo-local deterministic guard (`scripts/rule0_repo_checks.py` or `rule0.layer_gravity`) when the shortcut is concrete, and register the behavioral class in `docs/agents/DOMAIN_PROBES.md` + SDID `DEC-*` `anti_specs`.

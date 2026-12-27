@@ -33,7 +33,7 @@ Audit specifically for:
 2. Hardcoded local-machine paths or test/ID literals in production code
 3. Unannotated broad `except Exception:` / bare `except:`, silent data-corruption swallowers, `="auto"` downgrades, or unjustified `# rule0-ok:` boundary comments
 4. Cross-module private (`_`) imports or leftover backwards-compatibility shims
-5. Weakened test assertions or mocks hiding failures
+5. Weakened test assertions, mocks hiding failures, or simulator/test-double masking (silent clamping/auto-correcting/idealized shortcuts lacking a negative calibration test proving the harness fails honestly on bad input; `standards/RULE0.md` §7)
 6. Repo-specific invariants declared in the project's `AGENTS.md` / `.agents/rule0.json`
 7. **Defect-to-Defense Escalation (Bug-Fix PRs):** If this diff fixes a `P0`/`P1` bug, production incident, or recurring defect class discovered outside `looking-for-trouble`, check whether the *class* of bug should also be promoted to a deterministic check (`scripts/rule0_repo_checks.py`) or a reusable probe in `docs/agents/DOMAIN_PROBES.md` (per `standards/LOOKING_FOR_TROUBLE.md` §5) rather than only patching one instance.
 8. **SDID Spec Drift Check (when `spec/` is configured):** Does this diff add a new `strict_src_dirs` module, safety invariant, or user-requested capability missing from `spec/`? Flag missing `system_graph.json` registration as `FIX_NOW` and missing `CAP-*`/`CONTRACT-*`/`DEC-*` distillation as `LOG_ISSUE` (or `FIX_NOW` for new modules).
