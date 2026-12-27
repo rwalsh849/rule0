@@ -48,6 +48,7 @@ _ATTENTION_HOTSPOT_KINDS: Tuple[str, ...] = (
     "mock_target",
     "security_or_hook_boundary",
     "ci_or_release_workflow",
+    "decision_co_amendment_check",
 )
 
 FALLBACK_REVIEW_RECEIPT_SCHEMA: Dict[str, Any] = {
@@ -166,6 +167,41 @@ FALLBACK_REVIEW_RECEIPT_SCHEMA: Dict[str, Any] = {
                         "lock_path": {"type": ["string", "null"]},
                         "verified_contracts": {"type": "integer", "minimum": 0},
                         "violations": {"type": "array", "items": {"type": "string"}},
+                    },
+                },
+                "co_amendment_prompts": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": False,
+                        "required": [
+                            "decision_id",
+                            "decision_path",
+                            "untouched_capabilities",
+                            "untouched_companion_refs",
+                            "message",
+                        ],
+                        "properties": {
+                            "decision_id": {"type": "string", "minLength": 1},
+                            "decision_path": {"type": "string", "minLength": 1},
+                            "untouched_capabilities": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "additionalProperties": False,
+                                    "required": ["id", "path"],
+                                    "properties": {
+                                        "id": {"type": "string", "minLength": 1},
+                                        "path": {"type": "string", "minLength": 1},
+                                    },
+                                },
+                            },
+                            "untouched_companion_refs": {
+                                "type": "array",
+                                "items": {"type": "string", "minLength": 1},
+                            },
+                            "message": {"type": "string", "minLength": 1},
+                        },
                     },
                 },
                 "violations": {"type": "array", "items": {"type": "string"}},
@@ -655,6 +691,11 @@ def render_review_receipt_markdown(receipt: Mapping[str, Any]) -> str:
                     if isinstance(p1.get("external_contracts"), Mapping)
                     else ""
                 )
+                + (
+                    f", co_amendment_prompts=`{len(p1['co_amendment_prompts'])}`"
+                    if isinstance(p1.get("co_amendment_prompts"), list) and p1["co_amendment_prompts"]
+                    else ""
+                )
                 + " |"
             ),
             (
@@ -724,6 +765,15 @@ def render_review_receipt_markdown(receipt: Mapping[str, Any]) -> str:
             f"- **External Contract Locks:** `{ec_status}` "
             f"({int(ext_contracts.get('verified_contracts') or 0)} verified contract(s)){ec_lock}"
         )
+    co_prompts = p1.get("co_amendment_prompts")
+    if isinstance(co_prompts, list) and co_prompts:
+        lines.extend(["", "**Decision Co-Amendment Prompts (Advisory):**"])
+        for prompt in co_prompts:
+            if not isinstance(prompt, Mapping):
+                continue
+            dec_id = _md_escape(prompt.get("decision_id", "-"))
+            msg = _md_escape(prompt.get("message", ""))
+            lines.append(f"- `{dec_id}`: {msg}")
     lines.extend(_render_violations_block(p1["violations"]))
 
     # Pillar 2 section

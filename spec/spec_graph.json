@@ -551,10 +551,12 @@
       ],
       "id": "CAP-009",
       "negative_verification_tests": [
+        "tests/test_plugins.py::TestPluginConfigAndDiscovery::test_plugin_co_amendment_prompts_hotspot_and_fallback_schema_parity",
         "tests/test_pre_merge_cold_audit.py::TestPreMergeColdAuditDualProfile::test_profile_b_unsafe_path_lstrip_ast_guard_and_config_validation",
         "tests/test_pre_merge_cold_audit.py::TestPreMergeColdAuditDualProfile::test_receipt_marker_line_anchoring_standalone_attestation_and_comment_size_guard",
         "tests/test_pre_merge_cold_audit.py::TestPreMergeColdAuditDualProfile::test_review_pack_workflow_malformed_standalone_attestation_fails_fast",
         "tests/test_pre_merge_cold_audit.py::TestPreMergeColdAuditDualProfile::test_verify_receipt_ignores_untracked_skip_dirs_but_fails_closed_otherwise",
+        "tests/test_review_pack.py::TestReviewPackMonorepoMutationEvalAndCli::test_pillar_design_co_amendment_prompts_and_hotspot_schema_live_sdid",
         "tests/test_review_pack.py::TestReviewPackMonorepoMutationEvalAndCli::test_pillar_evaluation_ledger_match_vs_env_drift_and_require_eval",
         "tests/test_review_pack.py::TestReviewPackRoutingAndSchema::test_tier2_escalation_on_accepted_spec_amendment_antispec_and_hazard_touch",
         "tests/test_review_pack.py::TestReviewPackRoutingAndSchema::test_tier2_escalation_on_rule0_ok_exemption_in_src",
@@ -577,18 +579,21 @@
         "303",
         "311",
         "323",
-        "325"
+        "325",
+        "328"
       ],
       "source_prs": [],
       "status": "active",
       "tier": "service",
       "title": "Commit-Bound 3-Pillar PR Review Receipt & Risk-Tiered Review Routing",
       "verification_tests": [
+        "tests/test_plugins.py::TestPluginConfigAndDiscovery::test_plugin_co_amendment_prompts_hotspot_and_fallback_schema_parity",
         "tests/test_pre_merge_cold_audit.py::TestPreMergeColdAuditDualProfile::test_diff_sha256_is_invariant_across_git_abbrev_and_diff_config",
         "tests/test_pre_merge_cold_audit.py::TestPreMergeColdAuditDualProfile::test_profile_a_risk_triggers_advise_enforce_attestation_and_staleness",
         "tests/test_pre_merge_cold_audit.py::TestPreMergeColdAuditDualProfile::test_receipt_marker_line_anchoring_standalone_attestation_and_comment_size_guard",
         "tests/test_pre_merge_cold_audit.py::TestPreMergeColdAuditDualProfile::test_review_pack_workflow_unified_parser_bom_cr_crlf_and_inline_prose",
         "tests/test_pre_merge_cold_audit.py::TestPreMergeColdAuditDualProfile::test_verify_receipt_ignores_untracked_skip_dirs_but_fails_closed_otherwise",
+        "tests/test_review_pack.py::TestReviewPackMonorepoMutationEvalAndCli::test_pillar_design_co_amendment_prompts_and_hotspot_schema_live_sdid",
         "tests/test_review_pack.py::TestReviewPackMonorepoMutationEvalAndCli::test_pillar_evaluation_ledger_match_vs_env_drift_and_require_eval",
         "tests/test_review_pack.py::TestReviewPackMonorepoMutationEvalAndCli::test_profile_b_monorepo_with_mutation_and_cli_aliases",
         "tests/test_review_pack.py::TestReviewPackRoutingAndSchema::test_profile_a_tier0_fast_track_and_exact_schema_conformance",
@@ -606,7 +611,7 @@
     "spec/contracts/CONTRACT-005-sdid-frontmatter-and-defrag.md"
   ],
   "coverage": {
-    "issue_count": 47,
+    "issue_count": 48,
     "issues": {
       "124": {
         "capabilities": [
@@ -892,6 +897,12 @@
         ],
         "decisions": []
       },
+      "328": {
+        "capabilities": [
+          "CAP-009"
+        ],
+        "decisions": []
+      },
       "35": {
         "capabilities": [
           "CAP-002"
@@ -1071,6 +1082,7 @@
       "311",
       "323",
       "325",
+      "328",
       "35",
       "38",
       "39",

@@ -49,6 +49,7 @@ HOTSPOT_KIND_PRIORITY: Dict[str, int] = {
     "security_or_hook_boundary": 8,
     "ci_or_release_workflow": 9,
     "mock_target": 10,
+    "decision_co_amendment_check": 11,
 }
 
 _NEGATIVE_UNITTEST_METHODS: frozenset[str] = frozenset(

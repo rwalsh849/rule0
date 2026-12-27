@@ -522,6 +522,140 @@ class TestPluginConfigAndDiscovery(unittest.TestCase):
                 self.assertIn(f"plugins.sdid.{sec}", str(ctx.exception))
                 self.assertIn(".agents/sdid.json", str(ctx.exception))
 
+    def test_plugin_co_amendment_prompts_hotspot_and_fallback_schema_parity(self) -> None:
+        import subprocess
+        from unittest.mock import patch
+
+        from rule0._review_render import (
+            FALLBACK_REVIEW_RECEIPT_SCHEMA,
+            compute_receipt_sha256,
+            render_review_receipt_markdown,
+            validate_review_receipt_schema,
+        )
+        from rule0.review_pack import build_review_receipt, verify_review_receipt
+
+        canonical_schema = json.loads(
+            (Path(__file__).resolve().parent.parent / "spec" / "schemas" / "review_receipt.schema.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        # Ensure embedded fallback schema matches canonical JSON schema for co-amendment fields & hotspot kinds (#328)
+        self.assertEqual(
+            FALLBACK_REVIEW_RECEIPT_SCHEMA["properties"]["attention_hotspots"]["items"]["properties"]["kind"]["enum"],
+            canonical_schema["properties"]["attention_hotspots"]["items"]["properties"]["kind"]["enum"],
+        )
+        canonical_co = dict(canonical_schema["properties"]["pillar_design"]["properties"]["co_amendment_prompts"])
+        canonical_co.pop("description", None)
+        self.assertEqual(
+            FALLBACK_REVIEW_RECEIPT_SCHEMA["properties"]["pillar_design"]["properties"]["co_amendment_prompts"],
+            canonical_co,
+        )
+
+        # Profile B (monorepo backend/ + frontend/) standalone plugin test without requiring installed sdid
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as out_tmp:
+            root = Path(tmp).resolve()
+            out_dir = Path(out_tmp).resolve()
+            env = {
+                **os.environ,
+                "GIT_AUTHOR_NAME": "Test",
+                "GIT_AUTHOR_EMAIL": "test@example.com",
+                "GIT_COMMITTER_NAME": "Test",
+                "GIT_COMMITTER_EMAIL": "test@example.com",
+            }
+            subprocess.run(["git", "init", "-b", "main"], cwd=root, check=True, capture_output=True, timeout=15)
+            (root / "backend" / "src").mkdir(parents=True)
+            (root / "frontend" / "src").mkdir(parents=True)
+            (root / "tests").mkdir()
+            (root / "scripts").mkdir()
+            (root / ".agents").mkdir()
+            (root / "backend" / "src" / "api.py").write_text("def score(x):\n    return x * 2\n", encoding="utf-8")
+            (root / "frontend" / "src" / "app.ts").write_text("export const version = 1;\n", encoding="utf-8")
+            (root / "tests" / "test_api.py").write_text(
+                "import unittest\nfrom backend.src.api import score\n\n"
+                "class TestApi(unittest.TestCase):\n"
+                "    def test_score(self):\n"
+                "        self.assertEqual(score(3), 6)\n",
+                encoding="utf-8",
+            )
+            (root / "scripts" / "co_amend_plugin.py").write_text(
+                "from rule0.plugins import Rule0Plugin\n\n"
+                "class _CoAmendPlugin(Rule0Plugin):\n"
+                "    name = 'z-co-amend-ci'\n"
+                "    def on_review_pack(self, repo_root, config, context):\n"
+                "        msg = 'Modified DEC-001 (spec/decisions/DEC-001.md) without co-verifying linked spec doc(s)'\n"
+                "        return {\n"
+                "            'pillar_design': {\n"
+                "                'ok': True,\n"
+                "                'workflow_mode': 'iterative',\n"
+                "                'lineage': [],\n"
+                "                'boundaries': {'ok': True, 'graph_import_violations': [], 'module_coverage_violations': [], 'polyglot_root_violations': []},\n"
+                "                'api_drift': {'ok': True, 'changed_symbols': [], 'changed_schemas': [], 'no_spec_change_ack': False, 'violations': []},\n"
+                "                'tamper_alerts': {'amended_accepted_specs': [], 'anti_spec_or_trigger_edits': [], 'touched_hazards': []},\n"
+                "                'index_hygiene': {'ok': True, 'index_fresh': True, 'pending_fragments': [], 'violations': []},\n"
+                "                'co_amendment_prompts': [{\n"
+                "                    'decision_id': 'DEC-001',\n"
+                "                    'decision_path': 'spec/decisions/DEC-001.md',\n"
+                "                    'untouched_capabilities': [{'id': 'CAP-001', 'path': 'spec/capabilities/CAP-001.md'}],\n"
+                "                    'untouched_companion_refs': ['spec/references/DEC-001-REF.md'],\n"
+                "                    'message': msg,\n"
+                "                }],\n"
+                "                'violations': [],\n"
+                "            },\n"
+                "            'design_hotspots': [{\n"
+                "                'kind': 'decision_co_amendment_check',\n"
+                "                'path': 'spec/decisions/DEC-001.md',\n"
+                "                'line': 1,\n"
+                "                'symbol': 'DEC-001',\n"
+                "                'detail': msg,\n"
+                "            }],\n"
+                "        }\n\n"
+                "def create_plugin(repo_root, config):\n"
+                "    return _CoAmendPlugin()\n",
+                encoding="utf-8",
+            )
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "rule0": {
+                            "scan_dirs": ["backend/src"],
+                            "strict_src_dirs": ["backend/src"],
+                            "plugin_modules": ["scripts/co_amend_plugin.py"],
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True, timeout=15)
+            subprocess.run(["git", "commit", "-m", "base"], cwd=root, env=env, check=True, capture_output=True, timeout=15)
+            subprocess.run(["git", "checkout", "-b", "feat/co-amend"], cwd=root, check=True, capture_output=True, timeout=15)
+            (root / "backend" / "src" / "api.py").write_text("def score(x):\n    return int(x) * 2\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True, timeout=15)
+            subprocess.run(["git", "commit", "-m", "change"], cwd=root, env=env, check=True, capture_output=True, timeout=15)
+
+            with patch("rule0.plugins._iter_entry_points", return_value=()):
+                rec = build_review_receipt(root, base_ref="main")
+                self.assertEqual(validate_review_receipt_schema(rec, schema=canonical_schema), [])
+                self.assertEqual(validate_review_receipt_schema(rec, schema=FALLBACK_REVIEW_RECEIPT_SCHEMA), [])
+                md = render_review_receipt_markdown(rec)
+                self.assertIn("co_amendment_prompts=`1`", md)
+                self.assertIn("Decision Co-Amendment Prompts (Advisory)", md)
+                self.assertIn("`decision_co_amendment_check`", md)
+
+                md_path = out_dir / "receipt.md"
+                md_path.write_text(md, encoding="utf-8")
+                ver = verify_review_receipt(root, receipt_path=md_path)
+                self.assertTrue(ver["ok"], ver["errors"])
+
+                tampered = json.loads(json.dumps(rec))
+                tampered["pillar_design"]["co_amendment_prompts"] = []
+                tampered["receipt_sha256"] = compute_receipt_sha256(tampered)
+                t_path = out_dir / "tampered.json"
+                t_path.write_text(json.dumps(tampered), encoding="utf-8")
+                ver_bad = verify_review_receipt(root, receipt_path=t_path)
+                self.assertFalse(ver_bad["ok"])
+                self.assertTrue(any("pillar_design.co_amendment_prompts" in e for e in ver_bad["errors"]))
+
 
 if __name__ == "__main__":
     unittest.main()

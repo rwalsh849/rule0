@@ -76,7 +76,8 @@
               "untested_code_diff",
               "mock_target",
               "security_or_hook_boundary",
-              "ci_or_release_workflow"
+              "ci_or_release_workflow",
+              "decision_co_amendment_check"
             ]
           },
           "path": {
@@ -186,6 +187,42 @@
             "violations": { "type": "array", "items": { "type": "string" } }
           },
           "description": "Optional external upstream protocol/vendor contract lock verification summary emitted by companion SDID plugins."
+        },
+        "co_amendment_prompts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "decision_id",
+              "decision_path",
+              "untouched_capabilities",
+              "untouched_companion_refs",
+              "message"
+            ],
+            "properties": {
+              "decision_id": { "type": "string", "minLength": 1 },
+              "decision_path": { "type": "string", "minLength": 1 },
+              "untouched_capabilities": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["id", "path"],
+                  "properties": {
+                    "id": { "type": "string", "minLength": 1 },
+                    "path": { "type": "string", "minLength": 1 }
+                  }
+                }
+              },
+              "untouched_companion_refs": {
+                "type": "array",
+                "items": { "type": "string", "minLength": 1 }
+              },
+              "message": { "type": "string", "minLength": 1 }
+            }
+          },
+          "description": "Optional advisory decision co-amendment prompts emitted by companion SDID plugins when a DEC-*.md changes without touching linked CAP-*.md or companion -REF.md docs."
         },
         "violations": {
           "type": "array",
