@@ -1496,6 +1496,119 @@ class TestReviewPackMonorepoMutationEvalAndCli(unittest.TestCase):
                 self.assertIn(f"plugins.sdid.{section}", str(ctx.exception))
                 self.assertIn(".agents/sdid.json", str(ctx.exception))
 
+    def test_pillar_design_co_amendment_prompts_and_hotspot_schema_live_sdid(self) -> None:
+        from rule0._review_render import FALLBACK_REVIEW_RECEIPT_SCHEMA
+
+        with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as out_td:
+            root = Path(td).resolve()
+            ext_dir = Path(out_td).resolve()
+            _setup_profile_a_repo(root)
+
+            # Add companion reference docs on main so live rule0-sdid emits both untouched_capabilities
+            # and untouched_companion_refs plus a decision_co_amendment_check hotspot (#328).
+            refs_dir = root / "spec" / "references"
+            refs_dir.mkdir(parents=True, exist_ok=True)
+            (refs_dir / "DEC-001-REF.md").write_text("# DEC-001 Quick Reference\n", encoding="utf-8")
+            (refs_dir / "CAP-001-REF.md").write_text("# CAP-001 Quick Reference\n", encoding="utf-8")
+            _commit_all(root, "docs(spec): add companion reference docs on main")
+
+            _git(root, "checkout", "-b", "feat/dec-co-amendment-prompt")
+            dec_path = root / "spec" / "decisions" / "DEC-001.md"
+            dec_text = dec_path.read_text(encoding="utf-8")
+            dec_path.write_text(
+                dec_text + "\n## Editorial Hygiene Amendments\n\n- Clarified quota clamping rationale.\n",
+                encoding="utf-8",
+            )
+            self.assertTrue(spec.compile_index(root)["ok"])
+            _commit_all(root, "docs(spec): amend DEC-001 without touching linked CAP or REF docs")
+
+            rec = review_pack.build_review_receipt(root, base_ref="main")
+            self.assertEqual(review_pack.validate_review_receipt_schema(rec), [])
+            self.assertEqual(review_pack.validate_review_receipt_schema(rec, schema=CANONICAL_SCHEMA), [])
+            self.assertEqual(
+                review_pack.validate_review_receipt_schema(rec, schema=FALLBACK_REVIEW_RECEIPT_SCHEMA),
+                [],
+            )
+
+            prompts = rec["pillar_design"].get("co_amendment_prompts")
+            self.assertIsInstance(prompts, list)
+            self.assertEqual(len(prompts), 1, prompts)
+            prompt0 = prompts[0]
+            self.assertEqual(prompt0["decision_id"], "DEC-001")
+            self.assertEqual(prompt0["decision_path"], "spec/decisions/DEC-001.md")
+            self.assertEqual(
+                [c["id"] for c in prompt0["untouched_capabilities"]],
+                ["CAP-001", "CAP-002"],
+            )
+            self.assertIn("spec/references/DEC-001-REF.md", prompt0["untouched_companion_refs"])
+            self.assertIn("spec/references/CAP-001-REF.md", prompt0["untouched_companion_refs"])
+            self.assertTrue(prompt0["message"])
+
+            co_hotspots = [
+                h for h in rec["attention_hotspots"] if h["kind"] == "decision_co_amendment_check"
+            ]
+            self.assertEqual(len(co_hotspots), 1, rec["attention_hotspots"])
+            self.assertEqual(co_hotspots[0]["path"], "spec/decisions/DEC-001.md")
+            self.assertEqual(co_hotspots[0]["symbol"], "DEC-001")
+
+            md = review_pack.render_review_receipt_markdown(rec)
+            self.assertIn("co_amendment_prompts=`1`", md)
+            self.assertIn("Decision Co-Amendment Prompts (Advisory)", md)
+            self.assertIn("`decision_co_amendment_check`", md)
+
+            rec_path = ext_dir / "co_amend_receipt.md"
+            rec_path.write_text(md, encoding="utf-8")
+            ver_ok = review_pack.verify_review_receipt(root, receipt_path=rec_path)
+            self.assertTrue(ver_ok["ok"], ver_ok["errors"])
+
+            # Tampering co_amendment_prompts (even with recomputed receipt_sha256) fails closed
+            tampered = json.loads(json.dumps(rec))
+            tampered["pillar_design"]["co_amendment_prompts"] = []
+            tampered["receipt_sha256"] = review_pack.compute_receipt_sha256(tampered)
+            tampered_path = ext_dir / "tampered_co_amend.json"
+            tampered_path.write_text(json.dumps(tampered), encoding="utf-8")
+            ver_bad = review_pack.verify_review_receipt(root, receipt_path=tampered_path)
+            self.assertFalse(ver_bad["ok"])
+            self.assertTrue(
+                any("pillar_design.co_amendment_prompts" in err for err in ver_bad["errors"]),
+                ver_bad["errors"],
+            )
+
+            # Negative schema checks against both canonical and embedded fallback schemas
+            for bad_prompts in (
+                [{**prompt0, "extra_key": True}],
+                [{k: v for k, v in prompt0.items() if k != "message"}],
+                [{**prompt0, "decision_id": ""}],
+                [{**prompt0, "untouched_capabilities": [{"id": "CAP-001"}]}],
+                [{**prompt0, "untouched_capabilities": [{"id": "CAP-001", "path": "spec/capabilities/CAP-001.md", "extra": 1}]}],
+                [{**prompt0, "untouched_companion_refs": [""]}],
+            ):
+                bad_rec = json.loads(json.dumps(rec))
+                bad_rec["pillar_design"]["co_amendment_prompts"] = bad_prompts
+                self.assertTrue(
+                    review_pack.validate_review_receipt_schema(bad_rec, schema=CANONICAL_SCHEMA),
+                    f"expected canonical schema error for {bad_prompts}",
+                )
+                self.assertTrue(
+                    review_pack.validate_review_receipt_schema(bad_rec, schema=FALLBACK_REVIEW_RECEIPT_SCHEMA),
+                    f"expected fallback schema error for {bad_prompts}",
+                )
+
+            bad_hs_rec = json.loads(json.dumps(rec))
+            bad_hs_rec["attention_hotspots"].append(
+                {
+                    "kind": "unknown_co_amendment_kind",
+                    "path": "spec/decisions/DEC-001.md",
+                    "line": 1,
+                    "symbol": "DEC-001",
+                    "detail": "invalid kind",
+                }
+            )
+            self.assertTrue(review_pack.validate_review_receipt_schema(bad_hs_rec, schema=CANONICAL_SCHEMA))
+            self.assertTrue(
+                review_pack.validate_review_receipt_schema(bad_hs_rec, schema=FALLBACK_REVIEW_RECEIPT_SCHEMA)
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
