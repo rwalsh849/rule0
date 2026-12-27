@@ -5,7 +5,8 @@
 #   `needs-design-and-approval`, `integrated:train`) mechanically synchronized on GitHub
 #   even when a developer or agent opens a PR or merges from the Web UI or a hookless host:
 #   1. On non-fork `pull_request` (`opened`, `reopened`, `edited`, `synchronize`):
-#      - Parses referenced `#<N>` issues from PR title/body (passed strictly via `env:`).
+#      - Parses referenced `#<N>` issues from PR title/body read directly from `$GITHUB_EVENT_PATH`
+#        (avoiding Linux `MAX_ARG_STRLEN` / `E2BIG` when PR bodies exceed 128 KiB).
 #      - Fails closed if any referenced open issue carries `blocked` or `needs-decision`.
 #      - Idempotently applies `pr-open:local` (or `pr-open:remote` when on a remote lane)
 #        and strips `in-progress:*` and `needs-design-and-approval`.
@@ -33,7 +34,7 @@
 #       uses: ./.github/workflows/rule0-issue-lifecycle.yml
 #       with:
 #         poweruser_path: "" # or ".poweruser" if mounted as a submodule
-#         poweruser_ref: "v0.1.0"
+#         poweruser_ref: "v0.2.3" # rule0-version-exempt (rule0-poweruser pin)
 name: Rule 0 Issue Lifecycle Guard
 
 on:
@@ -61,7 +62,7 @@ on:
       poweruser_ref:
         description: "Pinned rule0-poweruser git tag or commit SHA to install via pip when no submodule is present"
         required: false
-        default: "v0.1.0" # rule0-version-exempt (rule0-poweruser pin)
+        default: "v0.2.3" # rule0-version-exempt (rule0-poweruser pin)
         type: string
       python_version:
         description: "Python version (>= 3.12)"
@@ -121,8 +122,6 @@ jobs:
           POWERUSER_DIR: ${{ inputs.poweruser_path }}
           POWERUSER_DIR_IS_SET: ${{ inputs.poweruser_path != null }}
           POWERUSER_REF: ${{ inputs.poweruser_ref }}
-          PR_TITLE: ${{ github.event.pull_request.title }}
-          PR_BODY: ${{ github.event.pull_request.body }}
           PR_OPEN_LABEL: ${{ inputs.pr_open_label }}
           REMOTE_PR_OPEN_LABEL: ${{ inputs.remote_pr_open_label }}
           GITHUB_REPO: ${{ github.repository }}
@@ -130,9 +129,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          POWERUSER_REF="${POWERUSER_REF:-v0.1.0}"
+          POWERUSER_REF="${POWERUSER_REF:-v0.2.3}"
           PR_OPEN_LABEL="${PR_OPEN_LABEL:-pr-open:local}"
           REMOTE_PR_OPEN_LABEL="${REMOTE_PR_OPEN_LABEL:-pr-open:remote}"
+          if [ -z "${GITHUB_EVENT_PATH:-}" ] || [ -L "$GITHUB_EVENT_PATH" ] || [ ! -f "$GITHUB_EVENT_PATH" ]; then
+            echo "ERROR: GITHUB_EVENT_PATH is unset, missing, not a regular file, or a symlink." >&2
+            exit 1
+          fi
           if [ "${POWERUSER_DIR_IS_SET:-false}" != "true" ] && [ -z "${POWERUSER_DIR:-}" ]; then
             if [ -e ".poweruser" ] || { [ -f .gitmodules ] && git config -f .gitmodules --get-regexp '^submodule\..*\.path$' 2>/dev/null | awk '{print $2}' | grep -Fxq -- ".poweruser"; }; then
               POWERUSER_DIR=".poweruser"
@@ -160,6 +163,7 @@ jobs:
             --repo-dir . \
             --no-hydrate-blocked-by \
             sync-pr-issues \
+            --github-event-path "$GITHUB_EVENT_PATH" \
             --pr-open-label "$PR_OPEN_LABEL" \
             --remote-pr-open-label "$REMOTE_PR_OPEN_LABEL"
 
@@ -191,7 +195,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          POWERUSER_REF="${POWERUSER_REF:-v0.1.0}"
+          POWERUSER_REF="${POWERUSER_REF:-v0.2.3}"
           if [ "${POWERUSER_DIR_IS_SET:-false}" != "true" ] && [ -z "${POWERUSER_DIR:-}" ]; then
             if [ -e ".poweruser" ] || { [ -f .gitmodules ] && git config -f .gitmodules --get-regexp '^submodule\..*\.path$' 2>/dev/null | awk '{print $2}' | grep -Fxq -- ".poweruser"; }; then
               POWERUSER_DIR=".poweruser"

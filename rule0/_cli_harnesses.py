@@ -5,11 +5,12 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import shlex
 import stat
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from rule0._cli_verify import run_git
-from rule0.config import load_config
+from rule0.config import DEFAULT_VENV_CANDIDATES, load_config
 
 MANAGED_HOOK_MARKER = "# rule0-managed-hook:"
 MANAGED_ADAPTER_MARKER = "rule0-managed-adapter:"
@@ -22,7 +23,89 @@ ANTIGRAVITY_RULE_RELPATH = ".agents/rules/rule0.md"
 ANTIGRAVITY_HOOKS_RELPATH = ".agents/hooks.json"
 ANTIGRAVITY_GUARD_HOOK_KEY = "rule0-anti-hack-guard"
 CLAUDE_GUARD_HOOK_COMMAND = "rule0 guard --repo-root ."
-ANTIGRAVITY_GUARD_HOOK_COMMAND = "rule0 guard --repo-root ."
+_ANTIGRAVITY_MANAGED_CMD_PREFIX = "ROOT=$(git rev-parse --show-toplevel 2>/dev/null"
+_ANTIGRAVITY_LEGACY_DEFAULT_COMMANDS = frozenset(
+    {
+        "rule0 guard --repo-root .",
+        "rule0-guard --repo-root .",
+    }
+)
+
+
+def _normalize_venv_candidates(venv_candidates: Optional[Sequence[str]]) -> Tuple[str, ...]:
+    raw_seq = DEFAULT_VENV_CANDIDATES if venv_candidates is None else venv_candidates
+    if isinstance(raw_seq, (str, bytes)):
+        raise ValueError(f"venv_candidates must be a sequence of strings, not {type(raw_seq).__name__}")
+    normalized: List[str] = []
+    seen: set[str] = set()
+    for raw in raw_seq:
+        if not isinstance(raw, str):
+            raise ValueError(f"venv_candidates entries must be strings, got {type(raw).__name__}")
+        if any(ch in raw for ch in ("\n", "\r", "\x00")):
+            raise ValueError(f"Invalid control character in venv_candidates entry: {raw!r}")
+        cleaned = raw.strip().replace("\\", "/")
+        if not cleaned:
+            continue
+        while cleaned.startswith("./"):
+            cleaned = cleaned[2:]
+        cleaned = cleaned.rstrip("/")
+        if not cleaned:
+            continue
+        if cleaned not in seen:
+            seen.add(cleaned)
+            normalized.append(cleaned)
+    return tuple(normalized)
+
+
+def build_antigravity_guard_command(
+    venv_candidates: Optional[Sequence[str]] = None,
+) -> str:
+    """Build a POSIX `sh` command for `.agents/hooks.json` resolving repo root & `.venv`/worktree `rule0`."""
+    venvs = _normalize_venv_candidates(venv_candidates)
+    parts: List[str] = [
+        'ROOT=$(git rev-parse --show-toplevel 2>/dev/null || true)',
+        'if [ -z "$ROOT" ]; then case "$(pwd)" in */.agents) ROOT=$(CDPATH= cd .. && pwd) ;; *) ROOT=$(pwd) ;; esac; fi',
+        'COMMON_ROOT=""',
+        'COMMON_DIR=$(git -C "$ROOT" rev-parse --git-common-dir 2>/dev/null || true)',
+        (
+            'if [ -n "$COMMON_DIR" ]; then '
+            'case "$COMMON_DIR" in /*|[A-Za-z]:/*|[A-Za-z]:\\\\*) COMMON_GIT="$COMMON_DIR" ;; *) COMMON_GIT="$ROOT/$COMMON_DIR" ;; esac; '
+            'if [ -d "$COMMON_GIT" ]; then '
+            'COMMON_ROOT=$(CDPATH= cd -- "$COMMON_GIT/.." 2>/dev/null && pwd -P || true); '
+            "fi; fi"
+        ),
+    ]
+    if venvs:
+        quoted_venvs = " ".join(shlex.quote(v) for v in venvs)
+        parts.append(
+            f'for base in "$ROOT" "$COMMON_ROOT"; do [ -n "$base" ] || continue; '
+            f"for v in {quoted_venvs}; do "
+            'case "$v" in /*|[A-Za-z]:/*) p="$v" ;; *) p="$base/$v" ;; esac; '
+            'for b in "$p/bin/rule0" "$p/Scripts/rule0.exe"; do '
+            'if [ -f "$b" ] && [ -x "$b" ]; then exec "$b" guard --repo-root "$ROOT"; fi; '
+            "done; done; done"
+        )
+    parts.append('if command -v rule0 >/dev/null 2>&1; then exec rule0 guard --repo-root "$ROOT"; fi')
+    parts.append(
+        'for b in "${HOME:+$HOME/.local/bin/rule0}" "/opt/homebrew/bin/rule0" "/usr/local/bin/rule0"; do '
+        'if [ -n "$b" ] && [ -f "$b" ] && [ -x "$b" ]; then exec "$b" guard --repo-root "$ROOT"; fi; '
+        "done"
+    )
+    if venvs:
+        quoted_venvs = " ".join(shlex.quote(v) for v in venvs)
+        parts.append(
+            f'for base in "$ROOT" "$COMMON_ROOT"; do [ -n "$base" ] || continue; '
+            f"for v in {quoted_venvs}; do "
+            'case "$v" in /*|[A-Za-z]:/*) p="$v" ;; *) p="$base/$v" ;; esac; '
+            'for py in "$p/bin/python" "$p/Scripts/python.exe"; do '
+            'if [ -f "$py" ] && [ -x "$py" ]; then exec "$py" -m rule0.cli guard --repo-root "$ROOT"; fi; '
+            "done; done; done"
+        )
+    parts.append('exec rule0 guard --repo-root "$ROOT"')
+    return "; ".join(parts)
+
+
+ANTIGRAVITY_GUARD_HOOK_COMMAND = build_antigravity_guard_command()
 ANTIGRAVITY_PRE_EDIT_MATCHERS: Tuple[str, ...] = (
     "edit_file",
     "write_file",
@@ -236,6 +319,13 @@ def merge_claude_settings(
     return merged
 
 
+def _is_managed_antigravity_guard_command(cmd: str) -> bool:
+    stripped = cmd.strip()
+    if stripped in _ANTIGRAVITY_LEGACY_DEFAULT_COMMANDS:
+        return True
+    return stripped.startswith(_ANTIGRAVITY_MANAGED_CMD_PREFIX) and "rule0 guard --repo-root" in stripped
+
+
 def _is_antigravity_guard_hook_item(item: Any, *, managed_command: str) -> bool:
     if not isinstance(item, dict) or item.get("type") != "command":
         return False
@@ -244,6 +334,16 @@ def _is_antigravity_guard_hook_item(item: Any, *, managed_command: str) -> bool:
         return False
     return (
         cmd == managed_command
+        or _is_managed_antigravity_guard_command(cmd)
+        or "rule0 guard" in cmd
+        or "rule0-guard" in cmd
+        or "rule0/guard.py" in cmd
+    )
+
+
+def _is_recognized_antigravity_guard_command(cmd: str) -> bool:
+    return (
+        _is_managed_antigravity_guard_command(cmd)
         or "rule0 guard" in cmd
         or "rule0-guard" in cmd
         or "rule0/guard.py" in cmd
@@ -251,13 +351,17 @@ def _is_antigravity_guard_hook_item(item: Any, *, managed_command: str) -> bool:
 
 
 def _extract_existing_antigravity_guard_command(guard_group: Dict[str, Any]) -> Optional[str]:
+    candidates: List[str] = []
     pre_entries = guard_group.get("PreToolUse")
     if isinstance(pre_entries, list):
         for target_first in (True, False):
             for entry in pre_entries:
                 if not isinstance(entry, dict):
                     continue
-                if target_first and entry.get("matcher") != "run_command":
+                matcher = entry.get("matcher")
+                if target_first and matcher != "run_command":
+                    continue
+                if not target_first and (matcher == "run_command" or matcher not in _ANTIGRAVITY_MANAGED_MATCHERS):
                     continue
                 hooks = entry.get("hooks")
                 if not isinstance(hooks, list):
@@ -266,7 +370,7 @@ def _extract_existing_antigravity_guard_command(guard_group: Dict[str, Any]) -> 
                     if isinstance(item, dict) and item.get("type") == "command":
                         cmd = item.get("command")
                         if isinstance(cmd, str) and cmd.strip():
-                            return cmd
+                            candidates.append(cmd)
     for event_name in ("PreInvocation", "Stop"):
         entries = guard_group.get(event_name)
         if isinstance(entries, list):
@@ -274,8 +378,11 @@ def _extract_existing_antigravity_guard_command(guard_group: Dict[str, Any]) -> 
                 if isinstance(item, dict) and item.get("type") == "command":
                     cmd = item.get("command")
                     if isinstance(cmd, str) and cmd.strip():
-                        return cmd
-    return None
+                        candidates.append(cmd)
+    for cmd in candidates:
+        if _is_recognized_antigravity_guard_command(cmd):
+            return cmd
+    return candidates[0] if candidates else None
 
 
 def build_antigravity_hook_entries(
@@ -346,11 +453,21 @@ def merge_antigravity_hooks(
     *,
     include_pre_edit: bool = False,
     include_pre_read: bool = False,
+    venv_candidates: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
     merged: Dict[str, Any] = dict(existing)
     existing_group_raw = existing.get(ANTIGRAVITY_GUARD_HOOK_KEY)
     group_obj: Dict[str, Any] = dict(existing_group_raw) if isinstance(existing_group_raw, dict) else {}
-    eff_command = _extract_existing_antigravity_guard_command(group_obj) or ANTIGRAVITY_GUARD_HOOK_COMMAND
+    default_command = (
+        ANTIGRAVITY_GUARD_HOOK_COMMAND
+        if venv_candidates is None
+        else build_antigravity_guard_command(venv_candidates=venv_candidates)
+    )
+    existing_command = _extract_existing_antigravity_guard_command(group_obj)
+    if existing_command is not None and not _is_managed_antigravity_guard_command(existing_command):
+        eff_command = existing_command
+    else:
+        eff_command = default_command
     desired = build_antigravity_hook_entries(
         command=eff_command,
         include_pre_edit=include_pre_edit,
@@ -359,10 +476,22 @@ def merge_antigravity_hooks(
 
     for simple_event in ("PreInvocation", "Stop"):
         current_items = list(group_obj.get(simple_event, []))
-        has_guard = any(_is_antigravity_guard_hook_item(item, managed_command=eff_command) for item in current_items)
-        if not has_guard:
-            current_items.extend(desired[simple_event])
-        group_obj[simple_event] = current_items
+        new_items: List[Any] = []
+        replaced_simple = False
+        for item in current_items:
+            if _is_antigravity_guard_hook_item(item, managed_command=eff_command):
+                if not replaced_simple:
+                    item_cmd = item.get("command") if isinstance(item, dict) else None
+                    if isinstance(item_cmd, str) and _is_managed_antigravity_guard_command(item_cmd):
+                        new_items.extend(desired[simple_event])
+                    else:
+                        new_items.append(item)
+                    replaced_simple = True
+            else:
+                new_items.append(item)
+        if not replaced_simple:
+            new_items.extend(desired[simple_event])
+        group_obj[simple_event] = new_items
 
     current_pre = list(group_obj.get("PreToolUse", []))
     new_pre: List[Any] = []
@@ -557,6 +686,7 @@ def apply_harnesses(
             existing_agy,
             include_pre_edit=include_pre_edit,
             include_pre_read=include_pre_read,
+            venv_candidates=cfg_loaded.venv_candidates if cfg_loaded is not None else None,
         )
         _atomic_write_text(hooks_path, json.dumps(merged_agy, indent=2) + "\n")
         written.append(ANTIGRAVITY_HOOKS_RELPATH)

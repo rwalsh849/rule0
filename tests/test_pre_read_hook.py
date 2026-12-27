@@ -5,17 +5,22 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import io
 import json
+import os
 from pathlib import Path
+import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr
 
 from rule0 import cli
 from rule0._cli_harnesses import (
+    ANTIGRAVITY_GUARD_HOOK_COMMAND,
     ANTIGRAVITY_GUARD_HOOK_KEY,
     ANTIGRAVITY_PRE_EDIT_MATCHERS,
     ANTIGRAVITY_PRE_READ_MATCHERS,
+    build_antigravity_guard_command,
     build_antigravity_hook_entries,
     build_claude_hook_entries,
     merge_antigravity_hooks,
@@ -436,6 +441,280 @@ class TestPreReadHookAndSpecGapTelemetry(unittest.TestCase):
                 rc_bad = cli.main(["sync", "--repo-root", str(root), "--skip-hooks"])
             self.assertEqual(rc_bad, 1)
             self.assertIn(".agents/hooks.json", err_buf.getvalue())
+
+
+class TestAntigravityHooksVenvAndRootResolution(unittest.TestCase):
+    def test_command_builder_validation_quoting_and_legacy_upgrade(self) -> None:
+        self.assertIn("rule0 guard --repo-root", ANTIGRAVITY_GUARD_HOOK_COMMAND)
+        self.assertIn("--show-toplevel", ANTIGRAVITY_GUARD_HOOK_COMMAND)
+        self.assertIn("--git-common-dir", ANTIGRAVITY_GUARD_HOOK_COMMAND)
+
+        # Fail closed on bare str/bytes, non-string, or control-character (including leading/trailing) venv_candidates
+        with self.assertRaises(ValueError):
+            build_antigravity_guard_command(".venv")
+        with self.assertRaises(ValueError):
+            build_antigravity_guard_command(b".venv")  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            build_antigravity_guard_command([123])  # type: ignore[list-item]
+        for bad_venv in (".venv\nrm -rf /", ".venv\n", "\n.venv", ".venv\rbad", "\r\n", ".venv\x00bad"):
+            with self.assertRaises(ValueError):
+                build_antigravity_guard_command([bad_venv])
+
+        # Empty venv_candidates and shell metacharacters / spaces emit valid POSIX sh without injection
+        empty_cmd = build_antigravity_guard_command([])
+        tricky_cmd = build_antigravity_guard_command(["./my venv/", "dir;echo_pwn"])
+        self.assertIn("'my venv'", tricky_cmd)
+        self.assertIn("'dir;echo_pwn'", tricky_cmd)
+        if os.name != "nt":
+            for cmd in (ANTIGRAVITY_GUARD_HOOK_COMMAND, empty_cmd, tricky_cmd):
+                syn = subprocess.run(["sh", "-n", "-c", cmd], capture_output=True, text=True, check=False, timeout=5.0)
+                self.assertEqual(syn.returncode, 0, syn.stderr)
+
+        # Legacy bare "rule0 guard --repo-root ." upgrades cleanly across PreInvocation/PreToolUse/Stop
+        # while preserving unrelated groups and non-guard sibling hooks.
+        legacy_hooks = {
+            "other-group": {"Stop": [{"type": "command", "command": "echo keep-group"}]},
+            ANTIGRAVITY_GUARD_HOOK_KEY: {
+                "PreInvocation": [
+                    {"type": "command", "command": "echo sibling-pre"},
+                    {"type": "command", "command": "rule0 guard --repo-root .", "timeout": 10},
+                ],
+                "PreToolUse": [
+                    {
+                        "matcher": "custom_tool",
+                        "hooks": [{"type": "command", "command": "echo custom-first"}],
+                    },
+                    {
+                        "matcher": "run_command",
+                        "hooks": [
+                            {"type": "command", "command": "echo audit-sibling-before-guard"},
+                            {"type": "command", "command": "rule0 guard --repo-root .", "timeout": 30},
+                        ],
+                    },
+                ],
+                "Stop": [
+                    {"type": "command", "command": "rule0 guard --repo-root .", "timeout": 25},
+                    {"type": "command", "command": "echo sibling-stop"},
+                ],
+            },
+        }
+        upgraded = merge_antigravity_hooks(legacy_hooks, venv_candidates=[".custom_venv"])
+        expected_cmd = build_antigravity_guard_command([".custom_venv"])
+        self.assertIn("other-group", upgraded)
+        grp = upgraded[ANTIGRAVITY_GUARD_HOOK_KEY]
+        self.assertEqual([h["command"] for h in grp["PreInvocation"]], ["echo sibling-pre", expected_cmd])
+        self.assertEqual(grp["PreToolUse"][0]["matcher"], "custom_tool")
+        self.assertEqual(grp["PreToolUse"][1]["hooks"][0]["command"], "echo audit-sibling-before-guard")
+        self.assertEqual(grp["PreToolUse"][2]["hooks"][0]["command"], expected_cmd)
+        self.assertEqual([h["command"] for h in grp["Stop"]], [expected_cmd, "echo sibling-stop"])
+
+        # Re-merging with updated venv_candidates refreshes the managed command cleanly
+        refreshed = merge_antigravity_hooks(upgraded, venv_candidates=[".venv_two"])
+        expected_cmd2 = build_antigravity_guard_command([".venv_two"])
+        self.assertEqual(refreshed[ANTIGRAVITY_GUARD_HOOK_KEY]["PreInvocation"][1]["command"], expected_cmd2)
+        self.assertEqual(refreshed[ANTIGRAVITY_GUARD_HOOK_KEY]["PreToolUse"][2]["hooks"][0]["command"], expected_cmd2)
+        self.assertEqual(refreshed[ANTIGRAVITY_GUARD_HOOK_KEY]["Stop"][0]["command"], expected_cmd2)
+
+        # Idempotent when re-merged with unchanged venv_candidates
+        self.assertEqual(merge_antigravity_hooks(refreshed, venv_candidates=[".venv_two"]), refreshed)
+
+    def test_profile_a_venv_only_from_agents_cwd_enforces_gates_without_polluting_agents_dir(self) -> None:
+        repo_pkg_root = Path(__file__).resolve().parent.parent
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            (root / "src").mkdir()
+            (root / "src" / "app.py").write_text("VALUE = 1\n", encoding="utf-8")
+            _init_repo(root)
+            _git(root, "checkout", "-b", "integrate/train")
+            _git(root, "add", "src/app.py")
+            _git(root, "commit", "-m", "chore: init")
+
+            rc_init = cli.main(["init", "--repo-root", str(root), "--level", "1", "--harness", "antigravity", "--skip-hooks"])
+            self.assertEqual(rc_init, 0)
+            hooks_path = root / ".agents" / "hooks.json"
+            first_text = hooks_path.read_text(encoding="utf-8")
+
+            # Repeated sync is strictly idempotent
+            rc_sync = cli.main(["sync", "--repo-root", str(root), "--harness", "antigravity", "--skip-hooks"])
+            self.assertEqual(rc_sync, 0)
+            self.assertEqual(hooks_path.read_text(encoding="utf-8"), first_text)
+
+            hooks_data = json.loads(first_text)
+            cmd = hooks_data[ANTIGRAVITY_GUARD_HOOK_KEY]["PreToolUse"][0]["hooks"][0]["command"]
+            self.assertIn("rule0 guard", cmd)
+            self.assertEqual(hooks_data[ANTIGRAVITY_GUARD_HOOK_KEY]["PreInvocation"][0]["command"], cmd)
+            self.assertEqual(hooks_data[ANTIGRAVITY_GUARD_HOOK_KEY]["Stop"][0]["command"], cmd)
+
+            if os.name == "nt":
+                return
+
+            # Install a real .venv/bin/rule0 wrapper invoking this checkout's rule0.cli (no global PATH needed)
+            venv_rule0 = root / ".venv" / "bin" / "rule0"
+            venv_rule0.parent.mkdir(parents=True)
+            venv_rule0.write_text(
+                f"#!/bin/sh\nPYTHONPATH={shlex.quote(str(repo_pkg_root))} exec {shlex.quote(sys.executable)} -m rule0.cli \"$@\"\n",
+                encoding="utf-8",
+            )
+            venv_rule0.chmod(0o755)
+
+            # 1. PreInvocation from cwd=.agents/ under minimal PATH exits 0, returns valid JSON,
+            #    and does NOT write transient baseline files into .agents/.
+            pre_inv_payload = json.dumps(
+                {
+                    "hookEventName": "PreInvocation",
+                    "conversationId": "conv-317-profile-a",
+                    "invocationNum": 0,
+                }
+            )
+            proc_inv = subprocess.run(
+                ["sh", "-c", cmd],
+                cwd=root / ".agents",
+                env={"PATH": "/usr/bin:/bin", "RULE0_DISABLE_TELEMETRY": "1"},
+                input=pre_inv_payload,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10.0,
+            )
+            self.assertEqual(proc_inv.returncode, 0, proc_inv.stderr)
+            self.assertEqual(json.loads(proc_inv.stdout), {})
+            self.assertFalse((root / ".agents" / ".rule0_turn_baseline.json").exists())
+            self.assertFalse((root / ".agents" / "rule0_turn_baseline.json").exists())
+            self.assertTrue((root / ".git" / "rule0_turn_baseline.json").is_file())
+
+            # 2. PreToolUse from cwd=.agents/ enforces [PR Integration Gate] on integrate/train
+            pre_tool_payload = json.dumps(
+                {
+                    "hookEventName": "PreToolUse",
+                    "toolCall": {"name": "run_command", "args": {"CommandLine": "gh pr merge --squash"}},
+                }
+            )
+            proc_tool = subprocess.run(
+                ["sh", "-c", cmd],
+                cwd=root / ".agents",
+                env={"PATH": "/usr/bin:/bin", "RULE0_DISABLE_TELEMETRY": "1"},
+                input=pre_tool_payload,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10.0,
+            )
+            self.assertEqual(proc_tool.returncode, 0, proc_tool.stderr)
+            resp = json.loads(proc_tool.stdout)
+            self.assertEqual(resp["decision"], "deny")
+            self.assertIn("[PR Integration Gate]", resp["reason"])
+
+    def test_profile_b_linked_worktree_and_non_git_agents_cwd_resolution(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td).resolve()
+            primary = base / "primary monorepo"
+            wt_dir = base / "worktrees" / "feat 317"
+            primary.mkdir(parents=True)
+            wt_dir.parent.mkdir(parents=True)
+            (primary / "backend" / "app").mkdir(parents=True)
+            (primary / "frontend" / "src").mkdir(parents=True)
+            (primary / "backend" / "app" / "main.py").write_text("X = 1\n", encoding="utf-8")
+            _init_repo(primary)
+            _git(primary, "add", "backend/app/main.py")
+            _git(primary, "commit", "-m", "chore: init")
+            _git(primary, "worktree", "add", "-b", "feat/wt-317", str(wt_dir))
+
+            rc_init = cli.main(
+                ["init", "--repo-root", str(wt_dir), "--level", "2", "--harness", "antigravity", "--skip-hooks"]
+            )
+            self.assertEqual(rc_init, 0)
+
+            # Customize venv_candidates in .agents/rule0.json and sync -> hooks command probes custom candidate
+            cfg_path = wt_dir / ".agents" / "rule0.json"
+            cfg_data = json.loads(cfg_path.read_text(encoding="utf-8"))
+            cfg_data["venv_candidates"] = [".custom_venv", "backend/.venv"]
+            cfg_path.write_text(json.dumps(cfg_data, indent=2) + "\n", encoding="utf-8")
+            rc_sync = cli.main(["sync", "--repo-root", str(wt_dir), "--harness", "antigravity", "--skip-hooks"])
+            self.assertEqual(rc_sync, 0)
+
+            hooks_data = json.loads((wt_dir / ".agents" / "hooks.json").read_text(encoding="utf-8"))
+            cmd = hooks_data[ANTIGRAVITY_GUARD_HOOK_KEY]["PreToolUse"][0]["hooks"][0]["command"]
+            self.assertIn(".custom_venv", cmd)
+            self.assertIn("backend/.venv", cmd)
+
+            if os.name == "nt":
+                return
+
+            # 1. Primary repo backend/.venv/bin/rule0 is resolved from linked worktree's .agents/ cwd
+            prim_rule0 = primary / "backend" / ".venv" / "bin" / "rule0"
+            prim_rule0.parent.mkdir(parents=True)
+            prim_rule0.write_text('#!/bin/sh\nprintf "primary-rule0:%s\\n" "$*"\n', encoding="utf-8")
+            prim_rule0.chmod(0o755)
+
+            proc_prim = subprocess.run(
+                ["sh", "-c", cmd],
+                cwd=wt_dir / ".agents",
+                env={"PATH": "/usr/bin:/bin"},
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10.0,
+            )
+            self.assertEqual(proc_prim.returncode, 0, proc_prim.stderr)
+            self.assertEqual(proc_prim.stdout.strip(), f"primary-rule0:guard --repo-root {wt_dir}")
+
+            # 2. Worktree-local .custom_venv/bin/rule0 takes precedence over primary repo's backend/.venv/bin/rule0
+            wt_rule0 = wt_dir / ".custom_venv" / "bin" / "rule0"
+            wt_rule0.parent.mkdir(parents=True)
+            wt_rule0.write_text('#!/bin/sh\nprintf "wt-custom-rule0:%s\\n" "$*"\n', encoding="utf-8")
+            wt_rule0.chmod(0o755)
+
+            proc_wt = subprocess.run(
+                ["sh", "-c", cmd],
+                cwd=wt_dir / ".agents",
+                env={"PATH": "/usr/bin:/bin"},
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10.0,
+            )
+            self.assertEqual(proc_wt.returncode, 0, proc_wt.stderr)
+            self.assertEqual(proc_wt.stdout.strip(), f"wt-custom-rule0:guard --repo-root {wt_dir}")
+
+            # 3. Removing both rule0 binaries falls back to primary backend/.venv/bin/python -m rule0.cli
+            wt_rule0.unlink()
+            prim_rule0.unlink()
+            prim_py = primary / "backend" / ".venv" / "bin" / "python"
+            prim_py.write_text('#!/bin/sh\nprintf "primary-py:%s\\n" "$*"\n', encoding="utf-8")
+            prim_py.chmod(0o755)
+
+            proc_py = subprocess.run(
+                ["sh", "-c", cmd],
+                cwd=wt_dir / ".agents",
+                env={"PATH": "/usr/bin:/bin"},
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10.0,
+            )
+            self.assertEqual(proc_py.returncode, 0, proc_py.stderr)
+            self.assertEqual(proc_py.stdout.strip(), f"primary-py:-m rule0.cli guard --repo-root {wt_dir}")
+
+        # 4. Non-git directory fallback from cwd=.agents/ resolves parent directory as --repo-root
+        with tempfile.TemporaryDirectory() as td:
+            nongit = Path(td).resolve()
+            (nongit / ".agents").mkdir()
+            ng_rule0 = nongit / ".venv" / "bin" / "rule0"
+            ng_rule0.parent.mkdir(parents=True)
+            ng_rule0.write_text('#!/bin/sh\nprintf "nongit-rule0:%s\\n" "$*"\n', encoding="utf-8")
+            ng_rule0.chmod(0o755)
+
+            proc_ng = subprocess.run(
+                ["sh", "-c", ANTIGRAVITY_GUARD_HOOK_COMMAND],
+                cwd=nongit / ".agents",
+                env={"PATH": "/usr/bin:/bin"},
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10.0,
+            )
+            self.assertEqual(proc_ng.returncode, 0, proc_ng.stderr)
+            self.assertEqual(proc_ng.stdout.strip(), f"nongit-rule0:guard --repo-root {nongit}")
 
 
 if __name__ == "__main__":
