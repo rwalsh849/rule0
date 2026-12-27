@@ -2,6 +2,26 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
+## 2.3.0 (2026-12-26)
+
+Minor feature release pinning canonical `git diff` settings in `compute_commit_range_diff_sha256` (`#311`), adding an opt-in, default-off, strictly non-blocking `PreToolUse` read-tool observability seam + `rule0 stats` spec-gap telemetry summary (`#310`, paired with `rule0-sdid v0.11.0`), and hardening all Pre-Release Zero-Context Cold Audit findings.
+
+### Fixed
+- **Canonical Environment-Invariant `diff_sha256` (`rule0/_review_pillars.py`, `spec/capabilities/CAP-009.md`, `tests/test_pre_merge_cold_audit.py` — PR #312, closes #311):**
+  - Pinned `-c core.quotepath=false -c color.ui=false -c color.diff=false -c diff.algorithm=myers -c diff.mnemonicPrefix=false -c diff.noprefix=false -c diff.renames=false -c diff.indentHeuristic=true` and `-O <devnull> --no-color --no-ext-diff --no-textconv --full-index --no-renames --submodule=short --inter-hunk-context=0 --binary -U3` inside `compute_commit_range_diff_sha256()` so cold-audit attestations and PR review receipts produce identical `diff_sha256` hashes across developer clones (`core.abbrev=8+`, custom `~/.gitconfig`) and fresh CI clones (`core.abbrev=7`).
+
+### Added
+- **Opt-In Non-Blocking `PreToolUse` Read-Tool Seam & Spec-Gap Telemetry Summary (`rule0/_config_models.py`, `rule0/config.py`, `rule0/plugins.py`, `rule0/_guard_assets.py`, `rule0/_cli_harnesses.py`, `rule0/guard.py`, `rule0/_guard_friction.py`, `rule0/_guard_advise.py`, `skills/session-shutdown-check/SKILL.md`, `skills/process-drift-audit/SKILL.md`, `tests/test_pre_read_hook.py` — PR #312, closes #310):**
+  - Added opt-in `rule0.pre_read_hook: bool = False` (default off with zero plugin overhead when disabled; fail-closed config validation) and wired `build_claude_hook_entries(include_pre_read=...)` / `merge_claude_settings()` to register the `Read|Grep|Glob` `PreToolUse` matcher strictly when opted in.
+  - Added `Rule0Plugin.on_read_tool_use(repo_root, config, payload)` and strictly non-blocking `run_plugin_read_tool_use()` (always returns `decision: "allow"`, ignores plugin denies, fails open with an explicit stderr warning on `PluginLoadError`/`ConfigError`/`ValueError`/`OSError`, and formats Claude Code `hookSpecificOutput.additionalContext` allow payloads cleanly).
+  - Added `"advisory"` to `VALID_FRICTION_OUTCOMES` (excluded from core pass/block/fail & thrash math), integrated metadata-only `load_spec_gap_summary()` (`<common_gitdir>/rule0_spec_gaps.jsonl`, symlink-safe) into `rule0 stats` / `build_friction_report()`, registered `sdid_backfill_gap` and `sdid_prose_code_ref_hygiene` in `_guard_advise.py`, and added the §1 Code-Fallback Spec Gap check to `session-shutdown-check` and `process-drift-audit`.
+
+### Upgrade Notes
+- **Drop-in minor release (`2.2.0` → `2.3.0`):** Zero breaking CLI, config, or Python public API changes. `rule0.pre_read_hook` defaults to `false` with zero runtime overhead on existing repos.
+- **Cold-audit attestation parity (`#311`):** Because `compute_commit_range_diff_sha256()` now passes `--full-index` and pinned diff flags, any in-flight PR with a cold-audit attestation sealed under `v2.2.0` should re-seal its attestation after upgrading CI to `v2.3.0`.
+- **Opting into Design-First Q&A read-tool advisories:** Pair `rule0==2.3.0` with `rule0-sdid==0.11.0`, set `"rule0": {"pre_read_hook": true}` and `"plugins": {"sdid": {"spec": {"spec_gap_telemetry": true}}}` in `.agents/rule0.json`, and run `rule0 sync --repo-root . --show-upgrade-notes` to register the `Read|Grep|Glob` hook entry in `.claude/settings.json`.
+- **Recommended companion pair:** `pip install -U "rule0==2.3.0" "rule0-sdid==0.11.0" && rule0 sync --repo-root . --show-upgrade-notes` (or `git -C .rule0 fetch --tags && git -C .rule0 checkout v2.3.0`).
+
 ## 2.2.0 (2026-12-26)
 
 Minor feature release adding rich actionable `--advise` follow-up grouping & opt-in `--check-tracker` orphan detection (`#306`), upgrading `Rule0ContextAdvisory` to a multi-signal quota-burn advisor (`#307`), and hardening all Pre-Release Zero-Context Cold Audit findings.

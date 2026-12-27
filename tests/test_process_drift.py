@@ -306,7 +306,8 @@ class TestProcessDriftAndExemptionHarvest(unittest.TestCase):
             repo = Path(td)
             _init_git_repo(repo)
             (repo / ".agents" / "rule0").mkdir(parents=True, exist_ok=True)
-            (repo / ".agents" / "rule0" / "VERSION").write_text("2.2.0\n", encoding="utf-8")
+            import rule0
+            (repo / ".agents" / "rule0" / "VERSION").write_text(f"{rule0.__version__}\n", encoding="utf-8")
             (repo / ".agents" / "rule0.json").write_text(
                 json.dumps(
                     {

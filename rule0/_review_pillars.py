@@ -11,6 +11,7 @@ import difflib
 import fnmatch
 import hashlib
 import io
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -336,6 +337,10 @@ def compute_commit_range_diff_sha256(
         "-c",
         "core.quotepath=false",
         "-c",
+        "color.ui=false",
+        "-c",
+        "color.diff=false",
+        "-c",
         "diff.algorithm=myers",
         "-c",
         "diff.mnemonicPrefix=false",
@@ -343,10 +348,18 @@ def compute_commit_range_diff_sha256(
         "diff.noprefix=false",
         "-c",
         "diff.renames=false",
+        "-c",
+        "diff.indentHeuristic=true",
         "diff",
+        "-O",
+        os.devnull,
+        "--no-color",
         "--no-ext-diff",
+        "--no-textconv",
         "--full-index",
         "--no-renames",
+        "--submodule=short",
+        "--inter-hunk-context=0",
         "--binary",
         "-U3",
         merge_base_sha,

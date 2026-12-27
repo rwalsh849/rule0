@@ -921,7 +921,7 @@ def handle_hook_payload(
             }
             try:
                 read_advisory = run_plugin_read_tool_use(hook_root, hook_cfg, read_payload)
-            except PluginLoadError as exc:
+            except (PluginLoadError, ConfigError, ValueError, OSError) as exc:
                 print(f"WARNING: read-tool plugin advisory skipped: {exc}", file=sys.stderr)
                 return {"decision": "allow"}
             if isinstance(read_advisory, Mapping) and read_advisory.get("additionalContext"):
