@@ -497,6 +497,7 @@
         "339",
         "344",
         "345",
+        "349",
         "35",
         "38",
         "39",
@@ -620,7 +621,7 @@
     "spec/contracts/CONTRACT-005-sdid-frontmatter-and-defrag.md"
   ],
   "coverage": {
-    "issue_count": 52,
+    "issue_count": 53,
     "issues": {
       "124": {
         "capabilities": [
@@ -941,6 +942,12 @@
         ],
         "decisions": []
       },
+      "349": {
+        "capabilities": [
+          "CAP-002"
+        ],
+        "decisions": []
+      },
       "35": {
         "capabilities": [
           "CAP-002"
@@ -1125,6 +1132,7 @@
       "339",
       "344",
       "345",
+      "349",
       "35",
       "38",
       "39",

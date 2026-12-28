@@ -464,6 +464,89 @@ class TestNonPythonAssetReverseRefSelection(unittest.TestCase):
                 ["asset_path_ref:package.json"],
             )
 
+    def test_html_and_css_assets_positive_and_negative_generic_selection(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            self._init_repo(root)
+            (root / "static" / "admin").mkdir(parents=True)
+            (root / "static" / "public").mkdir(parents=True)
+            (root / "static" / "dashboard.html").write_text("<html><body>v1</body></html>\n", encoding="utf-8")
+            (root / "static" / "theme.css").write_text("body { color: #111; }\n", encoding="utf-8")
+            (root / "static" / "unreferenced.html").write_text("<p>unused</p>\n", encoding="utf-8")
+            (root / "static" / "unreferenced.css").write_text("p { margin: 0; }\n", encoding="utf-8")
+            (root / "static" / "admin" / "index.html").write_text("<h1>admin</h1>\n", encoding="utf-8")
+            (root / "static" / "public" / "index.html").write_text("<h1>public</h1>\n", encoding="utf-8")
+            (root / "static" / "admin" / "styles.css").write_text(".admin {}\n", encoding="utf-8")
+            (root / "static" / "public" / "styles.css").write_text(".public {}\n", encoding="utf-8")
+
+            (root / "tests" / "test_static_export.py").write_text(
+                "from pathlib import Path\nimport unittest\n\n"
+                "REPO_ROOT = Path(__file__).resolve().parents[1]\n\n"
+                "class TestStatic(unittest.TestCase):\n"
+                "    def test_dashboard(self) -> None:\n"
+                '        html = REPO_ROOT / "static" / "dashboard.html"\n'
+                '        css_name = "theme.css"\n'
+                '        admin_idx = REPO_ROOT / "static" / "admin" / "index.html"\n'
+                '        admin_css = REPO_ROOT / "static" / "admin" / "styles.css"\n'
+                "        self.assertTrue(bool(html and css_name and admin_idx and admin_css))\n",
+                encoding="utf-8",
+            )
+            (root / "tests" / "test_temp_html_css.py").write_text(
+                "from pathlib import Path\nimport tempfile\nimport unittest\n\n"
+                "class TestTempHtmlCss(unittest.TestCase):\n"
+                "    def test_tmp(self) -> None:\n"
+                "        with tempfile.TemporaryDirectory() as td:\n"
+                '            (Path(td) / "index.html").write_text("<p/>", encoding="utf-8")\n'
+                '            (Path(td) / "styles.css").write_text("a{}", encoding="utf-8")\n'
+                "            self.assertTrue(True)\n",
+                encoding="utf-8",
+            )
+            _git(root, "add", "-A")
+            _git(root, "commit", "-m", "chore: add static html/css fixtures")
+            _git(root, "branch", "-f", "main", "HEAD")
+
+            # 1. Distinctive .html and .css edits select test_static_export.py
+            (root / "static" / "dashboard.html").write_text("<html><body>v2</body></html>\n", encoding="utf-8")
+            sel_html = select_affected_test_files(root, base_ref="main")
+            self.assertEqual(sel_html["selected_test_files"], ["tests/test_static_export.py"])
+            self.assertEqual(
+                sel_html["selection_reasons"]["tests/test_static_export.py"],
+                ["asset_path_ref:static/dashboard.html"],
+            )
+            _git(root, "checkout", "--", "static/dashboard.html")
+
+            (root / "static" / "theme.css").write_text("body { color: #222; }\n", encoding="utf-8")
+            sel_css = select_affected_test_files(root, base_ref="main")
+            self.assertEqual(sel_css["selected_test_files"], ["tests/test_static_export.py"])
+            self.assertEqual(
+                sel_css["selection_reasons"]["tests/test_static_export.py"],
+                ["asset_path_ref:static/theme.css"],
+            )
+            _git(root, "checkout", "--", "static/theme.css")
+
+            # 2. Unreferenced .html / .css select 0 tests
+            (root / "static" / "unreferenced.html").write_text("<p>v2</p>\n", encoding="utf-8")
+            (root / "static" / "unreferenced.css").write_text("p { margin: 1px; }\n", encoding="utf-8")
+            self.assertEqual(select_affected_test_files(root, base_ref="main")["selected_test_files"], [])
+            _git(root, "checkout", "--", "static/unreferenced.html", "static/unreferenced.css")
+
+            # 3. Generic index.html / styles.css require parent context:
+            #    static/public/{index.html,styles.css} -> [] (never triggers test_temp_html_css.py or admin test!)
+            (root / "static" / "public" / "index.html").write_text("<h1>public v2</h1>\n", encoding="utf-8")
+            (root / "static" / "public" / "styles.css").write_text(".public { color: red; }\n", encoding="utf-8")
+            self.assertEqual(select_affected_test_files(root, base_ref="main")["selected_test_files"], [])
+            _git(root, "checkout", "--", "static/public/index.html", "static/public/styles.css")
+
+            #    static/admin/{index.html,styles.css} -> selects ONLY test_static_export.py, NOT test_temp_html_css.py!
+            (root / "static" / "admin" / "index.html").write_text("<h1>admin v2</h1>\n", encoding="utf-8")
+            sel_admin_html = select_affected_test_files(root, base_ref="main")
+            self.assertEqual(sel_admin_html["selected_test_files"], ["tests/test_static_export.py"])
+            _git(root, "checkout", "--", "static/admin/index.html")
+
+            (root / "static" / "admin" / "styles.css").write_text(".admin { color: blue; }\n", encoding="utf-8")
+            sel_admin_css = select_affected_test_files(root, base_ref="main")
+            self.assertEqual(sel_admin_css["selected_test_files"], ["tests/test_static_export.py"])
+
 
 class TestAdoptRule0BranchHygieneDoc(unittest.TestCase):
     """Doc hygiene check for `#346`."""
