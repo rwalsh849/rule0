@@ -1243,9 +1243,10 @@ class TestPackagingAndResourceResolution(unittest.TestCase):
         self.assertIn('git -C "$wt" status --short --branch', ssc_skill)
         self.assertIn("@{u}..HEAD", ssc_skill)
         self.assertIn("any linked Git worktree", ssc_skill)
-        # Read-only poweruser worktree cross-check when > 1 worktree exists
-        self.assertIn("poweruser worktree --repo-root . audit", ssc_skill)
-        self.assertNotIn("poweruser worktree --repo-root . cleanup", ssc_skill)
+        # Read-only poweruser worktree cross-check when > 1 worktree exists (#341)
+        self.assertIn("poweruser worktree --primary-repo .", ssc_skill)
+        self.assertNotIn("poweruser worktree --repo-root", ssc_skill)
+        self.assertNotIn("--apply", ssc_skill)
         # Explicit worktree path and non-main primary checkout hygiene in handoff prompt
         self.assertIn("Active Worktree Path:", ssc_skill)
         self.assertIn("git checkout main && git pull", ssc_skill)

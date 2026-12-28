@@ -926,6 +926,31 @@ class TestRule0SelfChecks(unittest.TestCase):
             )
             self.assertEqual(self.self_checks.audit_repo(root, None), [])
 
+    def test_companion_poweruser_cli_invocation_parity_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write_minimal_repo(root)
+            skill_md = root / "skills" / "session-shutdown-check" / "SKILL.md"
+            skill_md.parent.mkdir(parents=True, exist_ok=True)
+
+            # Invalid fenced + inline `poweruser worktree --repo-root . audit` fails closed (#341)
+            skill_md.write_text(
+                "# SSC\n\n```bash\npoweruser worktree --repo-root . audit\n```\n\n"
+                "- Check via `poweruser worktree --repo-root . audit`\n",
+                encoding="utf-8",
+            )
+            viols_bad = self.self_checks.audit_repo(root, None)
+            cli_viols = [v for v in viols_bad if "[SelfCheckCompanionCli]" in v]
+            self.assertEqual(len(cli_viols), 2, viols_bad)
+
+            # Valid invocations (`poweruser worktree --primary-repo .`, `poweruser quota-audit --hours 5`) pass cleanly
+            skill_md.write_text(
+                "# SSC\n\n```bash\npoweruser worktree --primary-repo .\npoweruser quota-audit --hours 5\n```\n\n"
+                "- Check via `poweruser worktree --primary-repo .` and `poweruser quota-audit --include-children`\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(self.self_checks.audit_repo(root, None), [])
+
 
 if __name__ == "__main__":
     unittest.main()

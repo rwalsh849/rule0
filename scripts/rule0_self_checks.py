@@ -30,11 +30,15 @@ Enforces non-negotiable release & documentation parity invariants:
 from __future__ import annotations
 
 import ast
+from contextlib import redirect_stderr
 import dataclasses
+import importlib
+import io
 import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import tomllib
 from typing import Any, Dict, List, Optional, Tuple
@@ -1405,6 +1409,104 @@ def _check_no_stale_extracted_cli_refs(root: Path, violations: List[str]) -> Non
                             )
 
 
+_COMPANION_POWERUSER_PARSERS: Dict[str, str] = {
+    "worktree": "poweruser.worktree",
+    "quota-audit": "poweruser.quota_audit",
+    "bootstrap": "poweruser.bootstrap",
+    "queue": "poweruser.queue",
+    "train": "poweruser.train",
+}
+_INLINE_POWERUSER_CMD_RE = re.compile(r"`(poweruser\s+[a-z0-9_-]+(?:\s+[^`]+)?)`")
+_FENCED_POWERUSER_CMD_RE = re.compile(r"^\s*(poweruser\s+[a-z0-9_-]+(?:\s+.+)?)$")
+
+
+def _check_companion_cli_invocations(root: Path, violations: List[str]) -> None:
+    """Validate concrete `poweruser <subcommand> ...` invocations in shipped skills/standards/adapters (`#341`)."""
+    parser_cache: Dict[str, Any] = {}
+
+    def _get_parser(subcmd: str) -> Any:
+        if subcmd in parser_cache:
+            return parser_cache[subcmd]
+        mod_path = _COMPANION_POWERUSER_PARSERS.get(subcmd)
+        if not mod_path:
+            parser_cache[subcmd] = None
+            return None
+        try:
+            mod = importlib.import_module(mod_path)
+            builder = getattr(mod, "build_parser", None)
+            parser = builder() if callable(builder) else None
+        except (ImportError, AttributeError):
+            parser = None
+        parser_cache[subcmd] = parser
+        return parser
+
+    def _validate_cmd(rel: str, lineno: int, raw_cmd: str) -> None:
+        # Skip prose templates containing placeholders, optional brackets, or slash-delimited lists.
+        if any(tok in raw_cmd for tok in ("<", ">", "[", "]", "...", "$", "|", "&&", "||", ";")):
+            return
+        try:
+            tokens = shlex.split(raw_cmd)
+        except ValueError:
+            return
+        if len(tokens) < 2 or tokens[0] != "poweruser":
+            return
+        subcmd = tokens[1]
+        args = tokens[2:]
+        if "/" in subcmd or any(a == "/" for a in args):
+            return
+        # Static fail-closed contract (active even when companion `rule0-poweruser` is not installed).
+        if subcmd == "worktree" and ("--repo-root" in args or "audit" in args):
+            violations.append(
+                f"[SelfCheckCompanionCli] {rel}:L{lineno} invalid `poweruser worktree` invocation `{raw_cmd}` "
+                "(use `poweruser worktree --primary-repo .`; dry-run audit is the default without `audit`)"
+            )
+            return
+        parser = _get_parser(subcmd)
+        if parser is None:
+            return
+        err_buf = io.StringIO()
+        try:
+            with redirect_stderr(err_buf):
+                parser.parse_args(args)
+        except SystemExit as exc:
+            if exc.code not in (0, None):
+                detail = (err_buf.getvalue().strip().splitlines() or [f"exit {exc.code}"])[-1]
+                violations.append(
+                    f"[SelfCheckCompanionCli] {rel}:L{lineno} `{raw_cmd}` failed `poweruser {subcmd}` parser: {detail}"
+                )
+
+    for subdir in ("skills", "standards", "adapters"):
+        base = root / subdir
+        if not base.is_dir():
+            continue
+        for md in sorted(base.rglob("*.md")):
+            try:
+                lines = md.read_text(encoding="utf-8").splitlines()
+            except (OSError, UnicodeDecodeError):
+                continue
+            rel = md.relative_to(root).as_posix()
+            in_shell_fence = False
+            in_any_fence = False
+            for lineno, line in enumerate(lines, start=1):
+                stripped = line.strip()
+                if stripped.startswith(("```", "~~~")):
+                    if not in_any_fence:
+                        in_any_fence = True
+                        lang = stripped.lstrip("`~").strip().lower()
+                        in_shell_fence = lang in ("bash", "sh", "shell", "zsh")
+                    else:
+                        in_any_fence = False
+                        in_shell_fence = False
+                    continue
+                if in_shell_fence:
+                    m_f = _FENCED_POWERUSER_CMD_RE.match(line)
+                    if m_f:
+                        _validate_cmd(rel, lineno, m_f.group(1).strip())
+                else:
+                    for m_i in _INLINE_POWERUSER_CMD_RE.finditer(line):
+                        _validate_cmd(rel, lineno, m_i.group(1).strip())
+
+
 def _check_readme_upgrade_anchor(root: Path, version_str: str, violations: List[str]) -> None:
     """Verify README.md's dotless `#upgrading-to-vXYZ` anchor matches the canonical version."""
     readme_path = root / "README.md"
@@ -1463,4 +1565,5 @@ def audit_repo(repo_root: Path, config: Any) -> List[str]:
     _check_starter_core_guards_parity(root, violations)
     _check_advise_level_assets_parity(root, violations)
     _check_no_stale_extracted_cli_refs(root, violations)
+    _check_companion_cli_invocations(root, violations)
     return violations
