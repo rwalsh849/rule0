@@ -55,7 +55,8 @@ Use Mode B **before merging** when `rule0 review-pack` reports `Cold-Audit: ADVI
 1. **Dispatch One Fresh Zero-Context Read-Only Subagent** with **strictly bounded inputs** (~10k–25k tokens instead of full-repo ~150k+):
    - Only `git diff <base-ref>...HEAD` (the PR diff),
    - The repository's `docs/agents/DOMAIN_PROBES.md` (if present),
-   - Surgical `sdid spec --context-for <touched_files>` invariants (when SDID is installed).
+   - Surgical SDID invariants (when SDID is installed) via the exact subcommand **`sdid spec --repo-root . --context-for <path>`** (always include the `spec` subcommand — never invoke bare `sdid --repo-root .`),
+   - **Linked Git worktrees:** untracked virtualenvs (`.venv/`, `.local_env/`) are not inherited from the primary checkout. Always pass the resolved primary-checkout `rule0` and `sdid` executable paths (e.g., `<primary-checkout>/.venv/bin/rule0`, `<primary-checkout>/.venv/bin/sdid`, resolved via `git rev-parse --git-common-dir`) in the subagent prompt so the auditor runs them directly instead of probing relative `.venv/bin/*` paths.
    - Do **not** pass the implementing agent's chat transcript or rationalizations.
 2. **Adversarial Triage (`P0`/`P1` Only):** Hunt edge-case bugs, fail-open fallbacks, path/symlink/numeric/boundary hazards, and missing negative tests specifically introduced or exposed by the diff. When the diff touches simulators, harnesses, test doubles, or safety/control/boundary surfaces, also apply the 3-question Harness Honesty & Failure-Threshold check (`standards/LOOKING_FOR_TROUBLE.md` §6).
 3. **Fix Before Merge & Seal Commit-Bound Attestation:**
