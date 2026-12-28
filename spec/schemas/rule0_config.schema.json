@@ -114,6 +114,11 @@
         "cold_audit_min_prod_loc": { "type": "integer", "minimum": 1, "default": 200 },
         "cold_audit_trigger_globs": { "type": "array", "items": { "type": "string" }, "default": [] },
         "check_unsafe_path_strip": { "type": "boolean", "default": false },
+        "check_workflow_version_pins": {
+          "type": "boolean",
+          "default": false,
+          "description": "Opt-in fail-closed check comparing exact pyproject.toml rule0/rule0-poweruser pins against .github/workflows/rule0-*.yml ref defaults and shell fallbacks (#336)."
+        },
         "pre_read_hook": {
           "type": "boolean",
           "default": false,

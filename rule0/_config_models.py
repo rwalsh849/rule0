@@ -309,6 +309,7 @@ class Rule0Config:
     cold_audit_min_prod_loc: int = 200
     cold_audit_trigger_globs: Tuple[str, ...] = ()
     check_unsafe_path_strip: bool = False
+    check_workflow_version_pins: bool = False
     pre_read_hook: bool = False
     layer_gravity: Optional[LayerGravityConfig] = None
 
@@ -567,6 +568,7 @@ KNOWN_RULE0_KEYS = frozenset(
         "cold_audit_min_prod_loc",
         "cold_audit_trigger_globs",
         "check_unsafe_path_strip",
+        "check_workflow_version_pins",
         "pre_read_hook",
         "layer_gravity",
     }

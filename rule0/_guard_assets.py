@@ -5,8 +5,10 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import sys
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+import tomllib
+from typing import Any, Dict, List, Mapping, Optional, Set, Tuple
 
 from rule0 import __version__
 from rule0.config import ProjectConfig
@@ -411,4 +413,378 @@ def is_pre_edit_context_enforced(config: ProjectConfig) -> bool:
     if explicit is not None:
         return bool(explicit)
     return config.spec.workflow_mode == "spec_first"
+
+
+_WORKFLOW_VERSION_EXEMPT_MARKER = "rule0-version-exempt"
+_TRACKED_WORKFLOW_PACKAGES: frozenset[str] = frozenset({"rule0", "rule0-poweruser"})
+_EXACT_PEP508_PIN_RE = re.compile(
+    r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*==\s*(\d+\.\d+\.\d+)\s*$"
+)
+_POETRY_EXACT_PIN_RE = re.compile(r"^\s*==\s*(\d+\.\d+\.\d+)\s*$")
+_SHA_PIN_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
+_YAML_REF_KEY_RE = re.compile(r"^(\s*)(rule0_ref|poweruser_ref)\s*:\s*(.*)$")
+_YAML_DEFAULT_LINE_RE = re.compile(r"^\s*default\s*:\s*(.*)$")
+_YAML_ENV_REF_RE = re.compile(r"^\s*(?:DEFAULT_)?(RULE0_REF|POWERUSER_REF)\s*:\s*(.*)$")
+_EXPR_REF_FALLBACK_RE = re.compile(
+    r"\$\{\{\s*inputs\.(rule0_ref|poweruser_ref)\s*\|\|\s*(['\"])([^'\"]+)\2\s*\}\}"
+)
+_YAML_USES_LINE_RE = re.compile(r"^\s*(?:-\s*)?uses\s*:\s*(.*)$")
+_RULE0_USES_TARGET_RE = re.compile(
+    r"^rwalsh849/(rule0-poweruser|rule0)(?:/[^@\s]+)?@([^\s#]+)$"
+)
+_SHELL_REF_FALLBACK_RE = re.compile(
+    r"\$\{(?:DEFAULT_)?(RULE0_REF|POWERUSER_REF):-?([^}\r\n]+)\}"
+)
+
+
+def _normalize_pkg_name(raw_name: str) -> str:
+    return re.sub(r"[-_.]+", "-", raw_name.strip()).lower()
+
+
+def _record_pep508_pin(raw_item: Any, found: Dict[str, Set[str]]) -> None:
+    if not isinstance(raw_item, str):
+        return
+    spec = raw_item.split(";", 1)[0].strip()
+    if "@" in spec:
+        return
+    m = _EXACT_PEP508_PIN_RE.match(spec)
+    if not m:
+        return
+    pkg = _normalize_pkg_name(m.group(1))
+    if pkg in _TRACKED_WORKFLOW_PACKAGES:
+        found.setdefault(pkg, set()).add(m.group(2))
+
+
+def _record_poetry_deps(mapping: Any, found: Dict[str, Set[str]]) -> None:
+    if not isinstance(mapping, Mapping):
+        return
+    for raw_pkg, raw_spec in mapping.items():
+        if not isinstance(raw_pkg, str):
+            continue
+        pkg = _normalize_pkg_name(raw_pkg)
+        if pkg not in _TRACKED_WORKFLOW_PACKAGES:
+            continue
+        ver_str: Optional[str] = None
+        if isinstance(raw_spec, str):
+            ver_str = raw_spec
+        elif isinstance(raw_spec, Mapping) and isinstance(raw_spec.get("version"), str):
+            ver_str = raw_spec["version"]
+        if ver_str is None:
+            continue
+        m = _POETRY_EXACT_PIN_RE.match(ver_str)
+        if m:
+            found.setdefault(pkg, set()).add(m.group(1))
+
+
+def _extract_pyproject_exact_pins(
+    pyproject_path: Path,
+) -> Tuple[Dict[str, str], List[Dict[str, Any]]]:
+    """Extract exact `rule0==X.Y.Z` / `rule0-poweruser==X.Y.Z` pins from `pyproject.toml`."""
+    if pyproject_path.is_symlink() or not pyproject_path.is_file():
+        return {}, []
+    try:
+        data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        return {}, [
+            {
+                "file": "pyproject.toml",
+                "line": 1,
+                "package": "rule0",
+                "kind": "pyproject_parse_error",
+                "expected_version": "",
+                "expected_ref": "",
+                "actual_ref": "",
+                "message": f"[WorkflowVersionPinDrift] Failed parsing pyproject.toml: {exc}",
+            }
+        ]
+    if not isinstance(data, Mapping):
+        return {}, []
+
+    found: Dict[str, Set[str]] = {}
+    project = data.get("project")
+    if isinstance(project, Mapping):
+        deps = project.get("dependencies")
+        if isinstance(deps, list):
+            for item in deps:
+                _record_pep508_pin(item, found)
+        opt_deps = project.get("optional-dependencies")
+        if isinstance(opt_deps, Mapping):
+            for items in opt_deps.values():
+                if isinstance(items, list):
+                    for item in items:
+                        _record_pep508_pin(item, found)
+
+    dep_groups = data.get("dependency-groups")
+    if isinstance(dep_groups, Mapping):
+        for items in dep_groups.values():
+            if isinstance(items, list):
+                for item in items:
+                    _record_pep508_pin(item, found)
+
+    tool = data.get("tool")
+    poetry = tool.get("poetry") if isinstance(tool, Mapping) else None
+    if isinstance(poetry, Mapping):
+        _record_poetry_deps(poetry.get("dependencies"), found)
+        _record_poetry_deps(poetry.get("dev-dependencies"), found)
+        groups = poetry.get("group")
+        if isinstance(groups, Mapping):
+            for grp in groups.values():
+                if isinstance(grp, Mapping):
+                    _record_poetry_deps(grp.get("dependencies"), found)
+
+    pins: Dict[str, str] = {}
+    drifts: List[Dict[str, Any]] = []
+    for pkg, versions in sorted(found.items()):
+        if len(versions) == 1:
+            pins[pkg] = next(iter(versions))
+        elif len(versions) > 1:
+            sorted_vers = sorted(versions)
+            drifts.append(
+                {
+                    "file": "pyproject.toml",
+                    "line": 1,
+                    "package": pkg,
+                    "kind": "pyproject_conflicting_pins",
+                    "expected_version": sorted_vers[-1],
+                    "expected_ref": f"v{sorted_vers[-1]}",
+                    "actual_ref": ", ".join(sorted_vers),
+                    "message": (
+                        f"[WorkflowVersionPinDrift] pyproject.toml declares conflicting exact pins for "
+                        f"{pkg}: {sorted_vers}"
+                    ),
+                }
+            )
+    return pins, drifts
+
+
+def _strip_yaml_inline_comment(raw_rhs: str) -> str:
+    s = raw_rhs.strip()
+    if not s:
+        return ""
+    if s[0] in ("'", '"'):
+        quote = s[0]
+        i = 1
+        while i < len(s):
+            ch = s[i]
+            if ch == "\\" and quote == '"' and i + 1 < len(s):
+                i += 2
+                continue
+            if ch == quote:
+                return s[: i + 1]
+            i += 1
+        return s
+    for idx, ch in enumerate(s):
+        if ch == "#" and (idx == 0 or s[idx - 1].isspace()):
+            return s[:idx].strip()
+    return s
+
+
+def _parse_yaml_scalar(raw_rhs: str) -> Tuple[str, bool]:
+    """Return ``(unquoted_value, has_explicit_token)`` for a single-line YAML value."""
+    token = _strip_yaml_inline_comment(raw_rhs)
+    if not token:
+        return "", False
+    if len(token) >= 2 and token[0] == token[-1] and token[0] in ("'", '"'):
+        return token[1:-1].strip(), True
+    return token.strip(), True
+
+
+def _check_workflow_ref_value(
+    *,
+    val: str,
+    pkg: str,
+    expected_ver: Optional[str],
+    kind: str,
+    rel: str,
+    lineno: int,
+    exempt: bool,
+) -> Optional[Dict[str, Any]]:
+    if exempt or not expected_ver or not val:
+        return None
+    if "${{" in val or val.startswith("$"):
+        return None
+    if _SHA_PIN_RE.fullmatch(val):
+        return None
+    expected_ref = f"v{expected_ver}"
+    if val == expected_ref:
+        return None
+    return {
+        "file": rel,
+        "line": lineno,
+        "package": pkg,
+        "kind": kind,
+        "expected_version": expected_ver,
+        "expected_ref": expected_ref,
+        "actual_ref": val,
+        "message": (
+            f"[WorkflowVersionPinDrift] {rel}:L{lineno} {pkg} {kind} is {val!r} "
+            f"but pyproject.toml pins {pkg}=={expected_ver} "
+            f"(update to {expected_ref!r}, pin a commit SHA, or annotate '# {_WORKFLOW_VERSION_EXEMPT_MARKER}')"
+        ),
+    }
+
+
+def audit_workflow_version_pin_drift(repo_root: Path) -> List[Dict[str, Any]]:
+    """Detect version-pin drift between exact `pyproject.toml` pins and `.github/workflows/rule0-*.yml`.
+
+    Compares exact `rule0==<ver>` and `rule0-poweruser==<ver>` pins in `pyproject.toml`
+    against `rule0_ref` / `poweruser_ref` input defaults, `DEFAULT_RULE0_REF` /
+    `DEFAULT_POWERUSER_REF` env defaults, `${RULE0_REF:-...}` / `${POWERUSER_REF:-...}`
+    shell fallbacks, inline `with:` refs, and `uses: rwalsh849/rule0*@<ref>` refs.
+    Ignores commit-SHA pins (`[0-9a-fA-F]{7,40}`), dynamic expressions (`${{ ... }}`, `$VAR`),
+    comment lines, and explicit `# rule0-version-exempt` lines.
+    """
+    root = Path(repo_root).resolve()
+    wf_dir = root / ".github" / "workflows"
+    if wf_dir.is_symlink() or not wf_dir.is_dir():
+        return []
+
+    wf_files: List[Path] = []
+    for fp in sorted(wf_dir.iterdir(), key=lambda p: p.name):
+        if fp.is_symlink() or not fp.is_file():
+            continue
+        if fp.name.startswith("rule0-") and fp.suffix.lower() in (".yml", ".yaml"):
+            wf_files.append(fp)
+    if not wf_files:
+        return []
+
+    pins, drifts = _extract_pyproject_exact_pins(root / "pyproject.toml")
+    if not pins:
+        return drifts
+
+    for wf_path in wf_files:
+        rel = wf_path.relative_to(root).as_posix()
+        try:
+            lines = wf_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError as exc:
+            drifts.append(
+                {
+                    "file": rel,
+                    "line": 1,
+                    "package": "rule0",
+                    "kind": "workflow_read_error",
+                    "expected_version": "",
+                    "expected_ref": "",
+                    "actual_ref": "",
+                    "message": f"[WorkflowVersionPinDrift] Failed reading {rel}: {exc}",
+                }
+            )
+            continue
+
+        active_input: Optional[Tuple[int, str, bool]] = None
+        for lineno, line in enumerate(lines, start=1):
+            stripped = line.lstrip(" ")
+            if not stripped or stripped.startswith("#"):
+                continue
+            indent = len(line) - len(stripped)
+            line_exempt = _WORKFLOW_VERSION_EXEMPT_MARKER in line
+
+            if active_input is not None:
+                if indent <= active_input[0]:
+                    active_input = None
+                else:
+                    m_def = _YAML_DEFAULT_LINE_RE.match(line)
+                    if m_def:
+                        val, _has_tok = _parse_yaml_scalar(m_def.group(1))
+                        pkg = active_input[1]
+                        hit = _check_workflow_ref_value(
+                            val=val,
+                            pkg=pkg,
+                            expected_ver=pins.get(pkg),
+                            kind="input_default",
+                            rel=rel,
+                            lineno=lineno,
+                            exempt=line_exempt or active_input[2],
+                        )
+                        if hit is not None:
+                            drifts.append(hit)
+                        continue
+
+            m_key = _YAML_REF_KEY_RE.match(line)
+            if m_key:
+                pkg = "rule0" if m_key.group(2) == "rule0_ref" else "rule0-poweruser"
+                val, has_tok = _parse_yaml_scalar(m_key.group(3))
+                if not has_tok:
+                    active_input = (len(m_key.group(1)), pkg, line_exempt)
+                else:
+                    hit = _check_workflow_ref_value(
+                        val=val,
+                        pkg=pkg,
+                        expected_ver=pins.get(pkg),
+                        kind="with_input",
+                        rel=rel,
+                        lineno=lineno,
+                        exempt=line_exempt,
+                    )
+                    if hit is not None:
+                        drifts.append(hit)
+                continue
+
+            m_env = _YAML_ENV_REF_RE.match(line)
+            if m_env:
+                pkg = "rule0" if m_env.group(1) == "RULE0_REF" else "rule0-poweruser"
+                val, _has_tok = _parse_yaml_scalar(m_env.group(2))
+                m_expr = _EXPR_REF_FALLBACK_RE.search(val)
+                if m_expr:
+                    expr_pkg = "rule0" if m_expr.group(1) == "rule0_ref" else "rule0-poweruser"
+                    hit = _check_workflow_ref_value(
+                        val=m_expr.group(3).strip(),
+                        pkg=expr_pkg,
+                        expected_ver=pins.get(expr_pkg),
+                        kind="env_default",
+                        rel=rel,
+                        lineno=lineno,
+                        exempt=line_exempt,
+                    )
+                else:
+                    hit = _check_workflow_ref_value(
+                        val=val,
+                        pkg=pkg,
+                        expected_ver=pins.get(pkg),
+                        kind="env_default",
+                        rel=rel,
+                        lineno=lineno,
+                        exempt=line_exempt,
+                    )
+                if hit is not None:
+                    drifts.append(hit)
+                continue
+
+            m_uses = _YAML_USES_LINE_RE.match(line)
+            if m_uses:
+                target, _has_tok = _parse_yaml_scalar(m_uses.group(1))
+                m_target = _RULE0_USES_TARGET_RE.match(target)
+                if m_target:
+                    pkg = m_target.group(1)
+                    hit = _check_workflow_ref_value(
+                        val=m_target.group(2),
+                        pkg=pkg,
+                        expected_ver=pins.get(pkg),
+                        kind="uses_ref",
+                        rel=rel,
+                        lineno=lineno,
+                        exempt=line_exempt,
+                    )
+                    if hit is not None:
+                        drifts.append(hit)
+                continue
+
+            for m_sh in _SHELL_REF_FALLBACK_RE.finditer(line):
+                pkg = "rule0" if m_sh.group(1) == "RULE0_REF" else "rule0-poweruser"
+                raw_val = m_sh.group(2).strip()
+                if len(raw_val) >= 2 and raw_val[0] == raw_val[-1] and raw_val[0] in ("'", '"'):
+                    raw_val = raw_val[1:-1].strip()
+                hit = _check_workflow_ref_value(
+                    val=raw_val,
+                    pkg=pkg,
+                    expected_ver=pins.get(pkg),
+                    kind="shell_fallback",
+                    rel=rel,
+                    lineno=lineno,
+                    exempt=line_exempt,
+                )
+                if hit is not None:
+                    drifts.append(hit)
+
+    return drifts
 
