@@ -66,7 +66,7 @@ NON_PYTHON_ASSET_EXTENSIONS: frozenset[str] = frozenset(
 
 _NON_PYTHON_EXTENSIONLESS_NAMES: frozenset[str] = frozenset({"makefile", "dockerfile", ".env"})
 
-GENERIC_ASSET_BASENAMES: frozenset[str] = frozenset(  # rule0-ok: canonical generic config/asset basenames requiring parent path context
+GENERIC_ASSET_BASENAMES: frozenset[str] = frozenset(
     {
         "readme.md",
         "changelog.md",

@@ -427,8 +427,6 @@ def build_diff_check_mode(
     """Build deterministic `check_diff:<base_sha>` mode string (or `None` when not cacheable)."""
     if not resolved_base:
         return None
-    if os.environ.get("GITHUB_EVENT_PATH", "").strip():
-        return None
     base_sha = resolve_git_object_sha(repo_root, resolved_base)
     if not base_sha:
         return None
@@ -436,4 +434,14 @@ def build_diff_check_mode(
     if pr_body:
         pr_digest = hashlib.sha256(pr_body.encode("utf-8")).hexdigest()[:16]
         mode = f"{mode}:pr={pr_digest}"
+    else:
+        event_path = os.environ.get("GITHUB_EVENT_PATH", "").strip()
+        if event_path:
+            ep = Path(event_path)
+            try:
+                if ep.is_file():
+                    ev_digest = hashlib.sha256(ep.read_bytes()).hexdigest()[:16]
+                    mode = f"{mode}:ev={ev_digest}"
+            except OSError:
+                return None
     return mode
