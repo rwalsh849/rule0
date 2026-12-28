@@ -87,7 +87,7 @@ from rule0._guard_test_quality import audit_code_diff_requires_tests
 from rule0.config import (
     ConfigError,
     DEFAULT_FORBIDDEN_RUNTIME_PREFIXES,
-    GIT_EMPTY_TREE_SHA,
+    GIT_EMPTY_TREE_SHAS,
     ProjectConfig,
     build_canonical_git_diff_cmd,
     infer_friction_source,
@@ -509,8 +509,9 @@ def _resolve_diff_base_ref(
                 if mb.returncode == 0 and mb.stdout.strip():
                     return mb.stdout.strip()
             return cand
-    if resolve_git_head_or_empty_tree(root) == GIT_EMPTY_TREE_SHA:
-        return GIT_EMPTY_TREE_SHA
+    empty_or_head = resolve_git_head_or_empty_tree(root)
+    if empty_or_head in GIT_EMPTY_TREE_SHAS:
+        return empty_or_head
     return None
 
 

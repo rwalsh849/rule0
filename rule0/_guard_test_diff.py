@@ -22,7 +22,7 @@ from rule0._guard_test_quality import (
 )
 from rule0.config import (
     DEFAULT_SKIP_DIRS,
-    GIT_EMPTY_TREE_SHA,
+    GIT_EMPTY_TREE_SHAS,
     ProjectConfig,
     build_canonical_git_diff_cmd,
     resolve_git_head_or_empty_tree,
@@ -53,8 +53,12 @@ def resolve_git_merge_base(root: Path, base_ref: str) -> str:
     clean_ref = str(base_ref or "").strip()
     if not clean_ref or clean_ref.startswith("-"):
         raise ValueError(f"Invalid --base-ref value: {base_ref!r}")
-    if clean_ref == GIT_EMPTY_TREE_SHA:
-        return GIT_EMPTY_TREE_SHA
+    if clean_ref in GIT_EMPTY_TREE_SHAS:
+        verify_tree = run_git(root, ["rev-parse", "--verify", f"{clean_ref}^{{tree}}"])
+        if verify_tree.returncode != 0 or not verify_tree.stdout.strip():
+            detail = (verify_tree.stderr or verify_tree.stdout or "invalid empty-tree ref").strip()
+            raise ValueError(f"Cannot resolve empty-tree --base-ref {clean_ref!r}: {detail}")
+        return verify_tree.stdout.strip()
     verify = run_git(root, ["rev-parse", "--verify", f"{clean_ref}^{{commit}}"])
     if verify.returncode != 0:
         detail = (verify.stderr or verify.stdout or "unknown ref").strip()
