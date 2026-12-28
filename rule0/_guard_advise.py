@@ -18,6 +18,7 @@ import sys
 import tokenize
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
+from rule0._guard_assets import audit_workflow_version_pin_drift
 from rule0._guard_ast import (
     ABS_PATH_RE,
     BARE_RULE0_OK_RE,
@@ -937,6 +938,7 @@ _ADVICE_PRIORITY_TABLE: Dict[str, Tuple[int, str]] = {
     "configure_scan_dirs": (13, "high"),
     "disabled_core_guard": (14, "high"),
     "bare_rule0_ok_exemption": (15, "high"),
+    "workflow_version_pin_drift": (16, "high"),
     "dockerignore_airgap": (16, "high"),
     "agents_md_bloat": (20, "high"),
     "sdid_spec_index_bloat": (21, "high"),
@@ -969,6 +971,7 @@ _ACTIONABLE_FOLLOWUP_IDS: frozenset[str] = frozenset(
         "exemption_inventory_parse_error",
         "rule0_plugin_load_error",
         "bare_rule0_ok_exemption",
+        "workflow_version_pin_drift",
         "agents_md_bloat",
         "sdid_spec_index_bloat",
         "sdid_leaf_doc_bloat",
@@ -1122,6 +1125,36 @@ def build_adoption_advice(
                     "suggestion": "Set `rule0.check_dockerignore_airgap: true` and exclude `.rule0`, `.agents`, and `docs/agents` in `.dockerignore`.",
                 }
             )
+
+    # 1b. Workflow-vs-pyproject.toml version-pin drift (`#336`)
+    workflow_pin_drifts = audit_workflow_version_pin_drift(root)
+    if workflow_pin_drifts:
+        sample = "; ".join(
+            f"{d['file']}:L{d['line']} ({d['package']} {d['kind']}={d['actual_ref']!r} != {d['expected_ref']!r})"
+            if d.get("actual_ref") and d.get("expected_ref")
+            else str(d.get("message") or d.get("file"))
+            for d in workflow_pin_drifts[:3]
+        )
+        suffix = f" (+{len(workflow_pin_drifts) - 3} more)" if len(workflow_pin_drifts) > 3 else ""
+        recommendations.append(
+            {
+                "id": "workflow_version_pin_drift",
+                "level": 1,
+                "priority": "high",
+                "priority_rank": 16,
+                "category": "actionable_followup",
+                "reason": (
+                    f"{len(workflow_pin_drifts)} workflow version-pin mismatch(es) between `pyproject.toml` "
+                    f"and `.github/workflows/rule0-*.yml`: {sample}{suffix}."
+                ),
+                "suggestion": (
+                    "Sync `rule0_ref` / `poweruser_ref` defaults and shell fallbacks in "
+                    "`.github/workflows/rule0-*.yml` with `pyproject.toml` (or pin a commit SHA / "
+                    "annotate `# rule0-version-exempt`), and optionally set `rule0.check_workflow_version_pins: true`."
+                ),
+                "drifts": workflow_pin_drifts,
+            }
+        )
 
     # 2. Zero-file cold-scan & brownfield ratchet tightening opportunities
     baseline = build_brownfield_baseline_report(root, config=cfg)

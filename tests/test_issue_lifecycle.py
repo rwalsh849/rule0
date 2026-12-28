@@ -16,7 +16,9 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
+import sys
 import tempfile
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 import unittest
@@ -1070,9 +1072,16 @@ class TestServerSideIssueLifecycle(unittest.TestCase):
         self.assertNotIn("github.event.pull_request.body", text)
         self.assertNotIn("github.event.pull_request.title", text)
         self.assertIn('--github-event-path "$GITHUB_EVENT_PATH"', text)
-        self.assertIn('default: "v0.2.5"', text)
+        self.assertIn('DEFAULT_POWERUSER_REF: "v0.2.6"', text)
+        self.assertNotIn("v0.2.5", text)
         self.assertIn("GITHUB_TOKEN: ${{ github.token }}", text)
         self.assertNotIn("secrets.GITHUB_TOKEN", text)
+
+        env_match = re.search(r'(?m)^env:\n  DEFAULT_POWERUSER_REF:\s*"([^"]+)"\s*$', text)
+        self.assertIsNotNone(env_match, "Expected top-level env.DEFAULT_POWERUSER_REF")
+        assert env_match is not None
+        default_poweruser_ref = env_match.group(1)
+        self.assertEqual(default_poweruser_ref, "v0.2.6")
 
         # Zero `${{ ... }}` interpolation inside ANY `run:` block
         lines = text.splitlines()
@@ -1103,6 +1112,11 @@ class TestServerSideIssueLifecycle(unittest.TestCase):
 
         self.assertEqual(len(run_blocks), 2)
         for idx, script in enumerate(run_blocks):
+            self.assertIn('POWERUSER_REF="${POWERUSER_REF:-$DEFAULT_POWERUSER_REF}"', script)
+            self.assertIsNone(
+                re.search(r"\$\{POWERUSER_REF:-v\d+\.\d+\.\d+\}", script),
+                f"run block {idx} must not hardcode a literal POWERUSER_REF version fallback",
+            )
             chk = subprocess.run(
                 ["bash", "-n", "-c", script],
                 capture_output=True,
@@ -1127,6 +1141,8 @@ class TestServerSideIssueLifecycle(unittest.TestCase):
             )
             base_env = {
                 "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                "DEFAULT_POWERUSER_REF": default_poweruser_ref,
+                "POWERUSER_REF": "",
                 "GITHUB_REPO": "acme/demo",
                 "PR_OPEN_LABEL": "pr-open:local",
                 "REMOTE_PR_OPEN_LABEL": "pr-open:remote",
@@ -1183,6 +1199,8 @@ class TestServerSideIssueLifecycle(unittest.TestCase):
                 cwd=td,
                 env={
                     **os.environ,
+                    "DEFAULT_POWERUSER_REF": default_poweruser_ref,
+                    "POWERUSER_REF": "",
                     "BEFORE_SHA": "0" * 40,
                     "HEAD_SHA": "1" * 40,
                     "RULE0_DIR": ".rule0",
@@ -1205,6 +1223,174 @@ class TestServerSideIssueLifecycle(unittest.TestCase):
             self.assertTrue(synced_wf.is_file())
             cli.materialize_assets(root, level=1, assets_root=REPO_ROOT)
             self.assertFalse(synced_wf.exists())
+
+    def test_lifecycle_workflow_shared_default_poweruser_ref_fallback(self) -> None:
+        """Issue #336: both jobs resolve POWERUSER_REF='' via shared workflow env.DEFAULT_POWERUSER_REF."""
+        text = LIFECYCLE_WORKFLOW_PATH.read_text(encoding="utf-8")
+        env_match = re.search(r'(?m)^env:\n  DEFAULT_POWERUSER_REF:\s*"([^"]+)"\s*$', text)
+        self.assertIsNotNone(env_match)
+        assert env_match is not None
+        default_poweruser_ref = env_match.group(1)
+
+        lines = text.splitlines()
+        run_blocks: List[str] = []
+        i = 0
+        while i < len(lines):
+            stripped = lines[i].lstrip(" ")
+            indent = len(lines[i]) - len(stripped)
+            if re.match(r"^(?:-\s+)?run:\s*\|$", stripped):
+                i += 1
+                block_lines: List[str] = []
+                block_indent: Optional[int] = None
+                while i < len(lines):
+                    cur = lines[i]
+                    cur_stripped = cur.lstrip(" ")
+                    cur_indent = len(cur) - len(cur_stripped)
+                    if cur_stripped and cur_indent <= indent:
+                        break
+                    if cur_stripped and block_indent is None:
+                        block_indent = cur_indent
+                    block_lines.append(cur[block_indent:] if block_indent and len(cur) >= block_indent else cur_stripped)
+                    i += 1
+                run_blocks.append("\n".join(block_lines))
+                continue
+            i += 1
+        self.assertEqual(len(run_blocks), 2)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            fake_bin = root / "_fake_bin"
+            fake_bin.mkdir()
+            pip_log = root / "pip_installs.log"
+            fake_py = fake_bin / "python3"
+            fake_py.write_text(
+                "#!/usr/bin/env bash\n"
+                "if [ \"${1:-}\" = \"-m\" ] && [ \"${2:-}\" = \"pip\" ]; then\n"
+                f"  printf '%s\\n' \"$*\" >> {shlex.quote(str(pip_log))}\n"
+                "  exit 0\n"
+                "fi\n"
+                f"exec {shlex.quote(sys.executable)} \"$@\"\n",
+                encoding="utf-8",
+            )
+            fake_py.chmod(0o755)
+            fake_queue = fake_bin / "poweruser-queue"
+            fake_queue.write_text(
+                "#!/usr/bin/env bash\n"
+                "printf 'QUEUE_ARGS:%s\\n' \"$*\"\n",
+                encoding="utf-8",
+            )
+            fake_queue.chmod(0o755)
+
+            git_repo = root / "repo"
+            git_repo.mkdir()
+            init_script = (
+                "set -e\n"
+                "git init -q\n"
+                "git config user.email test@example.com\n"
+                "git config user.name Test\n"
+                "printf 'one\\n' > a.txt && git add a.txt && git commit -q -m init\n"
+                "git rev-parse HEAD\n"
+                "printf 'two\\n' > a.txt && git add a.txt && git commit -q -m second\n"
+                "git rev-parse HEAD\n"
+            )
+            shas = subprocess.run(
+                ["bash", "-c", init_script],
+                cwd=git_repo,
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=10.0,
+            ).stdout.strip().splitlines()
+            sha1, sha2 = shas[0], shas[1]
+
+            ev_file = root / "pr_event.json"
+            ev_file.write_text(json.dumps({"pull_request": {"title": "t", "body": "Fixes #1"}}), encoding="utf-8")
+            shim_path = f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '/usr/bin:/bin')}"
+
+            pr_proc = subprocess.run(
+                ["bash", "-c", run_blocks[0]],
+                cwd=git_repo,
+                env={
+                    "PATH": shim_path,
+                    "DEFAULT_POWERUSER_REF": default_poweruser_ref,
+                    "POWERUSER_REF": "",
+                    "POWERUSER_DIR": "",
+                    "POWERUSER_DIR_IS_SET": "false",
+                    "GITHUB_EVENT_PATH": str(ev_file),
+                    "GITHUB_REPO": "acme/demo",
+                },
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10.0,
+            )
+            self.assertEqual(pr_proc.returncode, 0, pr_proc.stderr)
+            self.assertIn("sync-pr-issues", pr_proc.stdout)
+
+            push_proc = subprocess.run(
+                ["bash", "-c", run_blocks[1]],
+                cwd=git_repo,
+                env={
+                    "PATH": shim_path,
+                    "DEFAULT_POWERUSER_REF": default_poweruser_ref,
+                    "POWERUSER_REF": "",
+                    "POWERUSER_DIR": "",
+                    "POWERUSER_DIR_IS_SET": "false",
+                    "BEFORE_SHA": sha1,
+                    "HEAD_SHA": sha2,
+                    "GITHUB_REPO": "acme/demo",
+                },
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10.0,
+            )
+            self.assertEqual(push_proc.returncode, 0, push_proc.stderr)
+            self.assertIn("cleanup-merged-issues", push_proc.stdout)
+
+            logged = pip_log.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(logged), 2)
+            for entry in logged:
+                self.assertIn(f"rule0-poweruser.git@{default_poweruser_ref}", entry)
+
+            # Explicit POWERUSER_REF overrides DEFAULT_POWERUSER_REF
+            pip_log.unlink()
+            override_proc = subprocess.run(
+                ["bash", "-c", run_blocks[0]],
+                cwd=git_repo,
+                env={
+                    "PATH": shim_path,
+                    "DEFAULT_POWERUSER_REF": default_poweruser_ref,
+                    "POWERUSER_REF": "v0.2.9",
+                    "POWERUSER_DIR": "",
+                    "POWERUSER_DIR_IS_SET": "true",
+                    "GITHUB_EVENT_PATH": str(ev_file),
+                    "GITHUB_REPO": "acme/demo",
+                },
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10.0,
+            )
+            self.assertEqual(override_proc.returncode, 0, override_proc.stderr)
+            self.assertIn("rule0-poweruser.git@v0.2.9", pip_log.read_text(encoding="utf-8"))
+
+            # Fail closed when both POWERUSER_REF and DEFAULT_POWERUSER_REF are unset
+            unset_proc = subprocess.run(
+                ["bash", "-c", run_blocks[0]],
+                cwd=git_repo,
+                env={
+                    "PATH": shim_path,
+                    "POWERUSER_REF": "",
+                    "GITHUB_EVENT_PATH": str(ev_file),
+                    "GITHUB_REPO": "acme/demo",
+                },
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10.0,
+            )
+            self.assertNotEqual(unset_proc.returncode, 0)
 
     def test_sync_pr_issue_lifecycle_ignores_embedded_pr_review_receipt_issue_refs(self) -> None:
         # Full embedded PR Review Receipt with Pillar 1 historical source_issues (#11 blocked, #12 open)

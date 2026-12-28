@@ -48,6 +48,7 @@ from rule0._guard_advise import (
 )
 from rule0._guard_assets import (
     READ_TOOL_NAMES,
+    audit_workflow_version_pin_drift,
     check_materialized_asset_version_drift,
     format_claude_hook_response,
     is_claude_hook_payload,
@@ -325,6 +326,9 @@ def audit_repo_rule0_invariants(
 
     if r0.check_dockerignore_airgap:
         violations.extend(_check_dockerignore_airgap(root, r0.forbidden_runtime_prefixes, skip_dirs=skip_dirs))
+
+    if r0.check_workflow_version_pins:
+        violations.extend(item["message"] for item in audit_workflow_version_pin_drift(root))
 
     for am in iter_agents_md_files(root, skip_dirs):
         sz = am.stat().st_size
@@ -1344,6 +1348,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                             f"      * {orph['reason']!r}: {orph['occurrence_count']} occ(s) across "
                             f"{orph['file_count']} file(s) | closed: {c_refs} [{files_str}]"
                         )
+                elif rec.get("id") == "workflow_version_pin_drift":
+                    for d in rec.get("drifts") or ():
+                        print(f"      * {d['message']}")
 
             if actionable_recs:
                 print("  Actionable Burn-Down / Hygiene Follow-Ups:")
