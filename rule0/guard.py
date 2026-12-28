@@ -83,6 +83,12 @@ from rule0._guard_layer_gravity import (
     audit_diff_layer_gravity,
     audit_repo_layer_gravity,
 )
+from rule0._guard_pass_cache import (
+    build_diff_check_mode,
+    lookup_guard_pass_cache,
+    record_guard_pass_cache,
+    resolve_clean_staged_tree_sha,
+)
 from rule0._guard_test_quality import audit_code_diff_requires_tests
 from rule0.config import (
     ConfigError,
@@ -313,6 +319,8 @@ def audit_repo_rule0_invariants(
     *,
     config: Optional[ProjectConfig] = None,
     use_cache: bool = True,
+    allow_tree_pass_cache: Optional[bool] = None,
+    cache_hit_out: Optional[Dict[str, str]] = None,
 ) -> List[str]:
     """Run all configured deterministic Rule 0 structural invariants across ``repo_root``."""
     root = Path(repo_root).resolve()
@@ -323,6 +331,16 @@ def audit_repo_rule0_invariants(
             f"rule0 guard requires Python >= {r0.min_python_version[0]}.{r0.min_python_version[1]} "
             f"(configured in rule0.min_python_version); running {sys.version_info[0]}.{sys.version_info[1]}."
         )
+    eff_pass_cache = bool(use_cache if allow_tree_pass_cache is None else allow_tree_pass_cache)
+    pass_tree_sha: Optional[str] = None
+    pass_cache_key: Optional[str] = None
+    if eff_pass_cache:
+        is_hit, pass_tree_sha, pass_cache_key = lookup_guard_pass_cache(root, cfg, check_mode="check")
+        if is_hit and pass_tree_sha:
+            if cache_hit_out is not None:
+                cache_hit_out["tree_sha"] = pass_tree_sha
+                cache_hit_out["check_mode"] = "check"
+            return []
     skip_dirs = set(r0.skip_dirs)
     violations: List[str] = []
 
@@ -438,10 +456,19 @@ def audit_repo_rule0_invariants(
                 f"[ExtraCheckCommand] Command `{cmd_display}` failed (exit {proc.returncode}){suffix}"
             )
 
+    if not violations and eff_pass_cache and pass_tree_sha:
+        record_guard_pass_cache(
+            root,
+            cfg,
+            tree_sha=pass_tree_sha,
+            check_mode="check",
+            cache_key=pass_cache_key,
+        )
+
     return violations
 
 
-def _resolve_diff_base_ref(
+def resolve_diff_base_ref(
     root: Path,
     base_ref: Optional[str] = None,
     *,
@@ -533,7 +560,7 @@ def _collect_diff_added_python_lines(
         diff_cmd = build_canonical_git_diff_cmd(root, ["--cached", "--unified=0", "--", "*.py"])
         diff_label = "staged index"
     else:
-        eff_base = resolved_base if resolved_base is not None else _resolve_diff_base_ref(root, base_ref=base_ref)
+        eff_base = resolved_base if resolved_base is not None else resolve_diff_base_ref(root, base_ref=base_ref)
         if eff_base is None:
             return {}
         diff_cmd = build_canonical_git_diff_cmd(root, ["--unified=0", eff_base, "--", "*.py"])
@@ -613,6 +640,8 @@ def audit_diff_rule0_invariants(
     staged: bool = False,
     pr_body: Optional[str] = None,
     use_cache: bool = True,
+    allow_tree_pass_cache: Optional[bool] = None,
+    cache_hit_out: Optional[Dict[str, str]] = None,
 ) -> List[str]:
     """Audit Python files touched in the active diff (or staged index when ``staged=True``)."""
     root = Path(repo_root).resolve()
@@ -623,12 +652,27 @@ def audit_diff_rule0_invariants(
             f"rule0 diff guard requires Python >= {r0.min_python_version[0]}.{r0.min_python_version[1]}; "
             f"running {sys.version_info[0]}.{sys.version_info[1]}."
         )
+    eff_pass_cache = bool(use_cache if allow_tree_pass_cache is None else allow_tree_pass_cache)
+    diff_check_mode: Optional[str] = None
+    pass_tree_sha: Optional[str] = None
+    pass_cache_key: Optional[str] = None
     if staged:
         eff_base = None
         added_map = _collect_diff_added_python_lines(root, staged=True)
         untracked: Set[str] = set()
     else:
-        eff_base = _resolve_diff_base_ref(root, base_ref=base_ref, default_branch=cfg.worktree.default_branch)
+        eff_base = resolve_diff_base_ref(root, base_ref=base_ref, default_branch=cfg.worktree.default_branch)
+        if eff_pass_cache:
+            diff_check_mode = build_diff_check_mode(root, eff_base, pr_body=pr_body)
+            if diff_check_mode is not None:
+                is_hit, pass_tree_sha, pass_cache_key = lookup_guard_pass_cache(
+                    root, cfg, check_mode=diff_check_mode
+                )
+                if is_hit and pass_tree_sha:
+                    if cache_hit_out is not None:
+                        cache_hit_out["tree_sha"] = pass_tree_sha
+                        cache_hit_out["check_mode"] = diff_check_mode
+                    return []
         added_map = _collect_diff_added_python_lines(root, base_ref=base_ref, resolved_base=eff_base)
         untracked_globs: List[str] = []
         for d in r0.scan_dirs:
@@ -781,6 +825,15 @@ def audit_diff_rule0_invariants(
                 violations.extend(str(x) for x in diff_fn(root, touched_files, added_map, cfg))
         except (OSError, ImportError, ConfigError, ValueError, RuntimeError) as exc:
             violations.append(f"[ExtraDiffChecksFailClosed] Failed running {r0.extra_checks_module}: {exc}")
+
+    if not violations and not staged and eff_pass_cache and diff_check_mode is not None and pass_tree_sha:
+        record_guard_pass_cache(
+            root,
+            cfg,
+            tree_sha=pass_tree_sha,
+            check_mode=diff_check_mode,
+            cache_key=pass_cache_key,
+        )
 
     return violations
 
@@ -1000,7 +1053,10 @@ def handle_hook_payload(
             audit_cfg = cfg if audit_root == root else load_config(audit_root)
             block_cfg = _resolve_hook_target_config(audit_root, root, cfg, audit_cfg)
             violations = audit_repo_rule0_invariants(
-                audit_root, config=audit_cfg, use_cache=not force_full_sweep
+                audit_root,
+                config=audit_cfg,
+                use_cache=not force_full_sweep,
+                allow_tree_pass_cache=True,
             )
             if violations:
                 reason = "[Rule 0 AST Gate] Fix structural Rule 0 violations before commit/push/merge:\n- " + "\n- ".join(violations[:10])
@@ -1009,7 +1065,11 @@ def handle_hook_payload(
             if diff_mode is not None:
                 try:
                     diff_violations = audit_diff_rule0_invariants(
-                        audit_root, config=audit_cfg, staged=(diff_mode == "staged"), use_cache=not force_full_sweep
+                        audit_root,
+                        config=audit_cfg,
+                        staged=(diff_mode == "staged"),
+                        use_cache=not force_full_sweep,
+                        allow_tree_pass_cache=True,
                     )
                 except RuntimeError as exc:
                     return {"decision": "deny", "reason": record_hook_block(audit_root, source="pre_tool_use", reason=f"[Rule 0 Diff Fail-Closed] {exc}", config=block_cfg)}
@@ -1203,21 +1263,37 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         drift_warning = check_materialized_asset_version_drift(root)
         if drift_warning:
             print(f"WARNING: {drift_warning}", file=sys.stderr)
-        violations = audit_repo_rule0_invariants(root, config=cfg, use_cache=not args.no_cache)
+        check_cache_hit: Dict[str, str] = {}
+        violations = audit_repo_rule0_invariants(
+            root, config=cfg, use_cache=not args.no_cache, cache_hit_out=check_cache_hit
+        )
         record_friction_event(root, source=infer_friction_source(), tool="guard", outcome="fail" if violations else "pass", messages=violations, config=cfg)
         if violations:
             for v in violations:
                 print(f"VIOLATION: {v}")
             exit_code = 1
         else:
+            if check_cache_hit.get("tree_sha"):
+                print(f"[Rule 0 Cache HIT: tree={check_cache_hit['tree_sha'][:12]}]")
+            elif args.staged and not args.no_cache:
+                staged_tree_sha = resolve_clean_staged_tree_sha(root, cfg)
+                if staged_tree_sha:
+                    record_guard_pass_cache(root, cfg, tree_sha=staged_tree_sha, check_mode="check")
             print(f"OK: 0 Rule 0 structural violations in {root}")
 
     if args.check_diff:
         if args.staged and args.base_ref:
             print("ERROR: --staged and --base-ref are mutually exclusive.", file=sys.stderr)
             return 2
+        diff_cache_hit: Dict[str, str] = {}
         diff_violations = audit_diff_rule0_invariants(
-            root, base_ref=args.base_ref, config=cfg, staged=args.staged, pr_body=args.pr_body, use_cache=not args.no_cache
+            root,
+            base_ref=args.base_ref,
+            config=cfg,
+            staged=args.staged,
+            pr_body=args.pr_body,
+            use_cache=not args.no_cache,
+            cache_hit_out=diff_cache_hit,
         )
         record_friction_event(root, source=infer_friction_source(), tool="guard", outcome="fail" if diff_violations else "pass", messages=diff_violations, config=cfg)
         if diff_violations:
@@ -1225,6 +1301,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 print(f"DIFF VIOLATION: {v}")
             exit_code = 1
         else:
+            if diff_cache_hit.get("tree_sha"):
+                print(f"[Rule 0 Cache HIT: tree={diff_cache_hit['tree_sha'][:12]}]")
             print(f"OK: 0 Rule 0 diff violations in {root}")
 
     if args.check_issue_claim:

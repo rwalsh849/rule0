@@ -747,13 +747,13 @@ def render_managed_hook(hook_name: str) -> str:
         guard_args = '--repo-root "$REPO_ROOT" --check --check-diff --staged'
         friction_source = "pre_commit"
     elif hook_name == "pre-push":
-        guard_args = '--repo-root "$REPO_ROOT" --check --no-cache --check-diff --check-issue-claim --pre-push-stdin'
+        guard_args = '--repo-root "$REPO_ROOT" --check --check-diff --check-issue-claim --pre-push-stdin'
         friction_source = "pre_push"
     else:
         raise ValueError(f"Unsupported managed hook name: {hook_name}")
     return (
         "#!/usr/bin/env sh\n"
-        f"{MANAGED_HOOK_MARKER} v5\n"
+        f"{MANAGED_HOOK_MARKER} v6\n"
         "# Installed by `rule0 init` and refreshed by `rule0 sync`.\n"
         "set -eu\n\n"
         f'export RULE0_FRICTION_SOURCE="${{RULE0_FRICTION_SOURCE:-{friction_source}}}"\n\n'

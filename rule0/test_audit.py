@@ -1126,8 +1126,11 @@ def _execute_cli_audit(
                 f"AFFECTED TESTS: {len(affected_report['selected_test_files'])}/{affected_report['total_test_files']} "
                 f"test file(s) selected against {affected_report['base_ref']}{fb_note}"
             )
+            reasons_map = affected_report.get("selection_reasons") or {}
             for tf_rel in affected_report["selected_test_files"]:
-                print(f"  - {tf_rel}")
+                tf_reasons = reasons_map.get(tf_rel) or ()
+                suffix = f" ({', '.join(tf_reasons)})" if tf_reasons else ""
+                print(f"  - {tf_rel}{suffix}")
         if summaries:
             status_word = "OK" if combined_ok else "FAILED"
             print(

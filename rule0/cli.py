@@ -819,6 +819,69 @@ def _dispatch_delegated(command: str, rest: Sequence[str]) -> int:
     raise ValueError(f"Unknown delegated subcommand: {command!r}")
 
 
+def _run_select_tests(args: argparse.Namespace) -> int:
+    from rule0._guard_test_selection import select_affected_test_files
+    from rule0.guard import resolve_diff_base_ref
+
+    root = Path(args.repo_root).resolve() if args.repo_root else Path.cwd().resolve()
+    if not root.is_dir():
+        print(f"ERROR: Target repository root does not exist: {root}", file=sys.stderr)
+        return 2
+    try:
+        cfg = load_config(root, config_path=Path(args.config) if args.config else None)
+    except (ConfigError, FileNotFoundError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+
+    raw_base = str(args.base_ref).strip() if args.base_ref else None
+    if not raw_base:
+        try:
+            raw_base = resolve_diff_base_ref(root, default_branch=cfg.worktree.default_branch)
+        except RuntimeError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2
+        if not raw_base:
+            print("ERROR: Unable to resolve default base ref; pass --base-ref <ref>.", file=sys.stderr)
+            return 2
+
+    eff_test_dirs = tuple(args.test_dir) if args.test_dir else None
+    try:
+        report = select_affected_test_files(
+            root,
+            base_ref=raw_base,
+            test_dirs=eff_test_dirs,
+            pattern=args.pattern,
+            config=cfg,
+        )
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+
+    if args.json:
+        print(json.dumps(report, indent=2))
+        return 0
+    if args.paths_only:
+        for tf_rel in report["selected_test_files"]:
+            print(tf_rel)
+        return 0
+
+    fb_note = (
+        f" [FALLBACK FULL SUITE: {report['fallback_reason']}]"
+        if report["fallback_full_suite"]
+        else ""
+    )
+    print(
+        f"AFFECTED TESTS: {len(report['selected_test_files'])}/{report['total_test_files']} "
+        f"test file(s) selected against {report['base_ref']}{fb_note}"
+    )
+    reasons_map = report.get("selection_reasons") or {}
+    for tf_rel in report["selected_test_files"]:
+        tf_reasons = reasons_map.get(tf_rel) or ()
+        suffix = f" ({', '.join(tf_reasons)})" if tf_reasons else ""
+        print(f"  - {tf_rel}{suffix}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="rule0",
@@ -956,6 +1019,38 @@ def build_parser() -> argparse.ArgumentParser:
     )
     ab_parser.add_argument("--json", action="store_true", help="Emit deterministic JSON payload")
 
+    st_parser = subparsers.add_parser(
+        "select-tests",
+        help="Select affected test files for a Git diff (Python AST reverse-imports + non-Python config/asset refs)",
+    )
+    st_parser.add_argument("--repo-root", type=str, default=None, help="Target repository root (default: cwd)")
+    st_parser.add_argument("--config", type=str, default=None, help="Explicit path to `.agents/rule0.json`")
+    st_parser.add_argument(
+        "--base-ref",
+        type=str,
+        default=None,
+        help="Git base ref to diff against (defaults to configured default branch or HEAD)",
+    )
+    st_parser.add_argument(
+        "--test-dir",
+        action="append",
+        default=None,
+        metavar="DIR",
+        help="Test directory to scan (repeatable; defaults to `test_audit.test_dirs`)",
+    )
+    st_parser.add_argument(
+        "--pattern",
+        type=str,
+        default=None,
+        help="Test filename glob pattern (defaults to `test_audit.unittest_pattern`)",
+    )
+    st_parser.add_argument(
+        "--paths-only",
+        action="store_true",
+        help="Print only selected test file paths (one per line) for scripting / pytest invocations",
+    )
+    st_parser.add_argument("--json", action="store_true", help="Emit deterministic JSON payload")
+
     for sub_name, sub_help in _DELEGATED_DESCRIPTIONS:
         sub_p = subparsers.add_parser(sub_name, add_help=False, help=sub_help)
         sub_p.add_argument("args", nargs=argparse.REMAINDER)
@@ -1004,6 +1099,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         from rule0._cli_assurance import run_assurance_brief_cli
 
         return run_assurance_brief_cli(args)
+    if args.command == "select-tests":
+        return _run_select_tests(args)
     parser.print_help()
     return 0
 
