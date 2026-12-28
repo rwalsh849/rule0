@@ -62,7 +62,7 @@ done < <(git worktree list --porcelain | awk '/^worktree /{sub(/^worktree /,"");
 - **Per-worktree dirty/unpushed audit:** Inspect every worktree returned by `git worktree list --porcelain` (primary checkout and all linked worktrees). Emit **`Action needed before closing`** if **any** linked worktree has uncommitted/untracked changes, unpushed commits (`@{u}..HEAD > 0` or a local-only branch ahead of `origin/main` with no upstream), active rebase/merge/cherry-pick, or inspection failure (`UNVERIFIED / AT RISK`).
 - **Stale / merged linked-worktree cross-check:** Whenever `git worktree list` reports `> 1` worktree and companion [`rwalsh849/rule0-poweruser`](https://github.com/rwalsh849/rule0-poweruser) (`poweruser`) is installed, run the strictly read-only audit:
   ```bash
-  poweruser worktree --repo-root . audit
+  poweruser worktree --primary-repo .
   ```
   to flag merged or stale linked worktrees ready for cleanup (never invoke cleanup/prune mutations until the user explicitly authorizes them).
 - **Non-`main` primary checkout hygiene:** Check whether the primary checkout is left on a pushed feature branch with no pending local edits — if so, surface switching back to `main` under `Proposed Actions` (or include `git checkout main && git pull` as Step 0 in `Next-Session Handoff Prompt`) so the next session cannot accidentally branch unrelated work off a feature branch.
@@ -113,7 +113,7 @@ Formatting rules:
 
 ### 2. Git, Branch & Queue State  <!-- Order `[ ]` items before `[x]` items -->
 - [ ] / [x] Working tree (`git status`) & primary checkout branch: <clean on `main` | clean on pushed feature branch `<branch>` — return to `main` recommended | details | UNVERIFIED / AT RISK: error>
-- [ ] / [x] Linked Git worktrees (`git worktree list --porcelain` + optional `poweruser worktree --repo-root . audit`): <all clean & pushed (0 stale) | dirty/unpushed linked worktree blocker (`[ ]`) | merged/stale worktrees ready for cleanup | UNVERIFIED / AT RISK: error>
+- [ ] / [x] Linked Git worktrees (`git worktree list --porcelain` + optional `poweruser worktree --primary-repo .`): <all clean & pushed (0 stale) | dirty/unpushed linked worktree blocker (`[ ]`) | merged/stale worktrees ready for cleanup | UNVERIFIED / AT RISK: error>
 - [ ] / [x] Commits, upstream, stashes & rebase/merge state: <summary | UNVERIFIED / AT RISK: error>
 - [ ] / [x] Open PR / Draft PR & queue locks: <clickable GitHub links | UNVERIFIED / AT RISK: error>
 
