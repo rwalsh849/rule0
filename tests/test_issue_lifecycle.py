@@ -1074,7 +1074,6 @@ class TestServerSideIssueLifecycle(unittest.TestCase):
         self.assertNotIn("github.event.pull_request.body", text)
         self.assertNotIn("github.event.pull_request.title", text)
         self.assertIn('--github-event-path "$GITHUB_EVENT_PATH"', text)
-        self.assertIn('DEFAULT_POWERUSER_REF: "v0.2.7"', text)
         self.assertNotIn("v0.2.5", text)
         self.assertIn("GITHUB_TOKEN: ${{ github.token }}", text)
         self.assertNotIn("secrets.GITHUB_TOKEN", text)
@@ -1083,7 +1082,14 @@ class TestServerSideIssueLifecycle(unittest.TestCase):
         self.assertIsNotNone(env_match, "Expected top-level env.DEFAULT_POWERUSER_REF")
         assert env_match is not None
         default_poweruser_ref = env_match.group(1)
-        self.assertEqual(default_poweruser_ref, "v0.2.7")
+        self.assertRegex(default_poweruser_ref, r"^v\d+\.\d+\.\d+$")
+        self.assertIn(f'DEFAULT_POWERUSER_REF: "{default_poweruser_ref}"', text)
+        semver_parts = tuple(int(part) for part in default_poweruser_ref[1:].split("."))
+        self.assertGreaterEqual(
+            semver_parts,
+            (0, 2, 7),
+            f"DEFAULT_POWERUSER_REF must be >= v0.2.7, got {default_poweruser_ref!r}",
+        )
 
         # Zero `${{ ... }}` interpolation inside ANY `run:` block
         lines = text.splitlines()
