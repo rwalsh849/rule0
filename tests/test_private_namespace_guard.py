@@ -86,9 +86,17 @@ class TestPrivatePackagingGuards(unittest.TestCase):
             self.assertIn("[PrivateNamespaceGuard]", clash[0])
             self.assertIn("'core'", clash[0])
 
-            # Prefixed name passes cleanly
+            # Prefixed name passes cleanly (including PEP 503 case/underscore normalization)
             (root / "pyproject.toml").write_text('[project]\nname = "acme-core"\nversion = "1.0.0"\n', encoding="utf-8")
             self.assertEqual(audit_private_package_namespace(root, "acme-"), [])
+            (root / "pyproject.toml").write_text('[project]\nname = "ACME_Core"\nversion = "1.0.0"\n', encoding="utf-8")
+            self.assertEqual(audit_private_package_namespace(root, "acme-"), [])
+
+            # Prefix-only name with empty suffix fails closed
+            (root / "pyproject.toml").write_text('[project]\nname = "acme-"\nversion = "1.0.0"\n', encoding="utf-8")
+            empty_suffix = audit_private_package_namespace(root, "acme-")
+            self.assertNotEqual(empty_suffix, [])
+            self.assertIn("[PrivateNamespaceGuard]", empty_suffix[0])
 
     def test_forbid_public_pypi_publish_catches_all_upload_vectors(self) -> None:
         from tempfile import TemporaryDirectory
@@ -112,10 +120,19 @@ class TestPrivatePackagingGuards(unittest.TestCase):
 
             for vector_name, bad_line in (
                 ("twine_upload", "      - run: twine upload dist/*\n"),
+                ("twine_flags_upload", "      - run: twine --verbose upload dist/*\n"),
                 ("gh_action_pypi", "      - uses: pypa/gh-action-pypi-publish@v1\n"),
                 ("upload_pypi_org", "      - run: curl https://upload.pypi.org/legacy/\n"),
                 ("test_pypi_org", "      - run: curl https://test.pypi.org/legacy/\n"),
                 ("uv_publish", "      - run: uv publish dist/*\n"),
+                ("uv_flags_publish", "      - run: uv --no-cache publish dist/*\n"),
+                ("maturin_publish", "      - run: maturin publish --skip-existing\n"),
+                ("poetry_publish", "      - run: poetry publish\n"),
+                ("flit_publish", "      - run: flit publish\n"),
+                ("hatch_publish", "      - run: hatch publish\n"),
+                ("pdm_publish", "      - run: pdm publish\n"),
+                ("quoted_hash_then_upload", "      - run: echo 'a#b' && twine upload dist/*\n"),
+                ("spoofed_rule0_ok_in_quotes", "      - run: echo '# rule0-ok: fake' && uv publish\n"),
             ):
                 with self.subTest(vector_name):
                     bad_wf = wf_dir / f"bad_{vector_name}.yml"
@@ -125,6 +142,14 @@ class TestPrivatePackagingGuards(unittest.TestCase):
                     self.assertNotEqual(viols, [])
                     self.assertEqual(len(viols), 1)
                     self.assertIn("[PrivateRepoNoPyPI]", viols[0])
+
+            # Composite actions under .github/actions/ are also scanned fail-closed
+            act_dir = root / ".github" / "actions" / "release"
+            act_dir.mkdir(parents=True, exist_ok=True)
+            (act_dir / "action.yml").write_text("runs:\n  steps:\n    - run: maturin publish\n", encoding="utf-8")
+            act_viols = audit_forbid_public_pypi_publish(root)
+            self.assertNotEqual(act_viols, [])
+            self.assertIn("[PrivateRepoNoPyPI]", act_viols[0])
 
     def test_audit_repo_rule0_invariants_opt_in_integration(self) -> None:
         from tempfile import TemporaryDirectory

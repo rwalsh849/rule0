@@ -80,3 +80,18 @@ Whenever a full audit or diff-scoped cold audit touches simulators, emulators, s
 3. **Are failure thresholds characterized and persisted? (Envelope + Ledger):** Did verification sweep stress axes past nominal until failure (or a proven invariant) rather than testing only happy-path points, with BEFORE vs. AFTER failure thresholds and rates persisted to the append-only experiment ledger by default?
 
 Every confirmed harness-masking flaw or uncharacterized failure boundary MUST climb the 4-Rung Defense Ladder (§5): fix both the SUT and the harness, add the deterministic negative calibration/regression test, add a repo-local deterministic guard (`scripts/rule0_repo_checks.py` or `rule0.layer_gravity`) when the shortcut is concrete, and register the behavioral class in `docs/agents/DOMAIN_PROBES.md` + SDID `DEC-*` `anti_specs`.
+
+---
+
+## 7. Multi-Repo & Abstract/Concrete LFT Sweep Taxonomy
+
+Single-repository audits cannot detect defects that live strictly **on seams between repositories** (abstract base ↔ concrete specialization, producer ↔ consumer contract, or CI runner ↔ wheelhouse). In modular multi-repository fleets, complement internal sweeps with six specialized inter-component LFT sweeps, each owned at the lowest authoritative layer (`RULE0.md` §6):
+
+| Sweep Class | Failure Class Targeted | Authoritative Owner |
+| :--- | :--- | :--- |
+| **1. Conformance Negative Calibration** | Hollow or self-testing base conformance suites that pass broken concrete fakes (untested tampered tokens, self-reported latency, unverified digests). | **Abstract Base Repo** (pytest negative calibration suite against deliberately broken fakes) |
+| **2. Abstract-Purity & Inheritance Leak** | Concrete domain terms, sibling hazards, or non-`final` anti-specs leaking into abstract base repos, base lockfiles, or built base wheels. | **SDID Spec Engine** (`--audit-base-leaks`, `inheritance: final` filtering) + **Concrete Repo** (owns private term list) |
+| **3. Bidirectional Wire-Contract Fuzz** | Producer/consumer schema asymmetry: producers fabricating passing defaults or failing open on bad inputs; consumers crashing on schema-valid optional/nullable fields. | **Contract Producer** (fail-closed validation) + **Contract Consumer** (schema-valid fuzzing) |
+| **4. Cross-Layer Envelope Alignment** | Divergent SI units, CRS frames, or numeric bounds between vertically coupled layers (e.g., NLU parser bounds vs. execution/flight safety envelopes). | **Concrete Platform Integrator** (cross-layer alignment test importing both layers) |
+| **5. Fleet Supply-Chain & Upgrade Lifecycle** | Missing release checksums/completeness, unverified consumer wheel installs, non-`abi3` platform/ABI mismatches, dead base-upgrade checks, or governance pin drift. | **Fleet Runner / CI Orchestrator** (read-only fleet audit CLI) + **`rule0` core** (`DEC-024`) |
+| **6. Numerical & `NaN`-Immunity Boundary** | `NaN`-bypassable range gates (`x < lo or x > hi` without `math.isfinite`), `bool`-as-`int`, sign-dropping regex `\b`, ReDoS patterns, and unbounded decompression bombs. | **Each Component Repo** (parameterized boundary tests + `DOMAIN_PROBES.md`) + **`rule0` core** |
