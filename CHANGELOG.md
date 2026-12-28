@@ -2,6 +2,21 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
+## 2.3.10 (2026-12-28)
+
+Drop-in patch release aligning Antigravity operator `Gemini Hydrogen` guidance with `>= 5 min` cache-wipe telemetry, adding linked-worktree CLI path and exact `sdid spec --repo-root . --context-for <path>` dispatch instructions to Mode B cold audits (`#352`, PR #353), updating `test_issue_lifecycle.py` to assert SemVer `>= v0.2.7` on `DEFAULT_POWERUSER_REF` (PR #354), and bumping `DEFAULT_POWERUSER_REF` to `v0.2.10`.
+
+### Changed & Fixed
+- **Operator Best Practices & Mode B Worktree Cold-Audit Guidance (`adapters/antigravity/OPERATOR_BEST_PRACTICES.md`, `skills/looking-for-trouble/SKILL.md` — PR #353, closes #352):**
+  - Updated `OPERATOR_BEST_PRACTICES.md` Section 1 to recommend standalone `Gemini Neon` or `Gemini Carbon` for long-lived / `>= 5 min` sleeping tabs (noting `Gemini Hydrogen`'s `~32%` `>= 5 min` cold-wipe rate and reserving it for `< 3 min` quota-forced bursts).
+  - Updated `skills/looking-for-trouble/SKILL.md` Mode B Step 1 to specify the exact `sdid spec --repo-root . --context-for <path>` subcommand and require passing resolved primary-checkout `rule0` / `sdid` executable paths inside linked Git worktrees.
+- **Lifecycle Workflow Pin & Test Resilience (`enforcement/github-actions/rule0-issue-lifecycle.yml`, `tests/test_issue_lifecycle.py` — PR #354):**
+  - Bumped `DEFAULT_POWERUSER_REF` from `v0.2.9` to `v0.2.10` and updated `test_lifecycle_workflow_template_security_syntax_and_level3_materialization` to verify SemVer `>= v0.2.7` instead of a stale hardcoded patch pin.
+
+### Upgrade Notes
+- **Drop-in patch release (`2.3.9` → `2.3.10`):** Zero breaking CLI, config, or Python public API changes.
+- **Recommended companion trio:** `pip install -U "rule0==2.3.10" "rule0-sdid==0.13.4" "rule0-poweruser==0.2.10" && rule0 sync --repo-root . --show-upgrade-notes` (or `git -C .rule0 fetch --tags && git -C .rule0 checkout v2.3.10`).
+
 ## 2.3.9 (2026-12-28)
 
 Drop-in patch release adding `.html` and `.css` support to `NON_PYTHON_ASSET_EXTENSIONS` (with generic basenames `index.html`, `styles.css`, `style.css`, `main.css`, and `app.css` requiring parent-directory or repo-root-anchored context) so targeted test selection covers static frontend templates and stylesheets (`#349`, PR #350), and bumping `DEFAULT_POWERUSER_REF` to `v0.2.9`.
