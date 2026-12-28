@@ -89,3 +89,24 @@ Nominal single-point unit tests routinely pass `100%` while real systems fail ca
 2. **Honest-Harness Non-Masking & Calibration Litmus Test ("Prove the Harness Can Fail"):** Simulators, emulators, mocks, and stateful test doubles MUST NOT silently enforce invariants owned by the System Under Test (SUT) — no silent clamping/flooring, auto-healing, hidden retries, or zero-inertia/zero-latency shortcuts that swallow violations. Violations in a harness MUST trigger honest failure, collision, or halt events. Pair every simulator or stateful boundary harness with a **negative calibration test** that bypasses the SUT guard, feeds a known-illegal or physics-violating input directly into the harness, and asserts that the harness itself reports the violation.
 3. **Zero-Effort Default Ledger Provenance:** Test-until-failure stress harnesses MUST persist BEFORE and AFTER baseline/candidate curves and thresholds to the append-only experiment ledger by default (never stranding baselines solely in ephemeral scratch files).
 4. **Simultaneous 4-Rung Defense Escalation:** Whenever a stress sweep or audit uncovers a real failure mode or harness-masking flaw, climb all four rungs together ([`LOOKING_FOR_TROUBLE.md`](LOOKING_FOR_TROUBLE.md) §5): fix the production guard **and** the harness fidelity flaw, add a fast deterministic negative calibration/regression test, promote concrete repo-specific banned shortcuts into deterministic guards (`scripts/rule0_repo_checks.py` or `rule0.layer_gravity`), and register the behavioral failure class in `docs/agents/DOMAIN_PROBES.md` plus SDID `DEC-*` `anti_specs`.
+
+---
+
+## 8. Error-to-Error-Class Generalization (Anti-Whack-a-Mole Companion to §1–§2)
+
+> **Never stop at patching one broken instance when the underlying error belongs to a repeatable class.**
+
+Fixing a single bug cleanly without generalizing it prevents immediate hacks (§1–§2) yet still invites **whack-a-mole engineering**: the exact same structural defect recurs in sibling modules, adjacent schemas, future specs, or sibling repositories. Whenever a **design-time** error (spec contradiction, architecture/cold-audit P0/P1 finding) or a **development-time** error (bugfix, test/CI failure, packaging collision, runtime fault) surfaces beyond a trivial typo, apply the **4-Step Class-Expansion Protocol**:
+
+1. **Name the Error Class:** State the violated structural invariant — not just the single failing line, file, or reproducer (e.g., *"un-prefixed private package colliding with a public registry name"* rather than *"rename package X"*).
+2. **Sibling Sweep:** Search the current module, repository, and (where applicable) cross-repo contracts or sibling repositories for every other instance of the same error class before closing the task.
+3. **Structural / Mechanical Elimination at the Lowest Authoritative Layer (§6):** Eliminate the entire class with the strongest durable defense, in priority order:
+   - *(a) Make invalid states unrepresentable* via types, schemas, or protocol invariants.
+   - *(b) Add a deterministic mechanical guard* (`rule0` built-in opt-in config such as `rule0.private_package_prefix` / `rule0.forbid_public_pypi_publish`, `rule0.layer_gravity`, `scripts/rule0_repo_checks.py`, or SDID contract/envelope checks).
+   - *(c) Add parameterized or property-based negative tests* covering the class rather than only the single reproducer.
+4. **Institutional Negative Memory:** When a mechanical check alone cannot capture the full semantic class, register the class in `docs/agents/DOMAIN_PROBES.md` and/or SDID `DEC-*` `anti_specs` / `HAZ-*`.
+
+**Blast-Radius Calibrated Ceremony & Promotion ("Rule of Two Repos"):**
+- Trivial mechanical typos (`XS` spelling/syntax slips) require zero extra ceremony.
+- Bugfix PRs, P0/P1 cold-audit findings, and `looking-for-trouble` sweeps SHOULD include a concise 1–3 line note: `Error Class`, `Sibling Sweep`, and `Class Defense`.
+- Once the same custom check in `scripts/rule0_repo_checks.py` or `DOMAIN_PROBES.md` prevents a defect across **two or more repositories** (or addresses a high-severity supply-chain/safety class), graduate it upstream into a pure-stdlib opt-in `rule0` or `rule0-sdid` guard so every repository inherits the defense automatically.
