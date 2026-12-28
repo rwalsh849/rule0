@@ -41,7 +41,7 @@ If you prefer zero Python package installation inside consumer environments, mou
 
 ```bash
 git submodule add https://github.com/rwalsh849/rule0.git .rule0
-git -C .rule0 checkout v2.3.8
+git -C .rule0 checkout v2.3.9
 python3 .rule0/rule0/guard.py --repo-root . --baseline-report --json
 sh .rule0/enforcement/git-hooks/install_hooks.sh
 python3 .rule0/rule0/cli.py verify --repo-root .
@@ -54,8 +54,8 @@ For submodule SDID integration, mount `.sdid` (`https://github.com/rwalsh849/rul
 Paste this prompt into your AI coding agent inside any new or brownfield repository:
 
 ```markdown
-Install `rule0` via `pip install "rule0==2.3.8"` (or attach
-`https://github.com/rwalsh849/rule0.git` as a `.rule0` submodule at `v2.3.8`), then follow
+Install `rule0` via `pip install "rule0==2.3.9"` (or attach
+`https://github.com/rwalsh849/rule0.git` as a `.rule0` submodule at `v2.3.9`), then follow
 `adopt-rule0` at **Level 1** (`<= 5` commands, `0` subagents — or specify Level 2 / Level 3):
 1. Run `rule0 init --repo-root . --level 1 --harness auto` and `rule0 guard --repo-root . --baseline-report --json`,
    locking clean directories in `locked_clean_paths` and decreasing-only `ratchet_caps` for any legacy debt

@@ -2,6 +2,19 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
+## 2.3.9 (2026-12-28)
+
+Drop-in patch release adding `.html` and `.css` support to `NON_PYTHON_ASSET_EXTENSIONS` (with generic basenames `index.html`, `styles.css`, `style.css`, `main.css`, and `app.css` requiring parent-directory or repo-root-anchored context) so targeted test selection covers static frontend templates and stylesheets (`#349`, PR #350), and bumping `DEFAULT_POWERUSER_REF` to `v0.2.9`.
+
+### Added & Fixed
+- **`.html` & `.css` Targeted Test Selection (`rule0/_guard_test_selection.py`, `spec/capabilities/CAP-002.md`, `tests/test_tree_pass_cache_and_asset_selection.py` — PR #350, closes #349):**
+  - Added `.html` and `.css` to `NON_PYTHON_ASSET_EXTENSIONS` and generic basenames (`index.html`, `styles.css`, `style.css`, `main.css`, `app.css`) to `GENERIC_ASSET_BASENAMES` so distinctive templates/stylesheets match directly while generic basenames require multi-segment path context.
+  - Bumped `DEFAULT_POWERUSER_REF` in `enforcement/github-actions/rule0-issue-lifecycle.yml` from `v0.2.8` to `v0.2.9`.
+
+### Upgrade Notes
+- **Drop-in patch release (`2.3.8` → `2.3.9`):** Zero breaking CLI, config, or Python public API changes.
+- **Recommended companion trio:** `pip install -U "rule0==2.3.9" "rule0-sdid==0.13.3" "rule0-poweruser==0.2.9" && rule0 sync --repo-root . --show-upgrade-notes` (or `git -C .rule0 fetch --tags && git -C .rule0 checkout v2.3.9`).
+
 ## 2.3.8 (2026-12-27)
 
 Drop-in patch release adding a fail-closed `HEAD^{tree}` guard/diff pass cache eliminating redundant full-repo scans across `pre-commit`, `pre-push`, `PreToolUse`, and `poweruser train` (`#344`), extending `_guard_test_selection` with a cached non-Python config/infra asset reverse-reference index and `rule0 select-tests` CLI (`#345`), and documenting GitHub `deleteBranchOnMerge` + `fetch.prune` onboarding hygiene (`#346`) (PR #347).
