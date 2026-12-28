@@ -32,7 +32,7 @@ from rule0.config import ProjectConfig
 from rule0.plugins import get_plugin_cache_fingerprint
 
 PASS_CACHE_VERSION = 1
-PASS_CACHE_FILENAME = "rule0_guard_pass_cache.json"
+GUARD_TREE_CACHE_FILENAME = "rule0_guard_pass_cache.json"
 MAX_PASS_CACHE_ENTRIES = 32
 
 _HEX_SHA_RE = re.compile(r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")
@@ -66,7 +66,7 @@ def resolve_guard_pass_cache_path(repo_root: Path) -> Optional[Path]:
         git_common = resolve_git_dir(root)
     if git_common is None or not git_common.is_dir():
         return None
-    cache_path = git_common / PASS_CACHE_FILENAME
+    cache_path = git_common / GUARD_TREE_CACHE_FILENAME
     if is_link_or_junction(cache_path):
         sys.stderr.write(f"WARNING: refusing symlinked guard pass cache {cache_path}; running full scan.\n")
         return None
