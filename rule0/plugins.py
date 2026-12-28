@@ -25,6 +25,7 @@ __all__ = [
     "PluginLoadError",
     "Rule0Plugin",
     "clear_builtin_plugin_factories",
+    "get_plugin_cache_fingerprint",
     "load_plugins",
     "register_builtin_plugin_factory",
     "resolve_plugin_spec_cli",
@@ -196,6 +197,39 @@ def unregister_builtin_plugin_factory(name: str) -> None:
 def clear_builtin_plugin_factories() -> None:
     """Clear all in-process built-in plugin factories (primarily for hermetic tests)."""
     _BUILTIN_PLUGIN_FACTORIES.clear()
+
+
+def get_plugin_cache_fingerprint(config: ProjectConfig) -> Dict[str, Any]:
+    """Return a deterministic metadata-only fingerprint of installed/registered plugins for pass-cache keys."""
+    ep_versions: Dict[str, str] = {}
+    try:
+        eps = importlib.metadata.entry_points(group=PLUGIN_ENTRY_POINT_GROUP)
+    except (OSError, ValueError, ImportError):
+        eps = ()
+    for ep in eps:
+        dist = getattr(ep, "dist", None)
+        if dist is not None:
+            ep_versions[str(ep.name)] = f"{dist.name}=={dist.version}"
+        else:
+            ep_versions[str(ep.name)] = str(getattr(ep, "value", ""))
+
+    companion_versions: Dict[str, Optional[str]] = {}
+    for pkg_name in ("rule0-sdid", "rule0-poweruser"):
+        try:
+            companion_versions[pkg_name] = importlib.metadata.version(pkg_name)
+        except importlib.metadata.PackageNotFoundError:
+            companion_versions[pkg_name] = None
+
+    builtin_sig = {
+        name: f"{getattr(fac, '__module__', '')}.{getattr(fac, '__qualname__', '')}@{id(fac)}"
+        for name, fac in sorted(_BUILTIN_PLUGIN_FACTORIES.items())
+    }
+    return {
+        "entry_points": dict(sorted(ep_versions.items())),
+        "companions": companion_versions,
+        "builtins": builtin_sig,
+        "plugin_modules": list(config.rule0.plugin_modules),
+    }
 
 
 def _resolve_confined_plugin_path(repo_root: Path, rel_module_path: str) -> Path:

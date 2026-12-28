@@ -100,7 +100,7 @@ Evaluated in strict sequence; first violation denies immediately:
    - Checks session receipts (`<artifactDirectoryPath>/scratch/rule0_context_receipts.json` or `<common_gitdir>/rule0_context_receipts_<digest>.json`) and CLI pre-warmed receipts (`<common_gitdir>/rule0_context_receipts_cli.json`) invalidated by `spec/` tree fingerprint changes.
    - Unmapped in-scope targets (`0` nodes in `system_graph.json`) fail closed with `[SpecUnmappedTarget]` without recording a receipt; uncached mapped targets surface owning node(s), `forbidden_deps`, `CAP-*`/`DEC-*`/`CONTRACT-*`/`HAZ-*`, `anti_specs`, and `reopen_triggers` via `[SpecPreEditContext]` and record the session receipt so retry succeeds.
 5. **Mutating Release AST / Diff Gate** (when `classify_release_cmd()` marks the command mutating):
-   - Runs structural `audit_repo_rule0_invariants()` (bypassing cache on `force_full_sweep`: `git push`, non-`--ff-only` `git merge`, `git rebase <default>`, `gh pr merge`, or configured `full_sweep_patterns`).
+   - Runs structural `audit_repo_rule0_invariants()` (bypassing the mtime AST cache on `force_full_sweep`: `git push`, non-`--ff-only` `git merge`, `git rebase <default>`, `gh pr merge`, or configured `full_sweep_patterns`, while permitting fail-closed `HEAD^{tree}` cryptographic pass-cache hits on clean already-verified trees).
    - If structural checks pass and `classify_diff_guard_mode()` returns `"staged"` (standalone `git commit` without `-a` or preceding `git add`) or `"working_tree"` (`git commit -a`, `git add ... && git commit`, `git push`, non-`--ff-only` `git merge`, `gh pr create`/`merge`), runs diff-level Rule 0 checks.
    - Diff errors fail closed with `[Rule 0 Diff Fail-Closed]`.
 
