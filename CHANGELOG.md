@@ -2,6 +2,23 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
+## 2.3.7 (2026-12-27)
+
+Drop-in patch release fixing fail-closed Git diff hooks on newly initialized unborn-`HEAD` (0-commit) repositories (including SHA-256 Git repos) while keeping corrupt/non-git repos fail-closed (`#339`, PR #340), and updating `skills/session-shutdown-check/SKILL.md` to invoke canonical `poweruser worktree --primary-repo .` backed by a new `[SelfCheckCompanionCli]` self-check (`#341`, PR #342).
+
+### Fixed & Added
+- **Unborn-`HEAD` (0-Commit) Repository Support & Hardened Ref Validation (`rule0/config.py`, `rule0/guard.py`, `rule0/_guard_test_diff.py`, `spec/capabilities/{CAP-001,CAP-002}.md`, `tests/test_unborn_head_diff.py` — PR #340, closes #339):**
+  - Added `GIT_EMPTY_TREE_SHA`, `GIT_EMPTY_TREE_SHA256`, `GIT_EMPTY_TREE_SHAS`, and `resolve_git_head_or_empty_tree(repo_root)` — returning `"HEAD"` when commits exist, computing the repository's matching empty-tree SHA strictly when inside a valid worktree whose symbolic `refs/heads/*` ref is genuinely unborn (`git show-ref --verify --quiet` exit `1`), and returning `"HEAD"` for non-git directories, detached/corrupt `HEAD`, or broken refs so callers fail closed.
+  - Updated `_resolve_diff_base_ref()`, `compute_code_diff_sha256()`, `resolve_git_merge_base()`, `_file_has_code_diff_rule0_ok()`, and `find_untested_code_diff_files()` so `Stop` and `PreToolUse` (`git commit`) diff guards enforce all Rule 0 AST/Layer-Gravity/test-diff invariants on unborn-`HEAD` repos instead of crashing with exit `128`.
+- **Canonical `poweruser worktree` CLI in `session-shutdown-check` & Companion CLI Parity Self-Check (`skills/session-shutdown-check/SKILL.md`, `scripts/rule0_self_checks.py`, `tests/test_self_checks.py`, `tests/test_cli.py` — PR #342, closes #341):**
+  - Updated `skills/session-shutdown-check/SKILL.md` to invoke `poweruser worktree --primary-repo .` (matching `rule0-poweruser`'s read-only dry-run audit CLI).
+  - Added `_check_companion_cli_invocations()` (`[SelfCheckCompanionCli]`) in `scripts/rule0_self_checks.py` validating `poweruser` CLI invocations across `skills/`, `standards/`, and `adapters/` statically and against live `poweruser.*.build_parser()` parsers when installed.
+- **Refreshed `DEFAULT_POWERUSER_REF` in `enforcement/github-actions/rule0-issue-lifecycle.yml`:** Bumped default companion pin from `v0.2.6` to `v0.2.7`.
+
+### Upgrade Notes
+- **Drop-in patch release (`2.3.6` → `2.3.7`):** Zero breaking CLI, config, or Python public API changes.
+- **Recommended companion trio:** `pip install -U "rule0==2.3.7" "rule0-sdid==0.13.1" "rule0-poweruser==0.2.7" && rule0 sync --repo-root . --show-upgrade-notes` (or `git -C .rule0 fetch --tags && git -C .rule0 checkout v2.3.7`).
+
 ## 2.3.6 (2026-12-27)
 
 Drop-in patch release adding automatic `pyproject.toml` vs. `.github/workflows/rule0-*.yml` version-pin drift detection (`rule0 guard --advise` and opt-in fail-closed `rule0.check_workflow_version_pins: true`) and deduplicating `POWERUSER_REF` in `enforcement/github-actions/rule0-issue-lifecycle.yml` behind a single top-level `env.DEFAULT_POWERUSER_REF: "v0.2.6"` (`#336`, PR #337).
