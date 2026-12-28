@@ -83,6 +83,10 @@ from rule0._guard_layer_gravity import (
     audit_diff_layer_gravity,
     audit_repo_layer_gravity,
 )
+from rule0._guard_packaging import (
+    audit_forbid_public_pypi_publish,
+    audit_private_package_namespace,
+)
 from rule0._guard_pass_cache import (
     build_diff_check_mode,
     lookup_guard_pass_cache,
@@ -349,6 +353,12 @@ def audit_repo_rule0_invariants(
 
     if r0.check_workflow_version_pins:
         violations.extend(item["message"] for item in audit_workflow_version_pin_drift(root))
+
+    if r0.private_package_prefix is not None:
+        violations.extend(audit_private_package_namespace(root, r0.private_package_prefix))
+
+    if r0.forbid_public_pypi_publish:
+        violations.extend(audit_forbid_public_pypi_publish(root))
 
     for am in iter_agents_md_files(root, skip_dirs):
         sz = am.stat().st_size

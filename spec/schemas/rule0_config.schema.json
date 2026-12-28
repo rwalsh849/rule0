@@ -119,6 +119,17 @@
           "default": false,
           "description": "Opt-in fail-closed check comparing exact pyproject.toml rule0/rule0-poweruser pins against .github/workflows/rule0-*.yml ref defaults and shell fallbacks (#336)."
         },
+        "private_package_prefix": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "default": null,
+          "description": "Opt-in fail-closed private package namespace prefix required on root pyproject.toml [project].name to prevent public registry name-squatting and dependency-confusion collisions (DEC-024, #356)."
+        },
+        "forbid_public_pypi_publish": {
+          "type": "boolean",
+          "default": false,
+          "description": "Opt-in fail-closed check rejecting public PyPI publishing references (twine upload, uv publish, pypa/gh-action-pypi-publish, upload.pypi.org, test.pypi.org) in .github/workflows/*.y*ml (DEC-024, #356)."
+        },
         "pre_read_hook": {
           "type": "boolean",
           "default": false,

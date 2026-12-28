@@ -213,6 +213,13 @@ def _parse_rule0_section(raw: Mapping[str, Any]) -> Rule0Config:
     extra_mod = raw.get("extra_checks_module")
     if extra_mod is not None:
         extra_mod = _require_str(extra_mod, "rule0.extra_checks_module")
+    private_pkg_prefix = raw.get("private_package_prefix")
+    if private_pkg_prefix is not None:
+        private_pkg_prefix = _require_str(private_pkg_prefix, "rule0.private_package_prefix")
+        if any(ch.isspace() for ch in private_pkg_prefix):
+            raise ConfigError(
+                f"Config field 'rule0.private_package_prefix' must not contain whitespace, got {private_pkg_prefix!r}"
+            )
     max_mod_lines: Optional[int] = None
     if raw.get("max_module_lines") is not None:
         max_mod_lines = _require_int(raw["max_module_lines"], "rule0.max_module_lines", minimum=50)
@@ -471,6 +478,12 @@ def _parse_rule0_section(raw: Mapping[str, Any]) -> Rule0Config:
         )
         if "check_workflow_version_pins" in raw
         else defaults.check_workflow_version_pins,
+        private_package_prefix=private_pkg_prefix,
+        forbid_public_pypi_publish=_require_bool(
+            raw["forbid_public_pypi_publish"], "rule0.forbid_public_pypi_publish"
+        )
+        if "forbid_public_pypi_publish" in raw
+        else defaults.forbid_public_pypi_publish,
         pre_read_hook=_require_bool(raw["pre_read_hook"], "rule0.pre_read_hook")
         if "pre_read_hook" in raw
         else defaults.pre_read_hook,

@@ -393,22 +393,22 @@
     {
       "anti_spec": "Never enable private_package_prefix or forbid_public_pypi_publish by default for public repositories (both MUST remain strictly opt-in with None / False defaults)",
       "decision_id": "DEC-024",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never hardcode any specific organization, user, or private repository prefix inside rule0 core code, schemas, standards, or tests",
       "decision_id": "DEC-024",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never perform live network lookups (e.g. querying pypi.org over HTTP) inside deterministic rule0 guard --check hot paths",
       "decision_id": "DEC-024",
-      "status": "provisional"
+      "status": "accepted"
     },
     {
       "anti_spec": "Never require heavyweight ceremony for trivial XS typos when applying Error-to-Error-Class Generalization",
       "decision_id": "DEC-024",
-      "status": "provisional"
+      "status": "accepted"
     }
   ],
   "capabilities": [
@@ -2112,14 +2112,17 @@
         "doc:spec/capabilities/CAP-002.md",
         "doc:spec/schemas/rule0_config.schema.json",
         "doc:standards/RULE0.md",
-        "issue:356"
+        "issue:356",
+        "test:tests/test_private_namespace_guard.py"
       ],
       "extends": [
         "DEC-001",
         "DEC-004"
       ],
       "id": "DEC-024",
-      "negative_verification_tests": [],
+      "negative_verification_tests": [
+        "tests/test_private_namespace_guard.py::TestPrivatePackagingGuards::test_config_validation_and_defaults"
+      ],
       "path": "spec/decisions/DEC-024.md",
       "reopen_triggers": [
         "Multi-package monorepos (e.g. Cargo/uv workspaces with multiple nested pyproject.toml or Cargo.toml manifests) require recursive private_package_prefix scanning beyond root pyproject.toml",
@@ -2129,9 +2132,14 @@
         "356"
       ],
       "source_prs": [],
-      "status": "provisional",
+      "status": "accepted",
       "title": "Error-to-Error-Class Generalization Companion Principle & Opt-In Private Packaging Air-Gap Guards",
-      "verification_tests": []
+      "verification_tests": [
+        "tests/test_private_namespace_guard.py::TestPrivatePackagingGuards::test_audit_repo_rule0_invariants_opt_in_integration",
+        "tests/test_private_namespace_guard.py::TestPrivatePackagingGuards::test_config_validation_and_defaults",
+        "tests/test_private_namespace_guard.py::TestPrivatePackagingGuards::test_forbid_public_pypi_publish_catches_all_upload_vectors",
+        "tests/test_private_namespace_guard.py::TestPrivatePackagingGuards::test_private_namespace_guard_enforces_prefix_fail_closed"
+      ]
     }
   ],
   "nodes": [
