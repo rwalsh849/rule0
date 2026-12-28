@@ -251,6 +251,24 @@ class TestGuardTreePassCache(unittest.TestCase):
             self.assertEqual(rc_pp2, 0, err_pp2)
             self.assertEqual(out_pp2.count(f"[Rule 0 Cache HIT: tree={committed_tree[:12]}]"), 2)
 
+            # Changing GITHUB_WORKSPACE invalidates diff pass cache while keeping structural tree cache valid
+            with mock.patch.dict(os.environ, {"GITHUB_WORKSPACE": str(wt_dir)}):
+                rc_ws, out_ws, err_ws = _run_guard_cli(
+                    ["--repo-root", str(wt_dir), "--check", "--check-diff", "--base-ref", "main"]
+                )
+            self.assertEqual(rc_ws, 0, err_ws)
+            self.assertEqual(out_ws.count(f"[Rule 0 Cache HIT: tree={committed_tree[:12]}]"), 1)
+
+            # Amending commit message (identical HEAD^{tree}, new HEAD commit SHA) invalidates check_diff
+            # while structural `--check` still hits the tree-SHA pass cache!
+            _git(wt_dir, "commit", "--amend", "-m", "feat: return 2 (amended msg)")
+            self.assertEqual(_git(wt_dir, "rev-parse", "HEAD^{tree}"), committed_tree)
+            rc_amend, out_amend, err_amend = _run_guard_cli(
+                ["--repo-root", str(wt_dir), "--check", "--check-diff", "--base-ref", "main"]
+            )
+            self.assertEqual(rc_amend, 0, err_amend)
+            self.assertEqual(out_amend.count(f"[Rule 0 Cache HIT: tree={committed_tree[:12]}]"), 1)
+
             # LRU size cap keeps cache bounded to MAX_PASS_CACHE_ENTRIES (32)
             cfg = load_config(wt_dir)
             for idx in range(MAX_PASS_CACHE_ENTRIES + 8):

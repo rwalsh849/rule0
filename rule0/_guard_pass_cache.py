@@ -424,24 +424,45 @@ def build_diff_check_mode(
     *,
     pr_body: Optional[str] = None,
 ) -> Optional[str]:
-    """Build deterministic `check_diff:<base_sha>` mode string (or `None` when not cacheable)."""
+    """Build deterministic `check_diff:<base_sha>:head=<head_sha>` mode string (or `None` when not cacheable).
+
+    Binds diff pass-cache entries to the exact `HEAD` commit SHA (not just `HEAD^{tree}`) so
+    commit-message amendments (e.g. `Spec-Ref:` / `Closes #N`) invalidate diff checks, and hashes
+    `pr_body` plus GitHub Actions PR metadata env vars (`GITHUB_EVENT_PATH` bytes, `GITHUB_WORKSPACE`,
+    `PR_TITLE`, `PR_BODY`) so workspace/event isolation remains strictly fail-closed.
+    """
     if not resolved_base:
         return None
     base_sha = resolve_git_object_sha(repo_root, resolved_base)
     if not base_sha:
         return None
-    mode = f"check_diff:{base_sha}"
-    if pr_body:
-        pr_digest = hashlib.sha256(pr_body.encode("utf-8")).hexdigest()[:16]
-        mode = f"{mode}:pr={pr_digest}"
-    else:
-        event_path = os.environ.get("GITHUB_EVENT_PATH", "").strip()
-        if event_path:
-            ep = Path(event_path)
-            try:
-                if ep.is_file():
-                    ev_digest = hashlib.sha256(ep.read_bytes()).hexdigest()[:16]
-                    mode = f"{mode}:ev={ev_digest}"
-            except OSError:
-                return None
+    head_sha = resolve_git_object_sha(repo_root, "HEAD")
+    if not head_sha:
+        return None
+    mode = f"check_diff:{base_sha}:head={head_sha}"
+
+    ev_digest = ""
+    event_path = os.environ.get("GITHUB_EVENT_PATH", "").strip()
+    if event_path:
+        ep = Path(event_path)
+        try:
+            if ep.is_file():
+                ev_digest = hashlib.sha256(ep.read_bytes()).hexdigest()[:16]
+            else:
+                ev_digest = f"missing:{event_path}"
+        except OSError:
+            return None
+
+    env_context = {
+        "pr_body": pr_body or "",
+        "ev": ev_digest,
+        "gh_ws": os.environ.get("GITHUB_WORKSPACE", ""),
+        "pr_title_env": os.environ.get("PR_TITLE", ""),
+        "pr_body_env": os.environ.get("PR_BODY", ""),
+    }
+    if any(env_context.values()):
+        ctx_digest = hashlib.sha256(
+            json.dumps(env_context, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()[:16]
+        mode = f"{mode}:ctx={ctx_digest}"
     return mode

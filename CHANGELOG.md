@@ -2,6 +2,25 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
+## 2.3.8 (2026-12-27)
+
+Drop-in patch release adding a fail-closed `HEAD^{tree}` guard/diff pass cache eliminating redundant full-repo scans across `pre-commit`, `pre-push`, `PreToolUse`, and `poweruser train` (`#344`), extending `_guard_test_selection` with a cached non-Python config/infra asset reverse-reference index and `rule0 select-tests` CLI (`#345`), and documenting GitHub `deleteBranchOnMerge` + `fetch.prune` onboarding hygiene (`#346`) (PR #347).
+
+### Added & Fixed
+- **Fail-Closed `HEAD^{tree}` Guard & Diff Pass Cache (`rule0/_guard_pass_cache.py`, `rule0/guard.py`, `rule0/plugins.py`, `rule0/_cli_harnesses.py`, `enforcement/git-hooks/pre-push`, `spec/capabilities/{CAP-001,CAP-002,CAP-008}.md`, `spec/contracts/CONTRACT-004-hook-protocols.md`, `tests/test_tree_pass_cache_and_asset_selection.py` — PR #347, closes #344):**
+  - Added pure-stdlib `rule0/_guard_pass_cache.py` persisting 0-violation structural (`check`) and diff (`check_diff:<base_sha>`) pass entries atomically under `<git-common-dir>/rule0_guard_pass_cache.json` (LRU-capped at 32 entries, shared safely across linked worktrees), keyed on `(tree_sha, config_sha256, extra_checks_sha256, rule0_version, plugin_versions, python_version, check_mode)` via `get_plugin_cache_fingerprint()`.
+  - Strictly fail-closed: never caches failing runs, bypasses on dirty working trees or untracked files in `scan_dirs` / outside `skip_dirs`, bypasses on `--no-cache`, and warns + falls back to a full scan on corrupt or symlinked cache files.
+  - `pre-commit` (`--check --check-diff --staged`) stamps the staged tree SHA (`git write-tree`) strictly when disk matches the index 100%, so `pre-push` (`v6` managed and portable hooks), `PreToolUse`, and `poweruser train` short-circuit in `< 1s` and log `[Rule 0 Cache HIT: tree=<short_sha>]`.
+- **Non-Python Asset Reverse-Reference Test Selection & `rule0 select-tests` (`rule0/_guard_test_selection.py`, `rule0/cli.py`, `rule0/test_audit.py`, `spec/capabilities/{CAP-002,CAP-008}.md`, `tests/test_tree_pass_cache_and_asset_selection.py` — PR #347, closes #345):**
+  - Added a cached AST reverse-reference index (`<gitdir>/rule0_test_asset_index.json`) matching changed non-Python config/infra/spec assets (`.conf`, `.json`, `.yaml`, `.yml`, `.toml`, `.service`, `.timer`, `.sh`, `.mjs`, `.js`, etc.) across multiline `Path` joins, `os.path.join`, `.joinpath`, Path-constant bindings, and string literals while requiring parent-directory (or repo-root anchor) context for generic basenames (`README.md`, `package.json`, `config.json`).
+  - Added `selection_reasons` provenance (`asset_path_ref:<relpath>`) and exposed `rule0 select-tests [--base-ref REF] [--test-dir DIR] [--pattern GLOB] [--paths-only] [--json]`.
+- **Onboarding Branch Hygiene & Companion Workflow Pin (`skills/adopt-rule0/SKILL.md`, `enforcement/github-actions/rule0-issue-lifecycle.yml` — PR #347, closes #346):**
+  - Added `gh repo edit --delete-branch-on-merge` and `git config --global fetch.prune true` recommendations to `skills/adopt-rule0/SKILL.md` (Step 4) and bumped `DEFAULT_POWERUSER_REF` from `v0.2.7` to `v0.2.8`.
+
+### Upgrade Notes
+- **Drop-in patch release (`2.3.7` → `2.3.8`):** Zero breaking CLI, config, or Python public API changes. Run `rule0 sync --repo-root .` after upgrading to refresh managed Git hooks to `v6` so `pre-push` reuses verified clean `HEAD^{tree}` pass stamps (`--no-cache` remains available for forced cold sweeps).
+- **Recommended companion trio:** `pip install -U "rule0==2.3.8" "rule0-sdid==0.13.3" "rule0-poweruser==0.2.8" && rule0 sync --repo-root . --show-upgrade-notes` (or `git -C .rule0 fetch --tags && git -C .rule0 checkout v2.3.8`).
+
 ## 2.3.7 (2026-12-27)
 
 Drop-in patch release fixing fail-closed Git diff hooks on newly initialized unborn-`HEAD` (0-commit) repositories (including SHA-256 Git repos) while keeping corrupt/non-git repos fail-closed (`#339`, PR #340), and updating `skills/session-shutdown-check/SKILL.md` to invoke canonical `poweruser worktree --primary-repo .` backed by a new `[SelfCheckCompanionCli]` self-check (`#341`, PR #342).
