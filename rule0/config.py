@@ -1008,3 +1008,33 @@ def build_canonical_git_diff_cmd(
     return cmd
 
 
+GIT_EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+
+
+def resolve_git_head_or_empty_tree(repo_root: Path) -> str:
+    """Return ``HEAD`` when commits exist, or Git's empty-tree SHA on an unborn-HEAD repo.
+
+    Returns ``HEAD`` for non-git or corrupt directories so callers continue to fail closed.
+    """
+    head_proc = subprocess.run(
+        ["git", "-C", str(repo_root), "rev-parse", "--verify", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10.0,
+    )
+    if head_proc.returncode == 0:
+        return "HEAD"
+    wt_proc = subprocess.run(
+        ["git", "-C", str(repo_root), "rev-parse", "--is-inside-work-tree"],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10.0,
+    )
+    if wt_proc.returncode == 0 and wt_proc.stdout.strip() == "true":
+        return GIT_EMPTY_TREE_SHA
+    return "HEAD"
+
+
+

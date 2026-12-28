@@ -87,11 +87,13 @@ from rule0._guard_test_quality import audit_code_diff_requires_tests
 from rule0.config import (
     ConfigError,
     DEFAULT_FORBIDDEN_RUNTIME_PREFIXES,
+    GIT_EMPTY_TREE_SHA,
     ProjectConfig,
     build_canonical_git_diff_cmd,
     infer_friction_source,
     load_config,
     record_friction_event,
+    resolve_git_head_or_empty_tree,
 )
 from rule0.plugins import (
     PluginLoadError,
@@ -507,6 +509,8 @@ def _resolve_diff_base_ref(
                 if mb.returncode == 0 and mb.stdout.strip():
                     return mb.stdout.strip()
             return cand
+    if resolve_git_head_or_empty_tree(root) == GIT_EMPTY_TREE_SHA:
+        return GIT_EMPTY_TREE_SHA
     return None
 
 
@@ -579,8 +583,9 @@ def compute_code_diff_sha256(root: Path, *, config: Optional[ProjectConfig] = No
             check=True,
             timeout=15.0,
         )
+        diff_ref = resolve_git_head_or_empty_tree(resolved)
         df = subprocess.run(
-            build_canonical_git_diff_cmd(resolved, ["HEAD", "--", *existing_watches]),
+            build_canonical_git_diff_cmd(resolved, [diff_ref, "--", *existing_watches]),
             capture_output=True,
             text=True,
             encoding="utf-8",
