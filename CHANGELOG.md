@@ -2,6 +2,23 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
+## 2.3.6 (2026-12-27)
+
+Drop-in patch release adding automatic `pyproject.toml` vs. `.github/workflows/rule0-*.yml` version-pin drift detection (`rule0 guard --advise` and opt-in fail-closed `rule0.check_workflow_version_pins: true`) and deduplicating `POWERUSER_REF` in `enforcement/github-actions/rule0-issue-lifecycle.yml` behind a single top-level `env.DEFAULT_POWERUSER_REF: "v0.2.6"` (`#336`, PR #337).
+
+### Added & Fixed
+- **Workflow-vs-`pyproject.toml` Version-Pin Drift Detector (`rule0/_guard_assets.py`, `rule0/_guard_advise.py`, `rule0/guard.py`, `rule0/_config_models.py`, `rule0/config.py`, `spec/schemas/rule0_config.schema.json`, `spec/capabilities/{CAP-001,CAP-002}.md`, `tests/test_workflow_pin_drift.py` — PR #337, closes #336):**
+  - Added pure-stdlib `audit_workflow_version_pin_drift()` comparing exact `rule0==<ver>` and `rule0-poweruser==<ver>` pins in `pyproject.toml` (`[project].dependencies`, `[project.optional-dependencies]`, `[dependency-groups]`, and Poetry sections) against `.github/workflows/rule0-*.yml` / `.yaml` `rule0_ref` / `poweruser_ref` input defaults, `DEFAULT_RULE0_REF` / `DEFAULT_POWERUSER_REF` / `RULE0_REF` / `POWERUSER_REF` env defaults (including `${{ inputs.* || 'v...' }}`), `${RULE0_REF:-...}` / `${POWERUSER_REF:-...}` shell fallbacks, inline `with:` inputs, and `uses: rwalsh849/rule0*@<ref>` refs.
+  - Cleanly ignores commit-SHA pins (`[0-9a-fA-F]{7,40}`), dynamic expressions (`${{ ... }}`, `$VAR`), comments, non-exact specifiers, symlinks, and explicit `# rule0-version-exempt` overrides.
+  - Automatically surfaces drift in `rule0 guard --advise` as high-priority `actionable_followup` (`workflow_version_pin_drift`), and provides opt-in `rule0.check_workflow_version_pins: true` (default `false`) for fail-closed `[WorkflowVersionPinDrift]` enforcement in `rule0 guard --check`.
+- **Single-Source-of-Truth `DEFAULT_POWERUSER_REF` in `rule0-issue-lifecycle.yml` (`enforcement/github-actions/rule0-issue-lifecycle.yml`, `tests/test_issue_lifecycle.py` — PR #337, closes #336):**
+  - Replaced three duplicated `v0.2.5` defaults with a single workflow-level `env: DEFAULT_POWERUSER_REF: "v0.2.6"`, set `inputs.poweruser_ref.default: ""` referencing `env.DEFAULT_POWERUSER_REF`, and updated both `pr-issue-lifecycle` and `push-cleanup-stale-labels` jobs to `POWERUSER_REF="${POWERUSER_REF:-$DEFAULT_POWERUSER_REF}"` (tested on direct `pull_request`/`push` `POWERUSER_REF=""` paths).
+
+### Upgrade Notes
+- **Drop-in patch release (`2.3.5` → `2.3.6`):** Zero breaking CLI, config, or Python public API changes (`rule0.check_workflow_version_pins` defaults to `false`).
+- **Recommended adoption:** Run `rule0 guard --advise` after upgrading to catch any drifted `.github/workflows/rule0-*.yml` version pins, optionally set `rule0.check_workflow_version_pins: true` in `.agents/rule0.json` for fail-closed CI enforcement, and refresh `.github/workflows/rule0-issue-lifecycle.yml` if copied into your repository.
+- **Recommended companion trio:** `pip install -U "rule0==2.3.6" "rule0-sdid==0.12.1" "rule0-poweruser==0.2.6" && rule0 sync --repo-root . --show-upgrade-notes` (or `git -C .rule0 fetch --tags && git -C .rule0 checkout v2.3.6`).
+
 ## 2.3.5 (2026-12-27)
 
 Drop-in patch release shipping P0–P2 cold-audit hardening — canonical `git diff` prefix/rename pinning across all diff guards, `git mv` boundary & Cold-Audit hardening, CI `base_ref` alias fallback fixes, restored `[SelfCheckUnusedConfigField]` + new `[SelfCheckCanonicalGitDiff]` / `[SelfCheckWorkflowStandalone]` self-checks, standalone GitHub Actions template fixes, schema `"const"` & attestation parity, hook venv `import rule0` probing, and compact `SPEC_INDEX.md` config hygiene (PR #334) — alongside codifying the universal **Test-Until-Failure & Honest-Harness Principle** across `RULE0.md`, `LOOKING_FOR_TROUBLE.md`, audit/onboarding skills, and `DOMAIN_PROBES.md` (`#332`, PR #333).
