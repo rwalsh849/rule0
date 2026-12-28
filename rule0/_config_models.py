@@ -310,6 +310,8 @@ class Rule0Config:
     cold_audit_trigger_globs: Tuple[str, ...] = ()
     check_unsafe_path_strip: bool = False
     check_workflow_version_pins: bool = False
+    private_package_prefix: Optional[str] = None
+    forbid_public_pypi_publish: bool = False
     pre_read_hook: bool = False
     layer_gravity: Optional[LayerGravityConfig] = None
 
@@ -569,6 +571,8 @@ KNOWN_RULE0_KEYS = frozenset(
         "cold_audit_trigger_globs",
         "check_unsafe_path_strip",
         "check_workflow_version_pins",
+        "private_package_prefix",
+        "forbid_public_pypi_publish",
         "pre_read_hook",
         "layer_gravity",
     }
