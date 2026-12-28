@@ -2,6 +2,21 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
+## 2.3.11 (2026-12-28)
+
+Drop-in patch release introducing Error-to-Error-Class Generalization (`RULE0.md`), opt-in private packaging & PyPI publish guards (`DEC-024`, `#356`, PR #357, PR #358) with publish-guard hardening (`#359`), and the §7 Multi-Repo & Abstract/Concrete LFT Sweep Taxonomy (`standards/LOOKING_FOR_TROUBLE.md`, PR #359).
+
+### Added & Fixed
+- **Error-to-Error-Class Generalization & Opt-In Private Packaging Guards (`DEC-024` — `rule0/_guard_packaging.py`, `rule0/_config_models.py`, `rule0/config.py`, `rule0/guard.py`, `standards/RULE0.md`, `skills/rule0-diff-audit/SKILL.md`, `spec/decisions/DEC-024.md`, `spec/capabilities/{CAP-001,CAP-002}.md`, `spec/schemas/rule0_config.schema.json`, `tests/test_private_namespace_guard.py` — PR #358, PR #357, PR #359):**
+  - Added Error-to-Error-Class Generalization guidance in `standards/RULE0.md` and opt-in fail-closed packaging guards: `rule0.private_package_prefix` (`[PrivateNamespaceGuard]`) and `rule0.forbid_public_pypi_publish` (`[PrivateRepoNoPyPI]`).
+  - Hardened `_guard_packaging.py` in PR #359 to catch additional PyPI publish toolchains, workflow/script patterns, and escaping workflow symlinks with regression tests in `tests/test_private_namespace_guard.py`.
+- **§7 Multi-Repo & Abstract/Concrete LFT Sweep Taxonomy (`standards/LOOKING_FOR_TROUBLE.md` — PR #359):**
+  - Added Section 7 defining six specialized inter-component LFT sweep classes (Conformance Negative Calibration, Abstract-Purity & Inheritance Leak, Bidirectional Wire-Contract Fuzz, Cross-Layer Envelope Alignment, Fleet Supply-Chain & Upgrade Lifecycle, and Numerical & `NaN`-Immunity Boundary) with authoritative ownership mapping.
+
+### Upgrade Notes
+- **Drop-in patch release (`2.3.10` → `2.3.11`):** Zero breaking CLI, config, or Python public API changes. Both `rule0.private_package_prefix` and `rule0.forbid_public_pypi_publish` are opt-in (`null` / `false` by default).
+- **Recommended companion trio:** `pip install -U "rule0==2.3.11" "rule0-sdid==0.14.1" "rule0-poweruser==0.2.10" && rule0 sync --repo-root . --show-upgrade-notes` (or `git -C .rule0 fetch --tags && git -C .rule0 checkout v2.3.11`).
+
 ## 2.3.10 (2026-12-28)
 
 Drop-in patch release aligning Antigravity operator `Gemini Hydrogen` guidance with `>= 5 min` cache-wipe telemetry, adding linked-worktree CLI path and exact `sdid spec --repo-root . --context-for <path>` dispatch instructions to Mode B cold audits (`#352`, PR #353), updating `test_issue_lifecycle.py` to assert SemVer `>= v0.2.7` on `DEFAULT_POWERUSER_REF` (PR #354), and bumping `DEFAULT_POWERUSER_REF` to `v0.2.10`.
