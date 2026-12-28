@@ -1008,3 +1008,67 @@ def build_canonical_git_diff_cmd(
     return cmd
 
 
+GIT_EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+GIT_EMPTY_TREE_SHA256 = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"
+GIT_EMPTY_TREE_SHAS: Tuple[str, ...] = (GIT_EMPTY_TREE_SHA, GIT_EMPTY_TREE_SHA256)
+
+
+def resolve_git_head_or_empty_tree(repo_root: Path) -> str:
+    """Return ``HEAD`` when commits exist, or the repo's empty-tree SHA strictly on an unborn-HEAD repo.
+
+    Returns ``HEAD`` for non-git directories, detached/corrupt ``HEAD``, or broken refs so callers fail closed.
+    """
+    try:
+        head_proc = subprocess.run(
+            ["git", "-C", str(repo_root), "rev-parse", "--verify", "--quiet", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10.0,
+        )
+        if head_proc.returncode == 0:
+            return "HEAD"
+        wt_proc = subprocess.run(
+            ["git", "-C", str(repo_root), "rev-parse", "--is-inside-work-tree"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10.0,
+        )
+        if wt_proc.returncode != 0 or wt_proc.stdout.strip() != "true":
+            return "HEAD"
+        # Require a valid symbolic branch ref (`refs/heads/...`) whose branch ref truly does not
+        # exist yet (exit code 1), rejecting detached/corrupt HEAD or corrupt ref/object states.
+        sym_proc = subprocess.run(
+            ["git", "-C", str(repo_root), "symbolic-ref", "--quiet", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10.0,
+        )
+        sym_ref = sym_proc.stdout.strip()
+        if sym_proc.returncode != 0 or not sym_ref.startswith("refs/heads/"):
+            return "HEAD"
+        ref_proc = subprocess.run(
+            ["git", "-C", str(repo_root), "show-ref", "--verify", "--quiet", sym_ref],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10.0,
+        )
+        if ref_proc.returncode != 1:
+            return "HEAD"
+        empty_proc = subprocess.run(
+            ["git", "-C", str(repo_root), "hash-object", "-t", "tree", "--stdin"],
+            input="",
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10.0,
+        )
+        empty_sha = empty_proc.stdout.strip()
+        if empty_proc.returncode == 0 and empty_sha in GIT_EMPTY_TREE_SHAS:
+            return empty_sha
+    except (OSError, subprocess.TimeoutExpired):
+        return "HEAD"
+    return "HEAD"

@@ -20,7 +20,13 @@ from rule0._guard_test_quality import (
     discover_src_root_packages as _discover_src_root_packages,
     summarize_rule_counts,
 )
-from rule0.config import DEFAULT_SKIP_DIRS, ProjectConfig, build_canonical_git_diff_cmd
+from rule0.config import (
+    DEFAULT_SKIP_DIRS,
+    GIT_EMPTY_TREE_SHAS,
+    ProjectConfig,
+    build_canonical_git_diff_cmd,
+    resolve_git_head_or_empty_tree,
+)
 
 
 def run_git(root: Path, args: Sequence[str]) -> subprocess.CompletedProcess[str]:
@@ -47,6 +53,12 @@ def resolve_git_merge_base(root: Path, base_ref: str) -> str:
     clean_ref = str(base_ref or "").strip()
     if not clean_ref or clean_ref.startswith("-"):
         raise ValueError(f"Invalid --base-ref value: {base_ref!r}")
+    if clean_ref in GIT_EMPTY_TREE_SHAS:
+        verify_tree = run_git(root, ["rev-parse", "--verify", f"{clean_ref}^{{tree}}"])
+        if verify_tree.returncode != 0 or not verify_tree.stdout.strip():
+            detail = (verify_tree.stderr or verify_tree.stdout or "invalid empty-tree ref").strip()
+            raise ValueError(f"Cannot resolve empty-tree --base-ref {clean_ref!r}: {detail}")
+        return verify_tree.stdout.strip()
     verify = run_git(root, ["rev-parse", "--verify", f"{clean_ref}^{{commit}}"])
     if verify.returncode != 0:
         detail = (verify.stderr or verify.stdout or "unknown ref").strip()
@@ -674,7 +686,7 @@ def _file_has_code_diff_rule0_ok(
     elif base_ref:
         diff_args = ["diff", "-U0", base_ref, "--", rel_posix]
     else:
-        diff_args = ["diff", "-U0", "HEAD", "--", rel_posix]
+        diff_args = ["diff", "-U0", resolve_git_head_or_empty_tree(root), "--", rel_posix]
     proc = run_git(root, diff_args)
     if proc.returncode == 0 and proc.stdout:
         for line in proc.stdout.splitlines():
@@ -736,7 +748,7 @@ def find_untested_code_diff_files(
         elif eff_base:
             cmd = ["diff", "--name-only", "--diff-filter=ACMR", eff_base]
         else:
-            cmd = ["diff", "--name-only", "--diff-filter=ACMR", "HEAD"]
+            cmd = ["diff", "--name-only", "--diff-filter=ACMR", resolve_git_head_or_empty_tree(root)]
         proc = run_git(root, cmd)
         if proc.returncode != 0:
             raise RuntimeError(f"git {' '.join(cmd)} failed: {(proc.stderr or proc.stdout).strip()}")
