@@ -2,12 +2,36 @@
   "schema_version": "1.0",
   "repo_name": "rule0",
   "github_repo": "rwalsh849/rule0",
-  "venv_candidates": [".venv"],
+  "venv_candidates": [
+    ".venv"
+  ],
   "rule0": {
-    "scan_dirs": ["rule0", "examples", "scripts"],
-    "strict_src_dirs": ["rule0"],
-    "watch_paths": ["rule0", "examples", "scripts", "spec", "standards", "skills", "enforcement", "adapters", "AGENTS.md", ".agents"],
-    "skip_dirs": [".git", "__pycache__", ".venv", ".pytest_cache"],
+    "scan_dirs": [
+      "rule0",
+      "examples",
+      "scripts"
+    ],
+    "strict_src_dirs": [
+      "rule0"
+    ],
+    "watch_paths": [
+      "rule0",
+      "examples",
+      "scripts",
+      "spec",
+      "standards",
+      "skills",
+      "enforcement",
+      "adapters",
+      "AGENTS.md",
+      ".agents"
+    ],
+    "skip_dirs": [
+      ".git",
+      "__pycache__",
+      ".venv",
+      ".pytest_cache"
+    ],
     "agents_md_max_bytes": 24000,
     "check_broad_except": true,
     "check_data_swallowers": true,
@@ -32,7 +56,9 @@
     ]
   },
   "ledger": {
-    "provenance_watch_paths": ["rule0"]
+    "provenance_watch_paths": [
+      "rule0"
+    ]
   },
   "spec": {
     "spec_dir": "spec",
@@ -43,7 +69,9 @@
     "require_spec_touch_on_new_module": true
   },
   "test_audit": {
-    "test_dirs": ["tests"],
+    "test_dirs": [
+      "tests"
+    ],
     "max_total_seconds": 90.0,
     "max_test_seconds": 5.0,
     "check_sleep_calls": true,
@@ -55,6 +83,11 @@
     "sdid": {
       "spec": {
         "index_mode": "auto"
+      }
+    },
+    "poweruser": {
+      "subagent_stats": {
+        "log_fault_catches": true
       }
     }
   }

@@ -1299,6 +1299,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 att_out,
                 json.dumps(att_payload, indent=2, sort_keys=True, ensure_ascii=True, allow_nan=False) + "\n",
             )
+            cold_messages = (
+                ["[ColdAuditP0]"] * int(att_payload["findings_p0"])
+                + ["[ColdAuditP1]"] * int(att_payload["findings_p1"])
+            )
+            record_friction_event(
+                root,
+                source="cold_audit",
+                tool="cold_audit",
+                outcome="fail" if cold_messages else "pass",
+                messages=cold_messages,
+                config=cfg,
+            )
         except (ConfigError, FileNotFoundError, ValueError, OSError) as exc:
             if emit_json:
                 print(json.dumps({"ok": False, "error": str(exc)}, indent=2, allow_nan=False))

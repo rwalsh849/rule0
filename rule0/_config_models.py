@@ -495,6 +495,15 @@ class TestAuditConfig:
 
 
 @dataclass(frozen=True)
+class ScorecardConfig:
+    """Declarative S5 production-escape observability settings (`scorecard` section)."""
+
+    prod_escape_labels: Tuple[str, ...] = ("escape:prod",)
+    deploy_tag_pattern: Optional[str] = None
+    incident_log_path: Optional[str] = ".agents/prod_incidents.jsonl"
+
+
+@dataclass(frozen=True)
 class ProjectConfig:
     """Top-level parsed repository configuration."""
 
@@ -509,6 +518,7 @@ class ProjectConfig:
     ledger: LedgerConfig = field(default_factory=LedgerConfig)
     spec: SpecConfig = field(default_factory=SpecConfig)
     test_audit: TestAuditConfig = field(default_factory=TestAuditConfig)
+    scorecard: ScorecardConfig = field(default_factory=ScorecardConfig)
     plugins: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     config_path: Optional[Path] = None
 
@@ -526,6 +536,7 @@ KNOWN_TOP_KEYS = frozenset(
         "ledger",
         "spec",
         "test_audit",
+        "scorecard",
         "plugins",
     }
 )
@@ -705,6 +716,15 @@ KNOWN_TEST_AUDIT_KEYS = frozenset(
         "max_regression_pct",
         "min_regression_delta_seconds",
         "exempt_tests",
+    }
+)
+
+
+KNOWN_SCORECARD_KEYS = frozenset(
+    {
+        "prod_escape_labels",
+        "deploy_tag_pattern",
+        "incident_log_path",
     }
 )
 
