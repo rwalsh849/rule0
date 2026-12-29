@@ -1213,9 +1213,33 @@ class TestMultiHarnessInitAndSync(unittest.TestCase):
             after_sync = json.loads(skills_json.read_text(encoding="utf-8"))
             self.assertEqual(after_sync, after_init)
 
-        # Fail-closed on corrupt / malformed .agents/skills.json (never clobbers user file or writes partial config)
+            # `rule0 sync --dry-run` on a valid repo does not mutate .agents/skills.json (even if removed)
+            skills_json.unlink()
+            rc_dry_ok, _out_dry_ok, err_dry_ok = _run_cli(
+                ["sync", "--repo-root", str(root), "--skip-hooks", "--dry-run"]
+            )
+            self.assertEqual(rc_dry_ok, 0, err_dry_ok)
+            self.assertFalse(skills_json.exists())
+
+            # `rule0 sync` and `rule0 sync --dry-run` fail closed on corrupt .agents/skills.json without clobbering
+            skills_json.write_text("{corrupt sync json", encoding="utf-8")
+            version_path = root / ".agents" / "rule0" / "VERSION"
+            version_path.write_text("0.0.1\n", encoding="utf-8")
+            for extra_flags in ([], ["--dry-run"]):
+                rc_sync_bad, _out_sb, err_sb = _run_cli(
+                    ["sync", "--repo-root", str(root), "--skip-hooks", *extra_flags]
+                )
+                self.assertEqual(rc_sync_bad, 1)
+                self.assertIn("Invalid JSON in .agents/skills.json", err_sb)
+                self.assertEqual(skills_json.read_text(encoding="utf-8"), "{corrupt sync json")
+                self.assertEqual(version_path.read_text(encoding="utf-8"), "0.0.1\n")
+
+        # Fail-closed on corrupt / malformed / non-finite .agents/skills.json (never clobbers user file)
         bad_payloads = [
             ("{broken json", "Invalid JSON"),
+            ('{"entries": [], "bad": NaN}', "non-finite JSON constant"),
+            ('{"entries": [], "bad": Infinity}', "non-finite JSON constant"),
+            ('{"entries": [], "bad": -Infinity}', "non-finite JSON constant"),
             ("[]", "JSON object"),
             (json.dumps({"entries": "not-a-list"}), "'entries'"),
             (json.dumps({"entries": ["not-an-obj"]}), "'entries[0]'"),
@@ -1245,7 +1269,7 @@ class TestMultiHarnessInitAndSync(unittest.TestCase):
                 self.assertEqual(skills_json.read_text(encoding="utf-8"), raw_text)
                 self.assertFalse((root / ".agents" / "rule0.json").exists())
 
-        # Broken symlink at .agents/skills.json also fails closed
+        # Both broken symlinks and valid symlinks at .agents/skills.json are refused fail-closed without clobbering
         with tempfile.TemporaryDirectory() as td:
             root = Path(td).resolve()
             self._make_minimal_repo(root)
@@ -1256,7 +1280,40 @@ class TestMultiHarnessInitAndSync(unittest.TestCase):
                 ["init", "--repo-root", str(root), "--level", "1", "--harness", "antigravity", "--skip-hooks"]
             )
             self.assertEqual(rc_sym, 1)
-            self.assertIn("Failed reading .agents/skills.json", err_sym)
+            self.assertIn("refusing symlink", err_sym)
+            self.assertTrue(skills_json.is_symlink())
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            self._make_minimal_repo(root)
+            real_target = root / "shared_skills.json"
+            real_target.write_text(json.dumps({"entries": [{"path": ".agents/rule0/skills"}]}) + "\n", encoding="utf-8")
+            skills_json = root / ".agents" / "skills.json"
+            skills_json.parent.mkdir(parents=True)
+            skills_json.symlink_to(real_target)
+            rc_valid_sym, _out_vs, err_vs = _run_cli(
+                ["init", "--repo-root", str(root), "--level", "1", "--harness", "antigravity", "--skip-hooks"]
+            )
+            self.assertEqual(rc_valid_sym, 1)
+            self.assertIn("refusing symlink", err_vs)
+            self.assertTrue(skills_json.is_symlink())
+            self.assertEqual(
+                json.loads(real_target.read_text(encoding="utf-8")),
+                {"entries": [{"path": ".agents/rule0/skills"}]},
+            )
+
+        # Directory at .agents/skills.json also fails closed cleanly
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            self._make_minimal_repo(root)
+            skills_dir_as_file = root / ".agents" / "skills.json"
+            skills_dir_as_file.mkdir(parents=True)
+            rc_dir, _out_dir, err_dir = _run_cli(
+                ["init", "--repo-root", str(root), "--level", "1", "--harness", "antigravity", "--skip-hooks"]
+            )
+            self.assertEqual(rc_dir, 1)
+            self.assertIn("Failed reading .agents/skills.json", err_dir)
+            self.assertTrue(skills_dir_as_file.is_dir())
 
     def test_guard_audits_antigravity_skills_json_and_skips_non_antigravity_repos(self) -> None:
         from rule0 import guard
@@ -1279,10 +1336,48 @@ class TestMultiHarnessInitAndSync(unittest.TestCase):
             viols_missing = guard.audit_repo_rule0_invariants(root, use_cache=False)
             self.assertTrue(any("[AntigravitySkillsConfig]" in v and "rule0 sync" in v for v in viols_missing), viols_missing)
 
-            # Malformed JSON -> fail closed
+            # Malformed JSON -> fail closed with direct fix remediation (not "or run rule0 sync")
             skills_json.write_text("{corrupt", encoding="utf-8")
             viols_corrupt = guard.audit_repo_rule0_invariants(root, use_cache=False)
-            self.assertTrue(any("[AntigravitySkillsConfig]" in v and "Invalid JSON" in v for v in viols_corrupt), viols_corrupt)
+            self.assertTrue(
+                any(
+                    "[AntigravitySkillsConfig]" in v
+                    and "Invalid JSON" in v
+                    and "Fix .agents/skills.json (then re-run 'rule0 sync --repo-root .' if needed)." in v
+                    for v in viols_corrupt
+                ),
+                viols_corrupt,
+            )
+
+            # Non-finite JSON constant (NaN) -> fail closed
+            skills_json.write_text('{"entries": [{"path": ".agents/rule0/skills"}], "bad": NaN}', encoding="utf-8")
+            viols_nan = guard.audit_repo_rule0_invariants(root, use_cache=False)
+            self.assertTrue(
+                any("[AntigravitySkillsConfig]" in v and "non-finite JSON constant" in v for v in viols_nan),
+                viols_nan,
+            )
+
+            # Valid symlink at .agents/skills.json -> fail closed (refuses symlink)
+            real_target = root / "external_skills.json"
+            real_target.write_text(json.dumps({"entries": [{"path": ".agents/rule0/skills"}]}), encoding="utf-8")
+            skills_json.unlink()
+            skills_json.symlink_to(real_target)
+            viols_symlink = guard.audit_repo_rule0_invariants(root, use_cache=False)
+            self.assertTrue(
+                any("[AntigravitySkillsConfig]" in v and "refusing symlink" in v for v in viols_symlink),
+                viols_symlink,
+            )
+            skills_json.unlink()
+            real_target.unlink()
+
+            # Directory at .agents/skills.json -> fail closed
+            skills_json.mkdir()
+            viols_dir = guard.audit_repo_rule0_invariants(root, use_cache=False)
+            self.assertTrue(
+                any("[AntigravitySkillsConfig]" in v and "Failed reading .agents/skills.json" in v for v in viols_dir),
+                viols_dir,
+            )
+            skills_json.rmdir()
 
             # Valid JSON missing .agents/rule0/skills entry -> fail closed
             skills_json.write_text(json.dumps({"entries": [{"path": "tools/skills"}]}), encoding="utf-8")
@@ -1302,7 +1397,8 @@ class TestMultiHarnessInitAndSync(unittest.TestCase):
             self.assertEqual(rc_s, 0, err_s)
             self.assertEqual(guard.audit_repo_rule0_invariants(root, use_cache=False), [])
 
-        # 2. Hand-wired Antigravity repo (.agents/rules/rule0.md + .agents/rule0/skills without MANIFEST.json) also fails closed
+        # 2. Hand-wired Antigravity repo (.agents/rules/rule0.md + .agents/rule0/skills without MANIFEST.json)
+        #    fails closed with explicit `--level 2 --harness antigravity` remediation
         with tempfile.TemporaryDirectory() as td:
             root = Path(td).resolve()
             self._make_minimal_repo(root)
@@ -1314,7 +1410,35 @@ class TestMultiHarnessInitAndSync(unittest.TestCase):
                 encoding="utf-8",
             )
             viols_hand = guard.audit_repo_rule0_invariants(root, use_cache=False)
-            self.assertTrue(any("[AntigravitySkillsConfig]" in v for v in viols_hand), viols_hand)
+            self.assertTrue(
+                any(
+                    "[AntigravitySkillsConfig]" in v
+                    and "rule0 sync --repo-root . --level 2 --harness antigravity" in v
+                    for v in viols_hand
+                ),
+                viols_hand,
+            )
+
+        # 2b. Repo with MANIFEST.json lacking 'antigravity' + hand-added .agents/rules/rule0.md
+        #     fails closed with explicit `--harness antigravity` remediation
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            self._make_minimal_repo(root)
+            rc_i, _out_i, err_i = _run_cli(
+                ["init", "--repo-root", str(root), "--level", "2", "--harness", "codex", "--skip-hooks"]
+            )
+            self.assertEqual(rc_i, 0, err_i)
+            (root / ".agents" / "rules").mkdir(parents=True)
+            (root / ".agents" / "rules" / "rule0.md").write_text("# Custom rules\n", encoding="utf-8")
+            viols_no_manifest_agy = guard.audit_repo_rule0_invariants(root, use_cache=False)
+            self.assertTrue(
+                any(
+                    "[AntigravitySkillsConfig]" in v
+                    and "rule0 sync --repo-root . --harness antigravity" in v
+                    for v in viols_no_manifest_agy
+                ),
+                viols_no_manifest_agy,
+            )
 
         # 3. Non-Antigravity repos (codex, claude, cursor, none) and submodule-only repos MUST NOT false-positive
         for non_agy_harness in ("codex", "claude", "cursor", "none"):

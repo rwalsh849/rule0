@@ -752,7 +752,7 @@ def apply_harnesses(
         if skills_err is not None or existing_skills is None:
             raise ValueError(skills_err or f"Failed parsing {ANTIGRAVITY_SKILLS_RELPATH}")
         merged_skills = merge_antigravity_skills_json(existing_skills)
-        _atomic_write_text(skills_path, json.dumps(merged_skills, indent=2) + "\n")
+        _atomic_write_text(skills_path, json.dumps(merged_skills, indent=2, allow_nan=False) + "\n")
         written.append(ANTIGRAVITY_SKILLS_RELPATH)
 
     for harness, relpath in harness_file_targets(harnesses):

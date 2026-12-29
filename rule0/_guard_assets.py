@@ -32,11 +32,21 @@ def normalize_skills_json_path(raw_path: str) -> str:
     return PurePosixPath(cleaned).as_posix()
 
 
+def _reject_nonfinite_json_constant(token: str) -> Any:
+    raise json.JSONDecodeError(f"Invalid non-finite JSON constant: {token!r}", token, 0)
+
+
 def parse_and_validate_antigravity_skills_json(
     skills_path: Path,
 ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
     """Read and validate `.agents/skills.json` fail-closed; returns `({}, None)` if absent."""
-    if not skills_path.exists() and not skills_path.is_symlink():
+    if skills_path.is_symlink():
+        return (
+            None,
+            f"Failed reading {ANTIGRAVITY_SKILLS_RELPATH}: refusing symlink; "
+            "use a regular file with 'inherits' for shared skills configs.",
+        )
+    if not skills_path.exists():
         return {}, None
     try:
         raw_text = skills_path.read_text(encoding="utf-8")
@@ -44,7 +54,7 @@ def parse_and_validate_antigravity_skills_json(
         err_msg = f"Failed reading {ANTIGRAVITY_SKILLS_RELPATH}: {exc}"
         return None, err_msg
     try:
-        data = json.loads(raw_text)
+        data = json.loads(raw_text, parse_constant=_reject_nonfinite_json_constant)
     except json.JSONDecodeError as exc:
         err_msg = f"Invalid JSON in {ANTIGRAVITY_SKILLS_RELPATH}: {exc}"
         return None, err_msg
@@ -106,8 +116,10 @@ def audit_antigravity_skills_json(
         return []
 
     skills_path = root / ANTIGRAVITY_SKILLS_RELPATH
+    manifest_path = root / MANIFEST_RELPATH
+    manifest_has_antigravity = _manifest_declares_antigravity(manifest_path)
     antigravity_enabled = (
-        _manifest_declares_antigravity(root / MANIFEST_RELPATH)
+        manifest_has_antigravity
         or (root / ANTIGRAVITY_RULE_RELPATH).exists()
         or (root / ANTIGRAVITY_RULE_RELPATH).is_symlink()
         or (root / ANTIGRAVITY_HOOKS_RELPATH).exists()
@@ -118,17 +130,25 @@ def audit_antigravity_skills_json(
     if not antigravity_enabled:
         return []
 
+    if manifest_has_antigravity:
+        sync_cmd = "rule0 sync --repo-root ."
+    elif manifest_path.is_file():
+        sync_cmd = "rule0 sync --repo-root . --harness antigravity"
+    else:
+        sync_cmd = "rule0 sync --repo-root . --level 2 --harness antigravity"
+
     if not skills_path.exists() and not skills_path.is_symlink():
         return [
             f"[AntigravitySkillsConfig] Missing {ANTIGRAVITY_SKILLS_RELPATH} while Antigravity harness "
-            f"and {ANTIGRAVITY_RULE0_SKILLS_PATH}/ are present; run 'rule0 sync --repo-root .' to register "
+            f"and {ANTIGRAVITY_RULE0_SKILLS_PATH}/ are present; run '{sync_cmd}' to register "
             f"materialized Rule 0 skills."
         ]
 
     data, err = parse_and_validate_antigravity_skills_json(skills_path)
     if err is not None or data is None:
         return [
-            f"[AntigravitySkillsConfig] {err} Fix {ANTIGRAVITY_SKILLS_RELPATH} or run 'rule0 sync --repo-root .'."
+            f"[AntigravitySkillsConfig] {err} Fix {ANTIGRAVITY_SKILLS_RELPATH} "
+            f"(then re-run '{sync_cmd}' if needed)."
         ]
 
     entries = data.get("entries", [])
@@ -143,7 +163,7 @@ def audit_antigravity_skills_json(
         if norm_req and norm_req not in present_norm:
             violations.append(
                 f"[AntigravitySkillsConfig] {ANTIGRAVITY_SKILLS_RELPATH} is missing an 'entries' path for "
-                f"'{norm_req}'; run 'rule0 sync --repo-root .' to register materialized Rule 0 skills."
+                f"'{norm_req}'; run '{sync_cmd}' to register materialized Rule 0 skills."
             )
     return violations
 
