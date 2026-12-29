@@ -252,6 +252,19 @@ class LayerGravityConfig:
 
 
 @dataclass(frozen=True)
+class BundleManifestConfig:
+    """Declarative curated tarball/zip bundle manifest for static import-closure auditing (`#364`)."""
+
+    name: str
+    files: Tuple[str, ...] = ()
+    files_symbol: Optional[str] = None
+    empty_inits: Tuple[str, ...] = ()
+    empty_inits_symbol: Optional[str] = None
+    include_globs: Tuple[str, ...] = ()
+    exclude_globs: Tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class Rule0Config:
     """Declarative Rule 0 AST/diff/hook policy for a single repository."""
 
@@ -312,6 +325,8 @@ class Rule0Config:
     check_workflow_version_pins: bool = False
     private_package_prefix: Optional[str] = None
     forbid_public_pypi_publish: bool = False
+    check_package_import_closure: bool = False
+    bundle_manifests: Tuple[BundleManifestConfig, ...] = ()
     pre_read_hook: bool = False
     layer_gravity: Optional[LayerGravityConfig] = None
 
@@ -573,6 +588,8 @@ KNOWN_RULE0_KEYS = frozenset(
         "check_workflow_version_pins",
         "private_package_prefix",
         "forbid_public_pypi_publish",
+        "check_package_import_closure",
+        "bundle_manifests",
         "pre_read_hook",
         "layer_gravity",
     }

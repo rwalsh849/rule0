@@ -83,6 +83,10 @@ from rule0._guard_layer_gravity import (
     audit_diff_layer_gravity,
     audit_repo_layer_gravity,
 )
+from rule0._guard_bundle_closure import (
+    audit_bundle_manifests,
+    audit_package_import_closure,
+)
 from rule0._guard_packaging import (
     audit_forbid_public_pypi_publish,
     audit_private_package_namespace,
@@ -359,6 +363,12 @@ def audit_repo_rule0_invariants(
 
     if r0.forbid_public_pypi_publish:
         violations.extend(audit_forbid_public_pypi_publish(root))
+
+    if r0.check_package_import_closure:
+        violations.extend(audit_package_import_closure(root, skip_dirs=skip_dirs))
+
+    if r0.bundle_manifests:
+        violations.extend(audit_bundle_manifests(root, r0.bundle_manifests, skip_dirs=skip_dirs))
 
     for am in iter_agents_md_files(root, skip_dirs):
         sz = am.stat().st_size
