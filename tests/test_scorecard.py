@@ -555,6 +555,75 @@ class TestRule0ScorecardDualProfile(unittest.TestCase):
             with self.assertRaises(ValueError):
                 scorecard._resolve_confined_incident_log(root, "../outside.jsonl")
 
+    def test_build_scorecard_series_matches_individual_calls_with_single_git_parse(self) -> None:
+        from unittest import mock
+
+        base_ts = 1_760_000_000
+        day = 86400
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            subprocess.run(["git", "-C", str(root), "init", "-b", "main"], check=True, capture_output=True, timeout=15)
+            (root / ".agents").mkdir()
+            (root / "src").mkdir()
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps({"schema_version": "1.0", "rule0": {"scan_dirs": ["src"], "strict_src_dirs": ["src"]}}),
+                encoding="utf-8",
+            )
+            (root / "src" / "a.py").write_text("x = 1\n", encoding="utf-8")
+            _git_commit_at(root, "feat: baseline", base_ts)
+            (root / "src" / "a.py").write_text("x = 2\n", encoding="utf-8")
+            _git_commit_at(root, "fix: adjust x", base_ts + day)
+
+            ts_list = [base_ts + 2 * day, base_ts + day]
+            single_0 = scorecard.build_scorecard(root, window_days=30, offline=True, as_of_ts=ts_list[0], plugins=())
+            single_1 = scorecard.build_scorecard(root, window_days=30, offline=True, as_of_ts=ts_list[1], plugins=())
+
+            with mock.patch.object(
+                scorecard,
+                "_collect_git_hunk_commits",
+                wraps=scorecard._collect_git_hunk_commits,
+            ) as spy_git:
+                series = scorecard.build_scorecard_series(
+                    root,
+                    as_of_timestamps=ts_list,
+                    window_days=30,
+                    offline=True,
+                    plugins=(),
+                )
+            self.assertEqual(spy_git.call_count, 1)
+            self.assertEqual(len(series), 2)
+            self.assertEqual(series[0]["fault_slippage"], single_0["fault_slippage"])
+            self.assertEqual(series[1]["fault_slippage"], single_1["fault_slippage"])
+
+            # Verify build_scorecard_series() shares one per-call series_cache dict with plugins (and standalone omits it)
+            from rule0.plugins import Rule0Plugin
+
+            seen_cache_ids: list[int | None] = []
+
+            class _CacheProbePlugin(Rule0Plugin):
+                name = "cache_probe"
+
+                def on_scorecard(self, repo_root, config, context):
+                    sc_cache = context.get("series_cache")
+                    seen_cache_ids.append(id(sc_cache) if isinstance(sc_cache, dict) else None)
+                    if isinstance(sc_cache, dict):
+                        sc_cache["hits"] = sc_cache.get("hits", 0) + 1
+                    return {"s0_design_catches": 0}
+
+            scorecard.build_scorecard(root, window_days=30, offline=True, as_of_ts=ts_list[0], plugins=(_CacheProbePlugin(),))
+            self.assertEqual(seen_cache_ids, [None])
+            seen_cache_ids.clear()
+            scorecard.build_scorecard_series(
+                root,
+                as_of_timestamps=ts_list,
+                window_days=30,
+                offline=True,
+                plugins=(_CacheProbePlugin(),),
+            )
+            self.assertEqual(len(seen_cache_ids), 2)
+            self.assertIsNotNone(seen_cache_ids[0])
+            self.assertEqual(seen_cache_ids[0], seen_cache_ids[1])
+
 
 if __name__ == "__main__":
     unittest.main()
