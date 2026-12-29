@@ -73,3 +73,22 @@ Maintainers and implementing agents share a single mental model across code and 
 ## 8. Process Drift & Exemption Harvest Cadence Gate (`DEC-023`)
 
 Once per **minor/major release** (alongside Section 7) or on a scheduled governance cadence, run the read-only [`skills/process-drift-audit/SKILL.md`](../skills/process-drift-audit/SKILL.md) retro (`rule0 guard --repo-root . --advise --json`, `rule0 stats --repo-root . --since 30 --json`, and `sdid spec --repo-root . --reopen-triggers` when SDID is installed) to harvest clustered `# rule0-ok:` exemptions, disabled core guards, stagnant `ratchet_caps`, high-frequency friction rules, duplicated custom checks/probes, and crossed ADR `reopen_triggers` using metadata-only outputs.
+
+---
+
+## 9. Fail-Closed S5 Production-Escape & Rollback Instrumentation
+
+Never treat **absence of production telemetry** as **`0` production escapes** (`100%` pre-prod catch rate). `rule0 scorecard` marks S5 as **`unmeasured`** (`s5_prod_release_escapes: null`) until at least one explicit S5 signal is instrumented:
+
+1. **Canonical GitHub Label (`escape:prod`) + Custom Labels (`scorecard.prod_escape_labels`):**
+   - Create the `escape:prod` label on every repository (or declare repository-specific prod-outage labels such as `["escape:prod", "priority:p0-prod"]` under `"scorecard": {"prod_escape_labels": [...]}` in `.agents/rule0.json`) and apply it to every issue triggered by a live production defect, deployment failure, or customer-facing degradation.
+2. **Append-Only Incident & Rollback Log (`rule0 record-incident` → `.agents/prod_incidents.jsonl`):**
+   - Wire deployment rollback helpers, canary abort paths, and post-incident closure checklists to append a structured record:
+     ```bash
+     rule0 record-incident --repo-root . \
+       --kind deploy_rollback --severity p0 --cx-impact \
+       --ref <release_or_deploy_tag> --summary "Concise rollback/incident summary"
+     ```
+   - Supported kinds: `deploy_rollback`, `prod_bug`, `cx_impact`, `canary_abort`, `hotfix`. Override the default `.agents/prod_incidents.jsonl` path via `"scorecard": {"incident_log_path": "..."}` in `.agents/rule0.json`.
+3. **Custom Deployment Tag Regex (`scorecard.deploy_tag_pattern`):**
+   - Repositories using timestamped or non-SemVer deployment tags (e.g., `^rel_\d{8}_\d{6}$`) should declare `"scorecard": {"deploy_tag_pattern": "..."}` so rapid fix/rollback follow-up deploys are distinguished from planned feature releases.

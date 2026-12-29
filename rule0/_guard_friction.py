@@ -87,6 +87,7 @@ def load_friction_events(
     *,
     since_days: Optional[float] = None,
     now: Optional[datetime] = None,
+    upper_bound: bool = False,
 ) -> Tuple[List[Dict[str, Any]], int, Optional[Path]]:
     """Read and parse ``<common_gitdir>/rule0_friction.jsonl`` entries, tracking corrupt lines."""
     cutoff: Optional[datetime] = None
@@ -128,6 +129,8 @@ def load_friction_events(
             skipped += 1
             continue
         if cutoff is not None and parsed_ts < cutoff:
+            continue
+        if upper_bound and parsed_ts > ref_now:
             continue
         outcome = obj.get("outcome")
         if outcome not in ("pass", "block", "fail", "advisory"):
@@ -268,6 +271,7 @@ def load_spec_gap_summary(
     *,
     since_days: Optional[float] = None,
     now: Optional[datetime] = None,
+    upper_bound: bool = False,
 ) -> Dict[str, Any]:
     """Read metadata-only `<common_gitdir>/rule0_spec_gaps.jsonl` telemetry (`#310` / `rule0-sdid#63`)."""
     cutoff: Optional[datetime] = None
@@ -323,6 +327,8 @@ def load_spec_gap_summary(
             continue
         if cutoff is not None and parsed_ts < cutoff:
             continue
+        if upper_bound and parsed_ts > ref_now:
+            continue
         kind = str(obj.get("kind") or "").strip()
         if kind == "search_miss":
             search_misses += 1
@@ -357,9 +363,15 @@ def build_friction_report(
     now: Optional[datetime] = None,
     config: Optional[ProjectConfig] = None,
     include_process_drift: bool = False,
+    upper_bound: bool = False,
 ) -> Dict[str, Any]:
     """Aggregate local friction telemetry into a human-diagnostic summary dict."""
-    events, skipped, log_path = load_friction_events(repo_root, since_days=since_days, now=now)
+    events, skipped, log_path = load_friction_events(
+        repo_root,
+        since_days=since_days,
+        now=now,
+        upper_bound=upper_bound,
+    )
     window = timedelta(minutes=max(1, int(window_minutes)))
     repeat_thresh = max(2, int(thrash_repeat_threshold))
 
@@ -369,6 +381,50 @@ def build_friction_report(
     block_events = sum(1 for ev in core_events if ev["outcome"] == "block")
     fail_events = sum(1 for ev in core_events if ev["outcome"] == "fail")
     non_pass_events = block_events + fail_events
+
+    s0_spec_friction_failures = 0
+    s1_pre_tool_use_blocks = 0
+    s1_stop_blocks = 0
+    s1_git_hook_failures = 0
+    s1_manual_failures = 0
+    s3_review_pack_failures = 0
+    s3_cold_audit_catches = 0
+    s3_train_failures = 0
+    for ev in core_events:
+        if ev["outcome"] not in ("block", "fail"):
+            continue
+        src = str(ev.get("source") or "").strip().lower()
+        tool = str(ev.get("tool") or "").strip().lower()
+        if tool == "spec":
+            s0_spec_friction_failures += 1
+        elif tool == "cold_audit" or src == "cold_audit":
+            s3_cold_audit_catches += 1
+        elif tool == "train" or src == "train":
+            s3_train_failures += 1
+        elif tool == "review_pack":
+            s3_review_pack_failures += 1
+        elif src == "pre_tool_use":
+            s1_pre_tool_use_blocks += 1
+        elif src == "stop":
+            s1_stop_blocks += 1
+        elif src in ("pre_commit", "pre_push"):
+            s1_git_hook_failures += 1
+        else:
+            s1_manual_failures += 1
+    s1_local_total = s1_pre_tool_use_blocks + s1_stop_blocks + s1_git_hook_failures + s1_manual_failures
+    s3_local_total = s3_review_pack_failures + s3_cold_audit_catches + s3_train_failures
+    stage_breakdown: Dict[str, int] = {
+        "s0_spec_friction_failures": s0_spec_friction_failures,
+        "s1_local_total": s1_local_total,
+        "s1_pre_tool_use_blocks": s1_pre_tool_use_blocks,
+        "s1_stop_blocks": s1_stop_blocks,
+        "s1_git_hook_failures": s1_git_hook_failures,
+        "s1_manual_failures": s1_manual_failures,
+        "s3_local_total": s3_local_total,
+        "s3_review_pack_failures": s3_review_pack_failures,
+        "s3_cold_audit_catches": s3_cold_audit_catches,
+        "s3_train_failures": s3_train_failures,
+    }
 
     rule_counts: Counter[str] = Counter()
     by_branch: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
@@ -479,7 +535,12 @@ def build_friction_report(
             }
         )
 
-    spec_gap_summary = load_spec_gap_summary(repo_root, since_days=since_days, now=now)
+    spec_gap_summary = load_spec_gap_summary(
+        repo_root,
+        since_days=since_days,
+        now=now,
+        upper_bound=upper_bound,
+    )
     top_rules_list = [{"code": code, "count": cnt} for code, cnt in rule_counts.most_common()]
     high_frequency_rules = [row for row in top_rules_list if row["count"] >= repeat_thresh]
     report: Dict[str, Any] = {
@@ -493,6 +554,7 @@ def build_friction_report(
         "fail_events": fail_events,
         "advisory_events": advisory_events,
         "non_pass_events": non_pass_events,
+        "stage_breakdown": stage_breakdown,
         "total_branches": total_branches,
         "first_try_pass_rate": first_try_rate,
         "avg_retries_to_green": avg_retries,

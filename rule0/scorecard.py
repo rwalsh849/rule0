@@ -38,7 +38,7 @@ if __package__ in (None, ""):
 from rule0._guard_advise import build_process_drift_inventory, is_link_or_junction
 from rule0._guard_friction import build_friction_report
 from rule0._guard_layer_gravity import audit_repo_layer_gravity
-from rule0.config import ConfigError, ProjectConfig, load_config
+from rule0.config import ConfigError, ProjectConfig, is_friction_telemetry_enabled, load_config
 from rule0.plugins import PluginLoadError, Rule0Plugin, run_plugin_scorecard
 
 _PROD_CODE_RE = re.compile(r"\.(?:py|ts|tsx|js|jsx|mjs|cjs|rs|go|java|kt|cs|cpp|cc|c|h|hpp|rb|swift|sql|sh)$", re.I)
@@ -481,8 +481,13 @@ def _scan_structural_snapshot(root: Path, skip_dirs: Set[str]) -> Dict[str, Any]
     }
 
 
-def _collect_release_tags(root: Path) -> List[Tuple[str, int, str]]:
-    """Return sorted list of `(tag_name, tag_ts, commit_sha)` for SemVer tags."""
+def _collect_release_tags(
+    root: Path,
+    *,
+    deploy_tag_pattern: Optional[str] = None,
+) -> List[Tuple[str, int, str]]:
+    """Return sorted list of `(tag_name, tag_ts, commit_sha)` for SemVer or configured deploy tags."""
+    tag_re = re.compile(deploy_tag_pattern) if deploy_tag_pattern else _SEMVER_TAG_RE
     rc, out, _ = _run_cmd(
         [
             "git",
@@ -503,7 +508,7 @@ def _collect_release_tags(root: Path) -> List[Tuple[str, int, str]]:
         if len(parts) < 4:
             continue
         tname, ts_s, peeled, obj = parts[0].strip(), parts[1].strip(), parts[2].strip(), parts[3].strip()
-        if not _SEMVER_TAG_RE.match(tname):
+        if not tag_re.match(tname):
             continue
         try:
             ts = int(ts_s)
@@ -512,6 +517,170 @@ def _collect_release_tags(root: Path) -> List[Tuple[str, int, str]]:
         tags.append((tname, ts, peeled or obj))
     tags.sort(key=lambda item: item[1])
     return tags
+
+
+def _tag_range_has_fix_commit(root: Path, prev_sha: str, cur_sha: str) -> bool:
+    """Return True if commits in `prev_sha..cur_sha` include a fix, revert, rollback, or hotfix."""
+    if not prev_sha or not cur_sha or prev_sha == cur_sha:
+        return False
+    rc, out, _ = _run_cmd(
+        ["git", "-C", str(root), "log", "--format=%s", f"{prev_sha}..{cur_sha}"],
+        timeout=10.0,
+    )
+    if rc != 0 or not out.strip():
+        return False
+    for subj in out.splitlines():
+        clean = subj.strip()
+        if not clean:
+            continue
+        ctype = _classify_commit(clean, "")
+        if ctype in ("fix", "revert") or _REVERT_RE.search(clean):
+            return True
+    return False
+
+
+VALID_INCIDENT_KINDS: Tuple[str, ...] = (
+    "deploy_rollback",
+    "prod_bug",
+    "cx_impact",
+    "canary_abort",
+    "hotfix",
+)
+VALID_INCIDENT_SEVERITIES: Tuple[str, ...] = ("p0", "p1", "p2", "p3")
+
+
+def _resolve_confined_incident_log(root: Path, incident_log_path: Optional[str]) -> Optional[Path]:
+    """Resolve `incident_log_path` strictly inside `root`, rejecting symlinks and traversal."""
+    if not incident_log_path or not str(incident_log_path).strip():
+        return None
+    raw_rel = str(incident_log_path).strip()
+    if Path(raw_rel).is_absolute():
+        raise ValueError(f"scorecard.incident_log_path must be repo-relative, got {raw_rel!r}")
+    root_res = root.resolve()
+    raw_target = root_res / raw_rel
+    # Walk components before resolving to reject any intermediate or leaf symlink
+    cur = root_res
+    for part in Path(raw_rel).parts:
+        if part in ("", "."):
+            continue
+        if part == "..":
+            raise ValueError(f"scorecard.incident_log_path must not traverse above repo root: {raw_rel!r}")
+        cur = cur / part
+        if cur.is_symlink():
+            raise ValueError(f"scorecard.incident_log_path must not traverse a symlink: {cur}")
+    resolved = raw_target.resolve()
+    try:
+        resolved.relative_to(root_res)
+    except ValueError as exc:
+        raise ValueError(f"scorecard.incident_log_path escapes repo root: {raw_rel!r}") from exc
+    return resolved
+
+
+def record_prod_incident(
+    repo_root: Path,
+    *,
+    kind: str,
+    severity: str,
+    summary: str,
+    ref: Optional[str] = None,
+    issue: Optional[int] = None,
+    pr: Optional[int] = None,
+    cx_impact: bool = False,
+    ts: Optional[str] = None,
+    config: Optional[ProjectConfig] = None,
+) -> Dict[str, Any]:
+    """Fail-closed append of a structured S5 production escape / deploy rollback record."""
+    clean_kind = str(kind or "").strip().lower()
+    if clean_kind not in VALID_INCIDENT_KINDS:
+        raise ValueError(f"Invalid incident kind {kind!r}; expected one of {VALID_INCIDENT_KINDS}")
+    clean_sev = str(severity or "").strip().lower()
+    if clean_sev not in VALID_INCIDENT_SEVERITIES:
+        raise ValueError(f"Invalid incident severity {severity!r}; expected one of {VALID_INCIDENT_SEVERITIES}")
+    clean_summary = str(summary or "").strip()
+    if not clean_summary:
+        raise ValueError("Incident summary must be a non-empty string")
+    if issue is not None and (isinstance(issue, bool) or not isinstance(issue, int) or issue <= 0):
+        raise ValueError(f"Incident issue must be a positive integer, got {issue!r}")
+    if pr is not None and (isinstance(pr, bool) or not isinstance(pr, int) or pr <= 0):
+        raise ValueError(f"Incident pr must be a positive integer, got {pr!r}")
+    if ts is not None:
+        if _parse_iso_ts(ts) is None:
+            raise ValueError(f"Invalid ISO-8601 UTC timestamp for incident: {ts!r}")
+        eff_ts = str(ts).strip()
+    else:
+        eff_ts = datetime.now(tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    root = Path(repo_root).resolve()
+    cfg = config if config is not None else load_config(root)
+    log_path = _resolve_confined_incident_log(root, cfg.scorecard.incident_log_path or ".agents/prod_incidents.jsonl")
+    if log_path is None:
+        raise ValueError("scorecard.incident_log_path is disabled (null)")
+
+    record: Dict[str, Any] = {
+        "schema_version": "1.0",
+        "ts": eff_ts,
+        "kind": clean_kind,
+        "severity": clean_sev,
+        "cx_impact": bool(cx_impact or clean_kind == "cx_impact"),
+        "summary": clean_summary,
+    }
+    if ref and str(ref).strip():
+        record["ref"] = str(ref).strip()
+    if issue is not None:
+        record["issue"] = issue
+    if pr is not None:
+        record["pr"] = pr
+
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with log_path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(record, sort_keys=True, ensure_ascii=True) + "\n")
+    return {"ok": True, "incident_log_path": str(log_path), "record": record}
+
+
+def _load_incident_log_events(
+    root: Path,
+    incident_log_path: Optional[str],
+    *,
+    window_start_ts: int,
+    as_of_ts: int,
+) -> Tuple[bool, int, Dict[str, int], int]:
+    """Read optional repo-confined append-only JSONL production incident / deploy-rollback log."""
+    if not incident_log_path:
+        return False, 0, {}, 0
+    try:
+        cand = _resolve_confined_incident_log(root, incident_log_path)
+    except ValueError as exc:
+        sys.stderr.write(f"WARNING: {exc}\n")
+        return False, 0, {}, 0
+    if cand is None or not cand.is_file() or cand.is_symlink():
+        return False, 0, {}, 0
+    count = 0
+    cx_count = 0
+    by_kind: Counter[str] = Counter()
+    try:
+        raw_lines = cand.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError as exc:
+        sys.stderr.write(f"WARNING: unable to read incident log {cand}: {exc}\n")
+        return False, 0, {}, 0
+    for line in raw_lines:
+        s = line.strip()
+        if not s:
+            continue
+        try:
+            obj = json.loads(s)
+        except json.JSONDecodeError as exc:
+            sys.stderr.write(f"WARNING: malformed JSONL line in {cand}: {exc}\n")
+            continue
+        if not isinstance(obj, dict):
+            continue
+        ts = _parse_iso_ts(obj.get("ts") or obj.get("timestamp") or obj.get("created_at"))
+        if ts is not None and window_start_ts <= ts <= as_of_ts:
+            count += 1
+            kind = str(obj.get("kind") or "unspecified").strip().lower() or "unspecified"
+            by_kind[kind] += 1
+            if bool(obj.get("cx_impact")) or kind == "cx_impact":
+                cx_count += 1
+    return True, count, dict(sorted(by_kind.items())), cx_count
 
 
 def _detect_github_repo_slug(root: Path) -> Optional[str]:
@@ -531,11 +700,79 @@ def _parse_iso_ts(raw: Optional[str]) -> Optional[int]:
         return None
 
 
+def _fetch_pr_changes_requested(
+    slug: str,
+    *,
+    window_start_ts: int,
+    as_of_ts: int,
+) -> Tuple[int, Dict[int, int]]:
+    """Fetch PR `CHANGES_REQUESTED` review counts via a single GraphQL query (fail-open)."""
+    if "/" not in slug:
+        return 0, {}
+    owner, name = slug.split("/", 1)
+    query = (
+        "query($owner:String!,$name:String!){"
+        "repository(owner:$owner,name:$name){"
+        "pullRequests(first:100,orderBy:{field:UPDATED_AT,direction:DESC}){"
+        "nodes{number reviews(first:20,states:[CHANGES_REQUESTED]){nodes{submittedAt}}}"
+        "}}}"
+    )
+    rc, raw, _err = _run_cmd(
+        [
+            "gh",
+            "api",
+            "graphql",
+            "-f",
+            f"query={query}",
+            "-f",
+            f"owner={owner}",
+            "-f",
+            f"name={name}",
+        ],
+        timeout=15.0,
+    )
+    if rc != 0 or not raw.strip():
+        return 0, {}
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        sys.stderr.write(f"WARNING: malformed gh graphql JSON for {slug}: {exc}\n")
+        return 0, {}
+    nodes = (
+        (((parsed.get("data") or {}).get("repository") or {}).get("pullRequests") or {}).get("nodes")
+        if isinstance(parsed, dict)
+        else None
+    )
+    if not isinstance(nodes, list):
+        return 0, {}
+    total = 0
+    per_pr: Dict[int, int] = {}
+    for node in nodes:
+        if not isinstance(node, dict):
+            continue
+        pnum = node.get("number")
+        revs = ((node.get("reviews") or {}).get("nodes")) if isinstance(node.get("reviews"), dict) else None
+        if not isinstance(pnum, int) or not isinstance(revs, list):
+            continue
+        cnt = 0
+        for rev in revs:
+            if not isinstance(rev, dict):
+                continue
+            sub_ts = _parse_iso_ts(rev.get("submittedAt"))
+            if sub_ts is not None and window_start_ts <= sub_ts <= as_of_ts:
+                cnt += 1
+        if cnt > 0:
+            per_pr[pnum] = cnt
+            total += cnt
+    return total, per_pr
+
+
 def _collect_github_enrichment(
     root: Path,
     *,
     window_start_ts: int,
     as_of_ts: int,
+    prod_escape_labels: Sequence[str] = ("escape:prod",),
 ) -> Dict[str, Any]:
     """Optional online GitHub enrichment via `gh api` (graceful fail-open offline fallback)."""
     slug = _detect_github_repo_slug(root)
@@ -568,22 +805,54 @@ def _collect_github_enrichment(
             sys.stderr.write(f"WARNING: malformed gh actions/runs JSON response: {exc}\n")
             runs = []
 
-    rc_iss, iss_raw, _ = _run_cmd(
-        ["gh", "api", f"repos/{slug}/issues?state=all&labels=escape:prod&per_page=50"],
-        timeout=15.0,
+    # Verify which configured prod_escape_labels actually exist on this GitHub repository
+    verified_prod_escape_labels: List[str] = []
+    labels_checked = False
+    rc_lbl, lbl_raw, _ = _run_cmd(
+        ["gh", "api", f"repos/{slug}/labels?per_page=100"],
+        timeout=10.0,
     )
-    prod_escape_issues = 0
-    if rc_iss == 0:
+    if rc_lbl == 0 and lbl_raw.strip():
         try:
-            iss_list = json.loads(iss_raw)
-            if isinstance(iss_list, list):
-                for item in iss_list:
-                    cts = _parse_iso_ts(item.get("created_at"))
-                    if cts is not None and window_start_ts <= cts <= as_of_ts and "pull_request" not in item:
-                        prod_escape_issues += 1
+            lbl_list = json.loads(lbl_raw)
+            if isinstance(lbl_list, list):
+                labels_checked = True
+                existing_lower = {
+                    str(item.get("name") or "").strip().lower(): str(item.get("name") or "").strip()
+                    for item in lbl_list
+                    if isinstance(item, dict) and str(item.get("name") or "").strip()
+                }
+                for want in prod_escape_labels:
+                    w_low = str(want).strip().lower()
+                    if w_low in existing_lower:
+                        verified_prod_escape_labels.append(existing_lower[w_low])
         except json.JSONDecodeError as exc:
-            sys.stderr.write(f"WARNING: malformed gh issues JSON response: {exc}\n")
-            prod_escape_issues = 0
+            sys.stderr.write(f"WARNING: malformed gh labels JSON response: {exc}\n")
+
+    query_labels = verified_prod_escape_labels if labels_checked else list(prod_escape_labels)
+    seen_escape_issue_nums: Set[int] = set()
+    for lbl in query_labels:
+        rc_iss, iss_raw, _ = _run_cmd(
+            ["gh", "api", f"repos/{slug}/issues?state=all&labels={lbl}&per_page=50"],
+            timeout=15.0,
+        )
+        if rc_iss == 0:
+            try:
+                iss_list = json.loads(iss_raw)
+                if isinstance(iss_list, list):
+                    for item in iss_list:
+                        cts = _parse_iso_ts(item.get("created_at"))
+                        num = item.get("number")
+                        if (
+                            cts is not None
+                            and window_start_ts <= cts <= as_of_ts
+                            and "pull_request" not in item
+                            and isinstance(num, int)
+                        ):
+                            seen_escape_issue_nums.add(num)
+            except json.JSONDecodeError as exc:
+                sys.stderr.write(f"WARNING: malformed gh issues JSON response: {exc}\n")
+    prod_escape_issues = len(seen_escape_issue_nums)
 
     merged_cycles_min: List[float] = []
     tier_cycles: Dict[str, List[float]] = {"tier_0": [], "tier_1": [], "tier_2": []}
@@ -591,11 +860,17 @@ def _collect_github_enrichment(
     off_hours_prs = 0
     window_merged_prs = 0
     pr_title_by_num: Dict[int, str] = {}
+    pr_branch_by_num: Dict[int, str] = {}
+    window_prs_meta: List[Dict[str, Any]] = []
 
     for p in prs if isinstance(prs, list) else ():
         num = p.get("number")
         if isinstance(num, int) and isinstance(p.get("title"), str):
             pr_title_by_num[num] = p["title"]
+        head_obj = p.get("head")
+        head_ref = str(head_obj.get("ref") or "") if isinstance(head_obj, dict) else ""
+        if isinstance(num, int) and head_ref:
+            pr_branch_by_num[num] = head_ref
         cr_ts = _parse_iso_ts(p.get("created_at"))
         mg_ts = _parse_iso_ts(p.get("merged_at"))
         if cr_ts is None or mg_ts is None:
@@ -603,6 +878,15 @@ def _collect_github_enrichment(
         if not (window_start_ts <= mg_ts <= as_of_ts):
             continue
         window_merged_prs += 1
+        window_prs_meta.append(
+            {
+                "number": num,
+                "title": str(p.get("title") or ""),
+                "head_branch": head_ref,
+                "merged_at": str(p.get("merged_at") or ""),
+                "state": str(p.get("state") or "closed"),
+            }
+        )
         cyc_m = max(0.0, (mg_ts - cr_ts) / 60.0)
         merged_cycles_min.append(cyc_m)
         concurrent_events.append((cr_ts, 1))
@@ -624,6 +908,7 @@ def _collect_github_enrichment(
     # Disaggregated CI + S2 catches (job-level classification for recent runs so combined workflows split accurately)
     app_ok = app_n = r0_ok = r0_n = s2_pr_failures = 0
     branch_runs: Counter[str] = Counter()
+    branch_failures: Counter[str] = Counter()
     failing_jobs: Counter[str] = Counter()
     ci_durations_min: List[float] = []
     job_api_calls = 0
@@ -687,6 +972,8 @@ def _collect_github_enrichment(
                 branch_runs[br] += 1
             if conc == "failure":
                 s2_pr_failures += 1
+                if br:
+                    branch_failures[br] += 1
         if up_ts is not None and up_ts >= cr_ts:
             ci_durations_min.append((up_ts - cr_ts) / 60.0)
 
@@ -696,6 +983,17 @@ def _collect_github_enrichment(
     est_human_wait = (
         round(max(0.0, med_verify_min - (med_ci_min or 0.0)), 2) if med_verify_min is not None else None
     )
+
+    s3_pr_changes_requested, changes_req_by_pr = _fetch_pr_changes_requested(
+        slug,
+        window_start_ts=window_start_ts,
+        as_of_ts=as_of_ts,
+    )
+    for item in window_prs_meta:
+        pnum = item.get("number")
+        br = str(item.get("head_branch") or "")
+        item["ci_failures"] = int(branch_failures.get(br, 0)) if br else 0
+        item["changes_requested"] = int(changes_req_by_pr.get(pnum, 0)) if isinstance(pnum, int) else 0
 
     return {
         "available": True,
@@ -709,8 +1007,11 @@ def _collect_github_enrichment(
         "off_hours_pr_share_pct": _pct(off_hours_prs, window_merged_prs),
         "avg_ci_roundtrips_per_pr": avg_ci_roundtrips,
         "s2_pr_ci_failures": s2_pr_failures,
+        "s3_pr_changes_requested": s3_pr_changes_requested,
         "prod_escape_issues": prod_escape_issues,
+        "verified_prod_escape_labels": verified_prod_escape_labels,
         "pr_title_by_num": pr_title_by_num,
+        "window_prs": window_prs_meta,
         "disaggregated_ci": {
             "granularity": "job" if used_job_granularity else "workflow",
             "app_ci_pass_pct": _pct(app_ok, app_n),
@@ -763,7 +1064,12 @@ def build_scorecard(
     gh_info = (
         {"available": False, "reason": "offline mode requested"}
         if offline
-        else _collect_github_enrichment(root, window_start_ts=win_start, as_of_ts=now_ts)
+        else _collect_github_enrichment(
+            root,
+            window_start_ts=win_start,
+            as_of_ts=now_ts,
+            prod_escape_labels=cfg.scorecard.prod_escape_labels,
+        )
     )
     pr_titles: Mapping[int, str] = gh_info.get("pr_title_by_num") or {}
 
@@ -782,51 +1088,125 @@ def build_scorecard(
     win_indices = [i for i, c in enumerate(commits) if win_start <= c["ts"] <= now_ts]
     prev_indices = [i for i, c in enumerate(commits) if prev_start <= c["ts"] < win_start]
 
-    # 1. Fault Slippage Analysis (S1-S5)
-    friction = build_friction_report(root, since_days=float(window_days))
-    s1_local_blocks = int(friction.get("block_events", 0)) + int(friction.get("fail_events", 0))
+    # 1. Fault Slippage Analysis (S0-S5)
+    friction = build_friction_report(
+        root,
+        since_days=float(window_days),
+        now=datetime.fromtimestamp(now_ts, tz=timezone.utc),
+        upper_bound=as_of_ts is not None,
+    )
+    sb = friction.get("stage_breakdown") or {}
+    s0_local_spec_friction = int(sb.get("s0_spec_friction_failures", 0))
+    s1_local_blocks = int(sb.get("s1_local_total", int(friction.get("block_events", 0)) + int(friction.get("fail_events", 0))))
     s2_pr_catches = int(gh_info.get("s2_pr_ci_failures", 0)) if gh_info.get("available") else 0
+    s3_review_pack_failures = int(sb.get("s3_review_pack_failures", 0))
+    s3_cold_audit_catches = int(sb.get("s3_cold_audit_catches", 0))
+    s3_train_failures = int(sb.get("s3_train_failures", 0))
+    s3_pr_changes_requested = int(gh_info.get("s3_pr_changes_requested", 0)) if gh_info.get("available") else 0
+    s3_pre_main_catches = (
+        s3_review_pack_failures + s3_cold_audit_catches + s3_train_failures + s3_pr_changes_requested
+    )
+    s1_breakdown = {
+        "friction_telemetry_enabled": is_friction_telemetry_enabled(cfg),
+        "friction_log_exists": bool(friction.get("log_exists", False)),
+        "pre_tool_use_blocks": int(sb.get("s1_pre_tool_use_blocks", 0)),
+        "stop_blocks": int(sb.get("s1_stop_blocks", 0)),
+        "git_hook_failures": int(sb.get("s1_git_hook_failures", 0)),
+        "manual_failures": int(sb.get("s1_manual_failures", 0)),
+    }
+    s3_breakdown = {
+        "review_pack_failures": s3_review_pack_failures,
+        "cold_audit_catches": s3_cold_audit_catches,
+        "train_failures": s3_train_failures,
+        "pr_changes_requested": s3_pr_changes_requested if gh_info.get("available") else None,
+    }
 
     # S4: post-main 72h regression fixes touching files modified by a feat/non-fix prod commit
-    last_feat_touch: Dict[str, int] = {}
+    last_feat_touch: Dict[str, Tuple[int, Optional[int]]] = {}
     s4_escapes = 0
     s4_graduated = 0
+    s4_escape_source_prs: Set[int] = set()
     feat_count = 0
     for c in commits:
         in_win = win_start <= c["ts"] <= now_ts
         if in_win and c["ctype"] == "feat":
             feat_count += 1
         if c["is_fix"] and c["has_prod"]:
+            matched_source_prs: Set[int] = set()
+            for fp in c["prod_files"]:
+                prev_touch = last_feat_touch.get(fp)
+                if prev_touch is not None and 0 <= (c["ts"] - prev_touch[0]) <= 3 * 86400:
+                    if prev_touch[1] is not None:
+                        matched_source_prs.add(prev_touch[1])
             hit_recent = any(
-                fp in last_feat_touch and 0 <= (c["ts"] - last_feat_touch[fp]) <= 3 * 86400
+                fp in last_feat_touch and 0 <= (c["ts"] - last_feat_touch[fp][0]) <= 3 * 86400
                 for fp in c["prod_files"]
             )
             if in_win and (hit_recent or c["is_revert"]):
                 s4_escapes += 1
+                s4_escape_source_prs.update(matched_source_prs)
                 if c["has_test"] or c["has_defense_file"]:
                     s4_graduated += 1
         elif c["has_prod"] and not c["is_fix"]:
+            src_pr = c.get("pr_num") if isinstance(c.get("pr_num"), int) else None
             for fp in c["prod_files"]:
-                last_feat_touch[fp] = c["ts"]
+                last_feat_touch[fp] = (c["ts"], src_pr)
 
-    # S5: patch hotfix release tags (same major.minor, higher patch) cut within 72h of a preceding tag + escape:prod issues
-    tags = _collect_release_tags(root)
+    # S5: fail-closed production/release escape tracking (verified labels + incident log + fix-only rapid hotfix tags)
+    deploy_pat = cfg.scorecard.deploy_tag_pattern
+    tags = _collect_release_tags(root, deploy_tag_pattern=deploy_pat)
     s5_hotfix_tags = 0
     for ti in range(1, len(tags)):
-        tname, tts, _sha = tags[ti]
-        pname, pts, _psha = tags[ti - 1]
-        tm = re.match(r"^v?(\d+)\.(\d+)\.(\d+)$", tname)
-        pm = re.match(r"^v?(\d+)\.(\d+)\.(\d+)$", pname)
-        is_patch_bump = bool(
-            tm and pm
-            and int(tm.group(1)) == int(pm.group(1))
-            and int(tm.group(2)) == int(pm.group(2))
-            and int(tm.group(3)) > int(pm.group(3))
-        )
-        if is_patch_bump and win_start <= tts <= now_ts and 0 < (tts - pts) <= 3 * 86400:
+        tname, tts, sha = tags[ti]
+        pname, pts, psha = tags[ti - 1]
+        if not (win_start <= tts <= now_ts and tts > pts):
+            continue
+        if deploy_pat:
+            is_rapid_followup = (tts - pts) <= 6 * 3600
+        else:
+            tm = re.match(r"^v?(\d+)\.(\d+)\.(\d+)$", tname)
+            pm = re.match(r"^v?(\d+)\.(\d+)\.(\d+)$", pname)
+            is_rapid_followup = bool(
+                tm
+                and pm
+                and int(tm.group(1)) == int(pm.group(1))
+                and int(tm.group(2)) == int(pm.group(2))
+                and int(tm.group(3)) > int(pm.group(3))
+                and (tts - pts) <= 3 * 86400
+            )
+        if is_rapid_followup and _tag_range_has_fix_commit(root, psha, sha):
             s5_hotfix_tags += 1
+
+    verified_prod_labels: List[str] = (
+        list(gh_info.get("verified_prod_escape_labels") or ()) if gh_info.get("available") else []
+    )
     s5_issues = int(gh_info.get("prod_escape_issues", 0)) if gh_info.get("available") else 0
-    s5_escapes = s5_hotfix_tags + s5_issues
+    incident_log_exists, s5_incident_events, s5_incident_by_kind, s5_cx_impacts = _load_incident_log_events(
+        root,
+        cfg.scorecard.incident_log_path,
+        window_start_ts=win_start,
+        as_of_ts=now_ts,
+    )
+    if incident_log_exists or verified_prod_labels:
+        s5_observability = "instrumented"
+    elif tags:
+        s5_observability = "tag_heuristic_only"
+    else:
+        s5_observability = "unmeasured"
+
+    s5_escapes: Optional[int] = (
+        None if s5_observability == "unmeasured" else (s5_hotfix_tags + s5_issues + s5_incident_events)
+    )
+    s5_breakdown = {
+        "observability": s5_observability,
+        "verified_prod_escape_labels": verified_prod_labels,
+        "incident_log_exists": incident_log_exists,
+        "hotfix_tags": s5_hotfix_tags,
+        "prod_escape_issues": s5_issues if gh_info.get("available") else None,
+        "incident_log_events": s5_incident_events if incident_log_exists else None,
+        "incident_by_kind": s5_incident_by_kind if incident_log_exists else {},
+        "cx_impact_events": s5_cx_impacts if incident_log_exists else None,
+    }
 
     # 2. Code Survival / Code Redos (strictly right-censored at 3d, 7d, 14d)
     def _horizon_summary(indices: Sequence[int], horizon_days: int, key_all: str, key_nr: str) -> Dict[str, Any]:
@@ -918,21 +1298,29 @@ def build_scorecard(
     except PluginLoadError as exc:
         plugin_results = {"_plugin_error": {"ok": False, "error": str(exc)}}
 
-    # Fold plugin S0 catches and T_design into top-level FSA / Lead Time if provided
+    # Fold plugin S0 catches and T_design into top-level FSA / Lead Time if provided.
+    # Avoid S0/S1 double-counting: tool=="spec" friction events are excluded from S1 and only
+    # used as fallback S0 when no plugin (e.g. sdid) already reports s0_design_catches.
     s0_design_catches = 0
+    plugin_reported_s0 = False
     t_design_hours: Optional[float] = None
     for pdata in plugin_results.values():
         if isinstance(pdata, Mapping):
             s0_val = pdata.get("s0_design_catches")
             if isinstance(s0_val, int) and not isinstance(s0_val, bool):
                 s0_design_catches += s0_val
+                plugin_reported_s0 = True
             td_val = pdata.get("median_t_design_hours")
             if isinstance(td_val, (int, float)) and not isinstance(td_val, bool) and t_design_hours is None:
                 t_design_hours = round(float(td_val), 2)
+    if not plugin_reported_s0:
+        s0_design_catches += s0_local_spec_friction
 
-    total_fsa = s0_design_catches + s1_local_blocks + s2_pr_catches + s4_escapes + s5_escapes
-    left_shift_index = _pct(s0_design_catches + s1_local_blocks + s2_pr_catches, total_fsa)
-    escape_rate_per_10 = round(10.0 * (s4_escapes + s5_escapes) / feat_count, 2) if feat_count > 0 else None
+    s5_for_total = int(s5_escapes) if s5_escapes is not None else 0
+    total_fsa = s0_design_catches + s1_local_blocks + s2_pr_catches + s3_pre_main_catches + s4_escapes + s5_for_total
+    left_shift_index = _pct(s0_design_catches + s1_local_blocks + s2_pr_catches + s3_pre_main_catches, total_fsa)
+    early_left_shift_index = _pct(s0_design_catches + s1_local_blocks + s2_pr_catches, total_fsa)
+    escape_rate_per_10 = round(10.0 * (s4_escapes + s5_for_total) / feat_count, 2) if feat_count > 0 else None
     defense_graduation_pct = _pct(s4_graduated, s4_escapes)
 
     # 7. Over-Governance / Bureaucracy Alarm (Governance ROI)
@@ -977,13 +1365,21 @@ def build_scorecard(
         "fault_slippage": {
             "s0_design_catches": s0_design_catches,
             "s1_local_hook_blocks": s1_local_blocks,
+            "s1_breakdown": s1_breakdown,
             "s2_pr_ci_catches": s2_pr_catches if gh_info.get("available") else None,
+            "s3_pre_main_catches": s3_pre_main_catches,
+            "s3_breakdown": s3_breakdown,
             "s4_post_main_72h_escapes": s4_escapes,
+            "s4_escape_source_prs": sorted(s4_escape_source_prs),
             "s5_prod_release_escapes": s5_escapes,
+            "s5_observability": s5_observability,
+            "s5_breakdown": s5_breakdown,
             "left_shift_index_pct": left_shift_index,
+            "early_left_shift_index_pct": early_left_shift_index,
             "escape_rate_per_10_features": escape_rate_per_10,
             "defense_ladder_graduation_pct": defense_graduation_pct,
         },
+        "window_prs": gh_info.get("window_prs", []) if gh_info.get("available") else [],
         "code_survival": {
             "window_commits": len(win_indices),
             "feature_commits": feat_count,
@@ -1091,9 +1487,10 @@ def render_scorecard_markdown(report: Mapping[str, Any]) -> str:
     lines.extend(
         [
             "## 1. Fault Slippage Analysis (S0–S5)",
-            f"- **Left-Shift Index (S0–S2 / Total):** `{_fmt_opt(fsa['left_shift_index_pct'], '%')}` "
+            f"- **Left-Shift Index (S0–S3 Pre-Main / Total):** `{_fmt_opt(fsa['left_shift_index_pct'], '%')}` "
             f"(S0=`{fsa['s0_design_catches']}`, S1=`{fsa['s1_local_hook_blocks']}`, S2=`{_fmt_opt(fsa['s2_pr_ci_catches'])}`, "
-            f"S4=`{fsa['s4_post_main_72h_escapes']}`, S5=`{fsa['s5_prod_release_escapes']}`)",
+            f"S3=`{fsa.get('s3_pre_main_catches', 0)}`, "
+            f"S4=`{fsa['s4_post_main_72h_escapes']}`, S5=`{_fmt_opt(fsa['s5_prod_release_escapes'])}` ({fsa.get('s5_observability', 'unmeasured')}))",
             f"- **Escape Rate / 10 Features:** `{_fmt_opt(fsa['escape_rate_per_10_features'])}` | "
             f"**Defense-Ladder Graduation:** `{_fmt_opt(fsa['defense_ladder_graduation_pct'], '%')}`",
             "",
@@ -1171,22 +1568,74 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--repo-root", type=str, default=".", help="Target repository root (default: .)")
     parser.add_argument("--window-days", type=int, default=30, help="Trailing lookback window in days (default: 30)")
+    parser.add_argument(
+        "--as-of-utc",
+        type=str,
+        default=None,
+        help="Optional ISO-8601 UTC evaluation timestamp for historical point-in-time backfill",
+    )
     parser.add_argument("--offline", action="store_true", help="Skip GitHub API enrichment and use local Git + friction data only")
     parser.add_argument("--json", action="store_true", help="Emit deterministic JSON scorecard payload")
     parser.add_argument("--markdown", action="store_true", help="Emit Markdown scorecard (default when --json is omitted)")
+    parser.add_argument(
+        "--record-incident",
+        action="store_true",
+        help="Append a validated S5 production-escape / deploy-rollback record to scorecard.incident_log_path",
+    )
+    parser.add_argument("--kind", type=str, default=None, choices=VALID_INCIDENT_KINDS, help="Incident kind (with --record-incident)")
+    parser.add_argument("--severity", type=str, default="p1", choices=VALID_INCIDENT_SEVERITIES, help="Incident severity (default: p1)")
+    parser.add_argument("--summary", type=str, default=None, help="Concise 1-line incident/rollback summary")
+    parser.add_argument("--ref", type=str, default=None, help="Optional release/deploy tag or commit SHA")
+    parser.add_argument("--issue", type=int, default=None, help="Optional GitHub issue number")
+    parser.add_argument("--pr", type=int, default=None, help="Optional GitHub PR number")
+    parser.add_argument("--cx-impact", action="store_true", help="Flag customer-facing impact on this incident")
+    parser.add_argument("--ts", type=str, default=None, help="Optional ISO-8601 UTC timestamp (defaults to now)")
     return parser
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
+    if args.record_incident:
+        if not args.kind or not args.summary:
+            parser.error("--record-incident requires both --kind and --summary")
+        try:
+            res = record_prod_incident(
+                Path(args.repo_root).resolve(),
+                kind=args.kind,
+                severity=args.severity,
+                summary=args.summary,
+                ref=args.ref,
+                issue=args.issue,
+                pr=args.pr,
+                cx_impact=bool(args.cx_impact),
+                ts=args.ts,
+            )
+        except (ConfigError, ValueError, OSError) as exc:
+            sys.stderr.write(f"ERROR: {exc}\n")
+            return 2
+        if args.json:
+            print(json.dumps(res, indent=2, sort_keys=True))
+        else:
+            rec = res["record"]
+            print(
+                f"OK: Recorded S5 incident ({rec['kind']}/{rec['severity']}"
+                f"{'/cx_impact' if rec['cx_impact'] else ''}) -> {res['incident_log_path']}"
+            )
+        return 0
     if args.window_days < 1:
         parser.error("--window-days must be >= 1")
+    as_of_ts: Optional[int] = None
+    if args.as_of_utc:
+        as_of_ts = _parse_iso_ts(args.as_of_utc)
+        if as_of_ts is None:
+            parser.error(f"invalid --as-of-utc ISO-8601 timestamp: {args.as_of_utc!r}")
     try:
         report = build_scorecard(
             Path(args.repo_root).resolve(),
             window_days=args.window_days,
             offline=bool(args.offline),
+            as_of_ts=as_of_ts,
         )
     except (ConfigError, ValueError) as exc:
         sys.stderr.write(f"ERROR: {exc}\n")

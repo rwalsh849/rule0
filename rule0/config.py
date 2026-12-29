@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import re
 import subprocess  # noqa: F401 — preserved for callers/tests patching rule0.config.subprocess.run
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
@@ -32,6 +33,7 @@ from rule0._config_models import (
     KNOWN_LEDGER_KEYS as _KNOWN_LEDGER_KEYS,
     KNOWN_QUEUE_KEYS as _KNOWN_QUEUE_KEYS,
     KNOWN_RULE0_KEYS as _KNOWN_RULE0_KEYS,
+    KNOWN_SCORECARD_KEYS as _KNOWN_SCORECARD_KEYS,
     KNOWN_SPEC_KEYS as _KNOWN_SPEC_KEYS,
     KNOWN_TEST_AUDIT_KEYS as _KNOWN_TEST_AUDIT_KEYS,
     KNOWN_TOP_KEYS as _KNOWN_TOP_KEYS,
@@ -45,6 +47,7 @@ from rule0._config_models import (
     ProjectConfig as ProjectConfig,
     QueueConfig as QueueConfig,
     Rule0Config as Rule0Config,
+    ScorecardConfig as ScorecardConfig,
     SpecConfig as SpecConfig,
     TestAuditConfig as TestAuditConfig,
     TrainConfig as TrainConfig,
@@ -188,6 +191,31 @@ def _parse_plugin_modules(raw: Any) -> Tuple[str, ...]:
             seen.add(item)
             out.append(item)
     return tuple(out)
+
+
+def _parse_scorecard_section(raw: Mapping[str, Any]) -> ScorecardConfig:
+    _reject_unknown_keys(raw, _KNOWN_SCORECARD_KEYS, "scorecard")
+    defaults = ScorecardConfig()
+    labels = (
+        _require_str_tuple(raw["prod_escape_labels"], "scorecard.prod_escape_labels")
+        if "prod_escape_labels" in raw
+        else defaults.prod_escape_labels
+    )
+    deploy_pat: Optional[str] = defaults.deploy_tag_pattern
+    if "deploy_tag_pattern" in raw and raw["deploy_tag_pattern"] is not None:
+        deploy_pat = _require_str(raw["deploy_tag_pattern"], "scorecard.deploy_tag_pattern")
+        try:
+            re.compile(deploy_pat)
+        except re.error as exc:
+            raise ConfigError(f"Invalid regex in scorecard.deploy_tag_pattern {deploy_pat!r}: {exc}") from exc
+    inc_path: Optional[str] = defaults.incident_log_path
+    if "incident_log_path" in raw and raw["incident_log_path"] is not None:
+        inc_path = _require_str(raw["incident_log_path"], "scorecard.incident_log_path")
+    return ScorecardConfig(
+        prod_escape_labels=labels,
+        deploy_tag_pattern=deploy_pat,
+        incident_log_path=inc_path,
+    )
 
 
 def _parse_plugins_section(raw: Mapping[str, Any]) -> Dict[str, Dict[str, Any]]:
@@ -1033,6 +1061,11 @@ def load_config(
         if "test_audit" in doc
         else TestAuditConfig()
     )
+    scorecard_cfg = (
+        _parse_scorecard_section(_require_mapping(doc["scorecard"], "scorecard"))
+        if "scorecard" in doc
+        else ScorecardConfig()
+    )
 
     return ProjectConfig(
         schema_version=schema_version,
@@ -1046,6 +1079,7 @@ def load_config(
         ledger=ledger_cfg,
         spec=spec_cfg,
         test_audit=test_audit_cfg,
+        scorecard=scorecard_cfg,
         plugins=plugins_cfg,
         config_path=resolved_path,
     )

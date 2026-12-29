@@ -355,6 +355,16 @@
         "exempt_tests": { "type": "array", "items": { "type": "string" }, "default": [] }
       }
     },
+    "scorecard": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Fail-closed S5 production-escape observability settings (labels, deploy tag regex, append-only incident/rollback JSONL).",
+      "properties": {
+        "prod_escape_labels": { "type": "array", "items": { "type": "string", "minLength": 1 }, "default": ["escape:prod"] },
+        "deploy_tag_pattern": { "type": ["string", "null"], "default": null },
+        "incident_log_path": { "type": ["string", "null"], "default": ".agents/prod_incidents.jsonl" }
+      }
+    },
     "plugins": {
       "type": "object",
       "description": "Per-plugin configuration passthrough mapping lowercase plugin names to JSON objects validated by each plugin (DEC-021).",

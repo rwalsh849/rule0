@@ -328,6 +328,233 @@ class TestRule0ScorecardDualProfile(unittest.TestCase):
         self.assertIn("actions/setup-python@v7", wf_text)
         self.assertNotIn("${{ github.event.", wf_text)
 
+    def test_s3_stage_partition_s1_breakdown_as_of_utc_and_pr_changes_requested(self) -> None:
+        from unittest import mock
+
+        base_ts = 1_760_000_000
+        day = 86400
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            subprocess.run(["git", "-C", str(root), "init", "-b", "main"], check=True, capture_output=True, timeout=15)
+            (root / ".agents").mkdir()
+            (root / "src").mkdir()
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "rule0": {
+                            "scan_dirs": ["src"],
+                            "strict_src_dirs": ["src"],
+                            "friction_telemetry": True,
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (root / "src" / "app.py").write_text("x = 1\n", encoding="utf-8")
+            _git_commit_at(root, "feat: initial app (#42)", base_ts)
+            (root / "src" / "app.py").write_text("x = 2\n", encoding="utf-8")
+            _git_commit_at(root, "fix: patch app bug (#43)", base_ts + day)
+
+            # Seed mixed S1 + S3 friction events, plus one future event past as_of_ts
+            def _iso(ts: int) -> str:
+                import datetime as _dt
+
+                return _dt.datetime.fromtimestamp(ts, tz=_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+            events = [
+                {"ts": _iso(base_ts + 50), "source": "manual", "tool": "spec", "outcome": "fail", "branch": "feat/a", "codes": {"SpecMissingTest": 1}},
+                {"ts": _iso(base_ts + 100), "source": "pre_tool_use", "tool": "guard", "outcome": "block", "branch": "feat/a", "codes": {"RuleA": 1}},
+                {"ts": _iso(base_ts + 200), "source": "pre_commit", "tool": "guard", "outcome": "fail", "branch": "feat/a", "codes": {"RuleB": 1}},
+                {"ts": _iso(base_ts + 300), "source": "manual", "tool": "review_pack", "outcome": "fail", "branch": "feat/a", "codes": {"ReviewPackFail": 1}},
+                {"ts": _iso(base_ts + 400), "source": "cold_audit", "tool": "cold_audit", "outcome": "fail", "branch": "feat/a", "codes": {"ColdAuditP0": 1}},
+                {"ts": _iso(base_ts + 500), "source": "train", "tool": "train", "outcome": "fail", "branch": "integrate/train", "codes": {"TrainGateFail": 1}},
+                # Future event past as_of_ts = base_ts + 2*day -> MUST be excluded by upper_bound!
+                {"ts": _iso(base_ts + 5 * day), "source": "pre_tool_use", "tool": "guard", "outcome": "block", "branch": "feat/future", "codes": {"Future": 1}},
+            ]
+            (root / ".git" / "rule0_friction.jsonl").write_text(
+                "\n".join(json.dumps(e) for e in events) + "\n",
+                encoding="utf-8",
+            )
+
+            as_of_ts = base_ts + 2 * day
+            rep = scorecard.build_scorecard(root, window_days=30, offline=True, as_of_ts=as_of_ts, plugins=())
+            fsa = rep["fault_slippage"]
+            # S0 = 1 fallback spec friction event (excluded from S1 so zero S0/S1 double-counting!)
+            self.assertEqual(fsa["s0_design_catches"], 1)
+            # S1 = 2 (pre_tool_use + pre_commit; spec & S3 events NOT double-counted in S1!)
+            self.assertEqual(fsa["s1_local_hook_blocks"], 2)
+            self.assertEqual(fsa["s1_breakdown"]["pre_tool_use_blocks"], 1)
+            self.assertEqual(fsa["s1_breakdown"]["git_hook_failures"], 1)
+            self.assertTrue(fsa["s1_breakdown"]["friction_telemetry_enabled"])
+            # S3 = 3 (review_pack + cold_audit + train)
+            self.assertEqual(fsa["s3_pre_main_catches"], 3)
+            self.assertEqual(fsa["s3_breakdown"]["review_pack_failures"], 1)
+            self.assertEqual(fsa["s3_breakdown"]["cold_audit_catches"], 1)
+            self.assertEqual(fsa["s3_breakdown"]["train_failures"], 1)
+            # S4 escape attributed back to source PR #42
+            self.assertEqual(fsa["s4_post_main_72h_escapes"], 1)
+            self.assertEqual(fsa["s4_escape_source_prs"], [42])
+            # Left-shift pre-main = (1 + 2 + 3) / (1 + 2 + 3 + 1) = 85.71%
+            self.assertEqual(fsa["left_shift_index_pct"], 85.71)
+            self.assertEqual(fsa["early_left_shift_index_pct"], 42.86)
+
+            # Verify --as-of-utc CLI works and rejects malformed timestamps fail-closed
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = scorecard.main(["--repo-root", str(root), "--offline", "--as-of-utc", _iso(as_of_ts), "--json"])
+            self.assertEqual(rc, 0)
+            cli_rep = json.loads(buf.getvalue())
+            self.assertEqual(cli_rep["fault_slippage"]["s3_pre_main_catches"], 3)
+
+            err_buf = io.StringIO()
+            with contextlib.redirect_stderr(err_buf), self.assertRaises(SystemExit) as cm:
+                scorecard.main(["--repo-root", str(root), "--offline", "--as-of-utc", "not-a-timestamp"])
+            self.assertEqual(cm.exception.code, 2)
+
+            # Verify GraphQL CHANGES_REQUESTED enriches S3 and window_prs
+            fake_pulls = [
+                {
+                    "number": 42,
+                    "title": "feat: initial app",
+                    "state": "closed",
+                    "created_at": _iso(base_ts - 600),
+                    "merged_at": _iso(base_ts),
+                    "head": {"ref": "feat/initial-app"},
+                    "body": "Tier 1",
+                }
+            ]
+            fake_gql = {
+                "data": {
+                    "repository": {
+                        "pullRequests": {
+                            "nodes": [
+                                {
+                                    "number": 42,
+                                    "reviews": {
+                                        "nodes": [
+                                            {"submittedAt": _iso(base_ts - 300)},
+                                            {"submittedAt": _iso(base_ts - 100)},
+                                        ]
+                                    },
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+
+            def _fake_gh(cmd, *, timeout=30.0):
+                if len(cmd) > 2 and cmd[2] == "graphql":
+                    return 0, json.dumps(fake_gql), ""
+                url = cmd[2] if len(cmd) > 2 else ""
+                if "/pulls?" in url:
+                    return 0, json.dumps(fake_pulls), ""
+                if "/actions/runs?" in url:
+                    return 0, json.dumps({"workflow_runs": []}), ""
+                if "/issues?" in url:
+                    return 0, "[]", ""
+                return 1, "", "unexpected"
+
+            with (
+                mock.patch.object(scorecard, "_detect_github_repo_slug", return_value="org/repo"),
+                mock.patch.object(scorecard.shutil, "which", return_value="/usr/bin/gh"),
+                mock.patch.object(scorecard, "_run_cmd", side_effect=_fake_gh),
+            ):
+                gh = scorecard._collect_github_enrichment(root, window_start_ts=base_ts - 86400, as_of_ts=as_of_ts)
+            self.assertEqual(gh["s3_pr_changes_requested"], 2)
+            self.assertEqual(gh["window_prs"][0]["number"], 42)
+            self.assertEqual(gh["window_prs"][0]["changes_requested"], 2)
+
+    def test_s5_fail_closed_unmeasured_planned_patch_non_escape_and_incident_log(self) -> None:
+        base_ts = 1_760_000_000
+        day = 86400
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            subprocess.run(["git", "-C", str(root), "init", "-b", "main"], check=True, capture_output=True, timeout=15)
+            (root / ".agents").mkdir()
+            (root / "src").mkdir()
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps({"schema_version": "1.0", "rule0": {"scan_dirs": ["src"], "strict_src_dirs": ["src"]}}),
+                encoding="utf-8",
+            )
+            (root / "src" / "a.py").write_text("x = 1\n", encoding="utf-8")
+            _git_commit_at(root, "feat: baseline", base_ts)
+
+            # 1. No tags, no incident log, offline -> S5 MUST be None (unmeasured), never 0!
+            rep_unmeasured = scorecard.build_scorecard(root, window_days=30, offline=True, as_of_ts=base_ts + day, plugins=())
+            self.assertEqual(rep_unmeasured["fault_slippage"]["s5_observability"], "unmeasured")
+            self.assertIsNone(rep_unmeasured["fault_slippage"]["s5_prod_release_escapes"])
+
+            # 2. Rapid planned feat patch tag (no fix/revert commit) -> tag_heuristic_only with 0 hotfix tags
+            _git_tag_at(root, "v1.0.0", base_ts + 100)
+            (root / "src" / "b.py").write_text("y = 2\n", encoding="utf-8")
+            _git_commit_at(root, "feat: planned polish feature", base_ts + 3600)
+            _git_tag_at(root, "v1.0.1", base_ts + 3700)
+            rep_planned = scorecard.build_scorecard(root, window_days=30, offline=True, as_of_ts=base_ts + day, plugins=())
+            self.assertEqual(rep_planned["fault_slippage"]["s5_observability"], "tag_heuristic_only")
+            self.assertEqual(rep_planned["fault_slippage"]["s5_prod_release_escapes"], 0)
+
+            # 3. Configured deploy_tag_pattern + incident_log_path -> instrumented with real S5 rollback count
+            (root / ".agents" / "prod_incidents.jsonl").write_text(
+                json.dumps({"ts": "2025-10-09T12:00:00Z", "kind": "deploy_rollback", "summary": "canary rollback"}) + "\n",
+                encoding="utf-8",
+            )
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "rule0": {"scan_dirs": ["src"], "strict_src_dirs": ["src"]},
+                        "scorecard": {
+                            "prod_escape_labels": ["escape:prod", "priority:p0-prod"],
+                            "deploy_tag_pattern": r"^rel_\d{8}_\d{6}$",
+                            "incident_log_path": ".agents/prod_incidents.jsonl",
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            rep_inst = scorecard.build_scorecard(root, window_days=30, offline=True, as_of_ts=base_ts + day, plugins=())
+            self.assertEqual(rep_inst["fault_slippage"]["s5_observability"], "instrumented")
+            self.assertEqual(rep_inst["fault_slippage"]["s5_prod_release_escapes"], 1)
+            self.assertEqual(rep_inst["fault_slippage"]["s5_breakdown"]["incident_log_events"], 1)
+            self.assertEqual(rep_inst["fault_slippage"]["s5_breakdown"]["incident_by_kind"], {"deploy_rollback": 1})
+
+            # 4. Verify `rule0 record-incident` CLI appends validated CX-impact record & rejects traversal/invalid kind
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = cli.main(
+                    [
+                        "record-incident",
+                        "--repo-root",
+                        str(root),
+                        "--kind",
+                        "cx_impact",
+                        "--severity",
+                        "p0",
+                        "--ref",
+                        "rel_20251009_120000",
+                        "--summary",
+                        "Post-deploy search 503",
+                        "--ts",
+                        "2025-10-09T13:00:00Z",
+                        "--json",
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            rec_out = json.loads(buf.getvalue())
+            self.assertTrue(rec_out["ok"])
+            self.assertTrue(rec_out["record"]["cx_impact"])
+
+            rep_after = scorecard.build_scorecard(root, window_days=30, offline=True, as_of_ts=base_ts + day, plugins=())
+            self.assertEqual(rep_after["fault_slippage"]["s5_prod_release_escapes"], 2)
+            self.assertEqual(rep_after["fault_slippage"]["s5_breakdown"]["cx_impact_events"], 1)
+
+            with self.assertRaises(ValueError):
+                scorecard.record_prod_incident(root, kind="bogus", severity="p1", summary="bad")
+            with self.assertRaises(ValueError):
+                scorecard._resolve_confined_incident_log(root, "../outside.jsonl")
+
 
 if __name__ == "__main__":
     unittest.main()
