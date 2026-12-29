@@ -773,9 +773,11 @@ def audit_diff_rule0_invariants(
                     )
         if r0.check_inline_vocab_in_diff:
             for item in res["inline_vocabs"]:
-                if _is_touched(int(item["line"])):
+                start_ln = int(item["line"])
+                end_ln = int(item.get("end_line") or start_ln)
+                if any(_is_touched(ln) for ln in range(start_ln, end_ln + 1)):
                     violations.append(
-                        f"[Diff InlineVocab] {rel}:{item['line']} `{item['target']}` has {item['count']} inline strings"
+                        f"[Diff InlineVocab] {rel}:{start_ln} `{item['target']}` has {item['count']} inline strings"
                     )
         if r0.check_magic_numbers_in_diff and in_strict_src:
             for item in res.get("magic_numbers", ()):

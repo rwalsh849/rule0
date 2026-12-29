@@ -173,6 +173,83 @@ class TestRule0GuardDualProfile(unittest.TestCase):
             diff_violations = audit_diff_rule0_invariants(root, base_ref="HEAD")
             self.assertTrue(any("[Diff InlineVocab]" in v for v in diff_violations))
 
+    def test_inline_vocab_binop_union_and_grown_multiline_diff_dual_profile(self) -> None:
+        """Issue #362: catch BinOp (`|`/`+`)/.union()/Starred inline vocabs and grown multi-line literals in --check-diff."""
+        for profile in ("profile_a", "profile_b"):
+            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                _init_git_repo(root)
+                (root / ".agents").mkdir()
+                src_dir = "src" if profile == "profile_a" else "backend/app"
+                (root / src_dir).mkdir(parents=True)
+                (root / ".agents" / "rule0.json").write_text(
+                    json.dumps(
+                        {
+                            "schema_version": "1.0",
+                            "repo_name": f"vocab-{profile}",
+                            "rule0": {
+                                "scan_dirs": [src_dir],
+                                "strict_src_dirs": [src_dir],
+                                "watch_paths": [src_dir, "AGENTS.md"],
+                                "check_inline_vocab_in_diff": True,
+                                "inline_vocab_min_items": 4,
+                            },
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                (root / "AGENTS.md").write_text("# Clean\n", encoding="utf-8")
+                target = root / src_dir / "vocab.py"
+                # Baseline: 3 items (below threshold 4) across multiple lines
+                target.write_text(
+                    "BASE_TOKENS = frozenset(\n"
+                    "    {\n"
+                    "        'alpha',\n"
+                    "        'bravo',\n"
+                    "        'charlie',\n"
+                    "    }\n"
+                    ")\n",
+                    encoding="utf-8",
+                )
+                _git_commit_all(root, "baseline 3-item multi-line literal")
+                self.assertEqual(audit_diff_rule0_invariants(root, base_ref="HEAD"), [])
+
+                # 1. Grow existing multi-line literal from 3 -> 4 items WITHOUT touching line 1 -> MUST be caught!
+                target.write_text(
+                    "BASE_TOKENS = frozenset(\n"
+                    "    {\n"
+                    "        'alpha',\n"
+                    "        'bravo',\n"
+                    "        'charlie',\n"
+                    "        'delta',\n"
+                    "    }\n"
+                    ")\n",
+                    encoding="utf-8",
+                )
+                grown_v = audit_diff_rule0_invariants(root, base_ref="HEAD")
+                self.assertTrue(
+                    any("[Diff InlineVocab]" in v and "`BASE_TOKENS`" in v for v in grown_v),
+                    grown_v,
+                )
+
+                # 2. BinOp `|` union, `+` concat, `.union(...)`, and Starred literals -> ALL caught!
+                target.write_text(
+                    "BASE_TOKENS = frozenset({'alpha', 'bravo', 'charlie'})\n"
+                    "UNION_SET = frozenset({'one', 'two'}) | frozenset({'three', 'four'})\n"
+                    "CONCAT_TUPLE = ('east', 'west') + ('north', 'south')\n"
+                    "METHOD_UNION = frozenset({'red', 'blue'}).union({'green', 'yellow'})\n"
+                    "STARRED_SET = {*BASE_TOKENS, 'extra', 'more', 'items', 'here'}\n"
+                    "EXEMPT_UNION = frozenset({'one', 'two'}) | frozenset({'three', 'four'})  # rule0-ok: intentional test fixture\n",
+                    encoding="utf-8",
+                )
+                expr_v = audit_diff_rule0_invariants(root, base_ref="HEAD")
+                for sym in ("UNION_SET", "CONCAT_TUPLE", "METHOD_UNION", "STARRED_SET"):
+                    self.assertTrue(
+                        any("[Diff InlineVocab]" in v and f"`{sym}`" in v for v in expr_v),
+                        f"Missing {sym} in {expr_v}",
+                    )
+                self.assertFalse(any("`EXEMPT_UNION`" in v for v in expr_v), expr_v)
+
     def test_stop_hook_no_false_positive_on_readonly_turn_with_preexisting_untracked(self) -> None:
         """Regression test for tracked Item #1: pre-existing untracked files + read-only run_command."""
         with tempfile.TemporaryDirectory() as td:
