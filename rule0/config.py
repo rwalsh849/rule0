@@ -581,6 +581,9 @@ def _parse_rule0_section(raw: Mapping[str, Any]) -> Rule0Config:
         pre_read_hook=_require_bool(raw["pre_read_hook"], "rule0.pre_read_hook")
         if "pre_read_hook" in raw
         else defaults.pre_read_hook,
+        check_java_guard=_require_bool(raw["check_java_guard"], "rule0.check_java_guard")
+        if "check_java_guard" in raw
+        else defaults.check_java_guard,
         layer_gravity=_parse_layer_gravity(raw["layer_gravity"])
         if raw.get("layer_gravity") is not None
         else defaults.layer_gravity,

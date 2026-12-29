@@ -1,7 +1,7 @@
 """Declarative multi-stack Cascading Layer Gravity enforcement engine (`guard_engine`, `#260`).
 
 Pure Python standard library (`0s` startup). Enforces repo-defined multi-stack architectural
-layering across Python (AST/tokenize), JavaScript/TypeScript, and Rust (comment-stripped lexing):
+layering across Python (AST/tokenize), JavaScript/TypeScript, Rust, and Java (comment-stripped lexing):
   1. `forbidden_imports_above_layer` (per-stack cascading upward)
   2. `forbidden_patterns_above_layer` (comment/docstring-aware, per-stack cascading upward)
   3. `cross_stack_rules` (explicit forbidden import edges across distinct stacks)
@@ -28,10 +28,12 @@ from rule0.config import (
 _RULE0_OK_COMMENT_RE = re.compile(r"\brule0-ok\s*:\s*\S+", re.IGNORECASE)
 _JS_TS_EXTS: frozenset[str] = frozenset({".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"})
 _RUST_EXTS: frozenset[str] = frozenset({".rs"})
+_JAVA_EXTS: frozenset[str] = frozenset({".java"})
 _PYTHON_EXTS: frozenset[str] = frozenset({".py"})
-_SUPPORTED_SOURCE_EXTS: frozenset[str] = _PYTHON_EXTS | _JS_TS_EXTS | _RUST_EXTS
+_SUPPORTED_SOURCE_EXTS: frozenset[str] = _PYTHON_EXTS | _JS_TS_EXTS | _RUST_EXTS | _JAVA_EXTS
 
 from rule0._guard_layer_lex import (
+    extract_java_imports as _extract_java_imports,
     extract_js_imports as _extract_js_imports,
     extract_python_imports as _extract_python_imports,
     extract_rust_imports as _extract_rust_imports,
@@ -43,6 +45,13 @@ from rule0._guard_layer_lex import (
 _UPPER_SNAKE_RE = re.compile(r"^_?[A-Z][A-Z0-9_]*$")
 _JS_TOP_MUTABLE_RE = re.compile(r"""^\s*(?:export\s+)?(?:let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)""")
 _RUST_STATIC_MUT_RE = re.compile(r"""^\s*(?:pub(?:\([^)]*\))?\s+)?static\s+mut\s+([A-Za-z_][A-Za-z0-9_]*)""")
+_JAVA_STATIC_MUT_RE = re.compile(
+    r"""^\s*(?:(?:public|protected|private|transient|volatile)\s+)*static\s+(?!final\b)(?:(?:public|protected|private|transient|volatile)\s+)*[A-Za-z_$][A-Za-z0-9_$.<>\[\],\s?]*?\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:=|;)"""
+)
+_JAVA_METHOD_START_RE = re.compile(
+    r"""^\s*(?:(?:public|protected|private|static|final|synchronized|abstract|default|native|strictfp)\s+)+(?:<[^>]+>\s+)?(?:[A-Za-z_$][A-Za-z0-9_$.<>\[\],\s?]*?\s+)?([A-Za-z_$][A-Za-z0-9_$]*)\s*\("""
+)
+_JAVA_CONTROL_KEYWORDS: frozenset[str] = frozenset({"if", "for", "while", "switch", "catch", "synchronized", "return", "new"})
 _JS_NAMED_FUNC_RE = re.compile(
     r"""^\s*(?:export\s+(?:default\s+)?)?(?:async\s+)?function\s*\*?\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:<[^>]*>)?\s*\("""
 )
@@ -362,11 +371,16 @@ def _audit_python_complexity(
     return findings
 
 
-def _match_brace_fn_header(line: str, is_rust: bool) -> Optional[Tuple[str, int]]:
-    """Return `(fn_name, match_end_col)` if `line` begins a JS/TS or Rust function header."""
+def _match_brace_fn_header(line: str, is_rust: bool, *, is_java: bool = False) -> Optional[Tuple[str, int]]:
+    """Return `(fn_name, match_end_col)` if `line` begins a JS/TS, Rust, or Java function/method header."""
     if is_rust:
         m = _RUST_FN_START_RE.match(line)
         return (m.group(1), m.end()) if m else None
+    if is_java:
+        mj = _JAVA_METHOD_START_RE.match(line)
+        if mj and mj.group(1) not in _JAVA_CONTROL_KEYWORDS and not re.search(r"\b(?:class|interface|enum|record)\b", line[: mj.start(1)]):
+            return (mj.group(1), mj.end() - 1)
+        return None
     m1 = _JS_NAMED_FUNC_RE.match(line)
     if m1:
         return (m1.group(1), m1.end() - 1)  # keep `(` for paren tracking
@@ -385,6 +399,7 @@ def _audit_brace_lang_complexity(
     layer_name: str,
     *,
     is_rust: bool,
+    is_java: bool = False,
     max_mutable_globals: Optional[int],
     max_handler_lines: Optional[int],
     max_handler_branches: Optional[int],
@@ -401,7 +416,8 @@ def _audit_brace_lang_complexity(
                 )
             )
 
-    mut_re = _RUST_STATIC_MUT_RE if is_rust else _JS_TOP_MUTABLE_RE
+    mut_re = _RUST_STATIC_MUT_RE if is_rust else (_JAVA_STATIC_MUT_RE if is_java else _JS_TOP_MUTABLE_RE)
+    mut_depth = 1 if is_java else 0
 
     mut_hits: List[Tuple[int, str]] = []
     depth = 0
@@ -411,19 +427,20 @@ def _audit_brace_lang_complexity(
     active_fn: Optional[Tuple[int, str, int, int]] = None
 
     for lineno, line in enumerate(code_only_lines, start=1):
-        if depth == 0 and max_mutable_globals is not None and not _line_has_rule0_ok(comment_lines, lineno):
+        if depth == mut_depth and max_mutable_globals is not None and not _line_has_rule0_ok(comment_lines, lineno):
             mm = mut_re.match(line)
-            if mm:
+            if mm and not (is_java and "final" in line[: mm.start(1)].split()):
                 mut_hits.append((lineno, mm.group(1)))
 
         scan_start_col = 0
         if active_fn is None and pending_fn is None and (max_handler_lines is not None or max_handler_branches is not None):
             if not _line_has_rule0_ok(comment_lines, lineno):
-                hdr = _match_brace_fn_header(line, is_rust)
-                if hdr is not None:
-                    fname, col_start = hdr
-                    pending_fn = (lineno, fname, depth, 0, False)
-                    scan_start_col = col_start
+                if (not is_java) or depth >= 1:
+                    hdr = _match_brace_fn_header(line, is_rust, is_java=is_java)
+                    if hdr is not None:
+                        fname, col_start = hdr
+                        pending_fn = (lineno, fname, depth, 0, False)
+                        scan_start_col = col_start
 
         # Track character-level braces/parens for pending function header vs active body
         line_branches = len(_BRACE_BRANCH_RE.findall(line))
@@ -535,6 +552,18 @@ def _audit_single_file_layer_gravity(
         code_lines = _split_lf_lines(code_text)
         str_lines = _split_lf_lines(str_text)
         extracted_imports = _extract_rust_imports(code_text, rel)
+    elif suffix in _JAVA_EXTS:
+        both_text, code_text, str_text, comment_lines = _strip_c_style_comments_preserving_lines(
+            norm_source, is_java=True
+        )
+        both_lines = _split_lf_lines(both_text)
+        code_lines = _split_lf_lines(code_text)
+        str_lines = _split_lf_lines(str_text)
+        extracted_imports = _extract_java_imports(
+            code_text,
+            rel,
+            file_path=fp if fp.parent.is_dir() else None,
+        )
     else:
         both_text, code_text, str_text, comment_lines = _strip_c_style_comments_preserving_lines(
             norm_source, is_rust=False
@@ -688,6 +717,7 @@ def _audit_single_file_layer_gravity(
                     cx_rule.stack,
                     cx_rule.layer,
                     is_rust=suffix in _RUST_EXTS,
+                    is_java=suffix in _JAVA_EXTS,
                     max_mutable_globals=cx_rule.max_mutable_globals,
                     max_handler_lines=cx_rule.max_handler_lines,
                     max_handler_branches=cx_rule.max_handler_branches,
@@ -701,12 +731,39 @@ def _audit_single_file_layer_gravity(
 
 def _compute_source_roots(root: Path, cfg: ProjectConfig) -> Tuple[str, ...]:
     roots: List[str] = []
-    for raw_d in (*cfg.rule0.strict_src_dirs, *cfg.rule0.scan_dirs):
-        norm = _strip_dot_slash(str(raw_d or "")).rstrip("/")
+
+    def _add_root(rel_dir: str) -> None:
+        norm = _strip_dot_slash(rel_dir).rstrip("/")
         if norm and norm != "." and norm not in roots:
             cand = root / norm
             if cand.is_dir() and not (cand / "__init__.py").is_file():
                 roots.append(norm)
+
+    for raw_d in (*cfg.rule0.strict_src_dirs, *cfg.rule0.scan_dirs):
+        _add_root(str(raw_d or ""))
+        norm = _strip_dot_slash(str(raw_d or "")).rstrip("/")
+        if norm and norm != ".":
+            for java_sub in ("main/java", "test/java", "src/main/java", "src/test/java"):
+                _add_root(f"{norm}/{java_sub}")
+
+    for java_top in ("src/main/java", "src/test/java", "src/java"):
+        _add_root(java_top)
+
+    lg = cfg.rule0.layer_gravity
+    if lg is not None:
+        for layers in lg.stacks.values():
+            for ldef in layers:
+                for pat in ldef.paths:
+                    norm_pat = _strip_dot_slash(pat)
+                    for marker in ("src/main/java", "src/test/java", "src/java"):
+                        if norm_pat == marker or norm_pat.startswith(marker + "/"):
+                            _add_root(marker)
+                        else:
+                            idx = norm_pat.find("/" + marker + "/")
+                            if idx != -1:
+                                _add_root(norm_pat[: idx + 1 + len(marker)])
+                            elif norm_pat.endswith("/" + marker):
+                                _add_root(norm_pat)
     return tuple(roots)
 
 

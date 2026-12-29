@@ -79,6 +79,10 @@ from rule0._guard_issue_claim import (
     audit_push_issue_claims,
     check_issue_claim_command_guard,
 )
+from rule0._guard_java import (
+    audit_diff_java_guard,
+    is_java_guard_enabled,
+)
 from rule0._guard_layer_gravity import (
     audit_diff_layer_gravity,
     audit_repo_layer_gravity,
@@ -390,7 +394,11 @@ def audit_repo_rule0_invariants(
             if not fp.is_file() or not is_under_any_dir(fp, root, r0.strict_src_dirs):
                 continue
             mod_lines = fp.read_text(encoding="utf-8-sig", errors="replace").splitlines()
-            if len(mod_lines) > r0.max_module_lines and not any(RULE0_OK_RE.search(ln) for ln in mod_lines[:5]):
+            if len(mod_lines) > r0.max_module_lines and not any(
+                RULE0_OK_RE.search(ln)
+                or (rel.endswith(".java") and "//" in ln and bool(re.search(r"//[^\n]*\brule0-ok\s*:\s*\S+", ln, re.IGNORECASE)))
+                for ln in mod_lines[:5]
+            ):
                 violations.append(
                     f"[ModuleLineBudget] {rel} has {len(mod_lines)} lines (> max_module_lines={r0.max_module_lines})"
                 )
@@ -812,6 +820,9 @@ def audit_diff_rule0_invariants(
                     violations.append(
                         f"[Diff UnsafePathLstrip] {rel}:{item['line']} `.lstrip({item['chars']!r})` strips character sets and corrupts dot-directories; use `.removeprefix('./')` or `PurePosixPath`"
                     )
+
+    if is_java_guard_enabled(cfg):
+        violations.extend(audit_diff_java_guard(root, cfg, resolved_base=eff_base, staged=staged))
 
     if r0.layer_gravity is not None:
         violations.extend(audit_diff_layer_gravity(root, cfg, resolved_base=eff_base, staged=staged))
