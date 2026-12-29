@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import sys
 import tomllib
-from typing import Any, Dict, List, Mapping, Optional, Set, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from rule0 import __version__
 from rule0.config import ProjectConfig
@@ -16,6 +16,156 @@ from rule0.config import ProjectConfig
 ASSETS_RELDIR = ".agents/rule0"
 VERSION_RELPATH = ".agents/rule0/VERSION"
 MANIFEST_RELPATH = ".agents/rule0/MANIFEST.json"
+ANTIGRAVITY_RULE_RELPATH = ".agents/rules/rule0.md"
+ANTIGRAVITY_HOOKS_RELPATH = ".agents/hooks.json"
+ANTIGRAVITY_SKILLS_RELPATH = ".agents/skills.json"
+ANTIGRAVITY_RULE0_SKILLS_PATH = ".agents/rule0/skills"
+
+
+def normalize_skills_json_path(raw_path: str) -> str:
+    """Normalize a `.agents/skills.json` entry path for deduplication and matching."""
+    cleaned = raw_path.strip().replace("\\", "/")
+    if not cleaned:
+        return ""
+    if cleaned == "/":
+        return "/"
+    return PurePosixPath(cleaned).as_posix()
+
+
+def _reject_nonfinite_json_constant(token: str) -> Any:
+    raise json.JSONDecodeError(f"Invalid non-finite JSON constant: {token!r}", token, 0)
+
+
+def parse_and_validate_antigravity_skills_json(
+    skills_path: Path,
+) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """Read and validate `.agents/skills.json` fail-closed; returns `({}, None)` if absent."""
+    if skills_path.is_symlink():
+        return (
+            None,
+            f"Failed reading {ANTIGRAVITY_SKILLS_RELPATH}: refusing symlink; "
+            "use a regular file with 'inherits' for shared skills configs.",
+        )
+    if not skills_path.exists():
+        return {}, None
+    try:
+        raw_text = skills_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        err_msg = f"Failed reading {ANTIGRAVITY_SKILLS_RELPATH}: {exc}"
+        return None, err_msg
+    try:
+        data = json.loads(raw_text, parse_constant=_reject_nonfinite_json_constant)
+    except json.JSONDecodeError as exc:
+        err_msg = f"Invalid JSON in {ANTIGRAVITY_SKILLS_RELPATH}: {exc}"
+        return None, err_msg
+    if not isinstance(data, dict):
+        return None, f"{ANTIGRAVITY_SKILLS_RELPATH} must contain a JSON object."
+    for field_name in ("entries", "inherits"):
+        if field_name not in data:
+            continue
+        raw_list = data[field_name]
+        if not isinstance(raw_list, list):
+            return None, f"{ANTIGRAVITY_SKILLS_RELPATH} field '{field_name}' must be a JSON array."
+        for idx, item in enumerate(raw_list):
+            if not isinstance(item, dict):
+                return (
+                    None,
+                    f"{ANTIGRAVITY_SKILLS_RELPATH} field '{field_name}[{idx}]' must be a JSON object.",
+                )
+            item_path = item.get("path")
+            if not isinstance(item_path, str) or not item_path.strip():
+                return (
+                    None,
+                    f"{ANTIGRAVITY_SKILLS_RELPATH} field '{field_name}[{idx}].path' must be a non-empty string.",
+                )
+            for opt_key in ("include_only", "exclude"):
+                if opt_key not in item:
+                    continue
+                opt_val = item[opt_key]
+                if not isinstance(opt_val, list) or any(not isinstance(v, str) for v in opt_val):
+                    return (
+                        None,
+                        f"{ANTIGRAVITY_SKILLS_RELPATH} field '{field_name}[{idx}].{opt_key}' must be an array of strings.",
+                    )
+    return data, None
+
+
+def _manifest_declares_antigravity(manifest_path: Path) -> bool:
+    if not manifest_path.is_file():
+        return False
+    try:
+        raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        sys.stderr.write(f"WARNING: ignoring unreadable/corrupt {MANIFEST_RELPATH}: {exc}\n")
+        return False
+    if not isinstance(raw, dict):
+        return False
+    harnesses = raw.get("harnesses")
+    return isinstance(harnesses, list) and "antigravity" in harnesses
+
+
+def audit_antigravity_skills_json(
+    repo_root: Path,
+    *,
+    required_paths: Sequence[str] = (ANTIGRAVITY_RULE0_SKILLS_PATH,),
+) -> List[str]:
+    """Fail closed when an Antigravity-enabled repo with materialized skills lacks valid `.agents/skills.json` wiring."""
+    root = Path(repo_root).resolve()
+    skills_dir = root / ANTIGRAVITY_RULE0_SKILLS_PATH
+    if not skills_dir.is_dir():
+        return []
+
+    skills_path = root / ANTIGRAVITY_SKILLS_RELPATH
+    manifest_path = root / MANIFEST_RELPATH
+    manifest_has_antigravity = _manifest_declares_antigravity(manifest_path)
+    antigravity_enabled = (
+        manifest_has_antigravity
+        or (root / ANTIGRAVITY_RULE_RELPATH).exists()
+        or (root / ANTIGRAVITY_RULE_RELPATH).is_symlink()
+        or (root / ANTIGRAVITY_HOOKS_RELPATH).exists()
+        or (root / ANTIGRAVITY_HOOKS_RELPATH).is_symlink()
+        or skills_path.exists()
+        or skills_path.is_symlink()
+    )
+    if not antigravity_enabled:
+        return []
+
+    if manifest_has_antigravity:
+        sync_cmd = "rule0 sync --repo-root ."
+    elif manifest_path.is_file():
+        sync_cmd = "rule0 sync --repo-root . --harness antigravity"
+    else:
+        sync_cmd = "rule0 sync --repo-root . --level 2 --harness antigravity"
+
+    if not skills_path.exists() and not skills_path.is_symlink():
+        return [
+            f"[AntigravitySkillsConfig] Missing {ANTIGRAVITY_SKILLS_RELPATH} while Antigravity harness "
+            f"and {ANTIGRAVITY_RULE0_SKILLS_PATH}/ are present; run '{sync_cmd}' to register "
+            f"materialized Rule 0 skills."
+        ]
+
+    data, err = parse_and_validate_antigravity_skills_json(skills_path)
+    if err is not None or data is None:
+        return [
+            f"[AntigravitySkillsConfig] {err} Fix {ANTIGRAVITY_SKILLS_RELPATH} "
+            f"(then re-run '{sync_cmd}' if needed)."
+        ]
+
+    entries = data.get("entries", [])
+    present_norm = {
+        normalize_skills_json_path(entry["path"])
+        for entry in entries
+        if isinstance(entry, dict) and isinstance(entry.get("path"), str)
+    }
+    violations: List[str] = []
+    for raw_req in required_paths:
+        norm_req = normalize_skills_json_path(raw_req)
+        if norm_req and norm_req not in present_norm:
+            violations.append(
+                f"[AntigravitySkillsConfig] {ANTIGRAVITY_SKILLS_RELPATH} is missing an 'entries' path for "
+                f"'{norm_req}'; run '{sync_cmd}' to register materialized Rule 0 skills."
+            )
+    return violations
 
 
 def check_materialized_asset_version_drift(repo_root: Path) -> Optional[str]:

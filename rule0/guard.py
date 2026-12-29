@@ -48,6 +48,7 @@ from rule0._guard_advise import (
 )
 from rule0._guard_assets import (
     READ_TOOL_NAMES,
+    audit_antigravity_skills_json,
     audit_workflow_version_pin_drift,
     check_materialized_asset_version_drift,
     format_claude_hook_response,
@@ -385,6 +386,8 @@ def audit_repo_rule0_invariants(
     for req_rel in r0.required_governance_files:
         if not (root / req_rel).is_file():
             violations.append(f"[GovernanceMissing] Required governance file missing: {req_rel}")
+
+    violations.extend(audit_antigravity_skills_json(root))
 
     syntax_violations, by_category, scanned_rels = collect_ast_category_findings(root, cfg, use_cache=use_cache)
     violations.extend(syntax_violations)
