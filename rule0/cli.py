@@ -72,6 +72,7 @@ CURSOR_RULE_RELPATH = ".cursor/rules/rule0.mdc"
 CODEX_AGENTS_RELPATH = "AGENTS.md"
 ANTIGRAVITY_RULE_RELPATH = ".agents/rules/rule0.md"
 ANTIGRAVITY_HOOKS_RELPATH = ".agents/hooks.json"
+ANTIGRAVITY_SKILLS_RELPATH = ".agents/skills.json"
 CLAUDE_GUARD_HOOK_COMMAND = "rule0 guard --repo-root ."
 
 LEVEL_ASSETS: Dict[int, Dict[str, Tuple[str, ...]]] = {

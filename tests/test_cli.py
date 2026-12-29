@@ -728,10 +728,17 @@ class TestMultiHarnessInitAndSync(unittest.TestCase):
             self.assertEqual(rc, 0, err)
             summary = json.loads(out)
             self.assertEqual(summary["harnesses"], ["antigravity"])
-            self.assertEqual(summary["harness_files"], [".agents/hooks.json", ".agents/rules/rule0.md"])
+            self.assertEqual(
+                summary["harness_files"],
+                [".agents/hooks.json", ".agents/skills.json", ".agents/rules/rule0.md"],
+            )
             ag_text = (root / ".agents" / "rules" / "rule0.md").read_text(encoding="utf-8")
+            self.assertTrue(ag_text.startswith("---\ntrigger: always_on\n"))
             self.assertIn(cli.MANAGED_ADAPTER_MARKER, ag_text)
             self.assertIn(".agents/rule0/standards/RULE0.md", ag_text)
+            self.assertIn(".agents/skills.json", ag_text)
+            ag_skills = json.loads((root / ".agents" / "skills.json").read_text(encoding="utf-8"))
+            self.assertEqual(ag_skills, {"entries": [{"path": ".agents/rule0/skills"}]})
             ag_hooks = json.loads((root / ".agents" / "hooks.json").read_text(encoding="utf-8"))
             self.assertIn("rule0-anti-hack-guard", ag_hooks)
             self.assertEqual(
@@ -1075,14 +1082,19 @@ class TestMultiHarnessInitAndSync(unittest.TestCase):
             summary = json.loads(out_s)
             self.assertEqual(summary["harnesses"], ["claude", "cursor", "codex", "antigravity"])
             self.assertIn(".claude/settings.json", summary["harness_files"])
+            self.assertIn(".agents/skills.json", summary["harness_files"])
             self.assertIn("AGENTS.md", summary["harness_files"])
             self.assertIn(".agents/rules/rule0.md", summary["harness_files"])
             self.assertNotIn(".cursor/rules/rule0.mdc", summary["harness_files"])
             self.assertTrue(any(".cursor/rules/rule0.mdc" in n for n in summary["harness_notes"]))
 
-            # Managed files were refreshed with Level 2 audit pointers; user-edited cursor file stayed intact.
+            # Managed files were refreshed with Level 2 audit & ssc pointers; user-edited cursor file stayed intact.
             self.assertIn("looking-for-trouble", (root / "AGENTS.md").read_text(encoding="utf-8"))
-            self.assertIn("LOOKING_FOR_TROUBLE.md", (root / ".agents" / "rules" / "rule0.md").read_text(encoding="utf-8"))
+            self.assertIn("(`ssc`)", (root / "AGENTS.md").read_text(encoding="utf-8"))
+            ag_rule_l2 = (root / ".agents" / "rules" / "rule0.md").read_text(encoding="utf-8")
+            self.assertIn("LOOKING_FOR_TROUBLE.md", ag_rule_l2)
+            self.assertIn("session-shutdown-check/SKILL.md", ag_rule_l2)
+            self.assertIn("(`ssc`)", ag_rule_l2)
             self.assertEqual(
                 (root / ".cursor" / "rules" / "rule0.mdc").read_text(encoding="utf-8"),
                 "# User custom cursor rule\n",
@@ -1109,6 +1121,225 @@ class TestMultiHarnessInitAndSync(unittest.TestCase):
             )
             self.assertEqual(rc_s, 0, err_s)
             self.assertEqual(json.loads(out_s)["harnesses"], ["codex"])
+
+    def test_antigravity_rule_md_frontmatter_and_ssc_pointer_levels(self) -> None:
+        from rule0._cli_harnesses import render_antigravity_rule_md, render_codex_agents_md
+
+        l1 = render_antigravity_rule_md(1)
+        self.assertTrue(l1.startswith("---\ntrigger: always_on\n"))
+        self.assertIn("description:", l1)
+        self.assertIn(cli.MANAGED_ADAPTER_MARKER, l1)
+        self.assertIn(".agents/skills.json", l1)
+        self.assertIn(".agents/rule0/skills/rule0-diff-audit/SKILL.md", l1)
+        self.assertNotIn("session-shutdown-check/SKILL.md", l1)
+
+        l2 = render_antigravity_rule_md(2)
+        self.assertTrue(l2.startswith("---\ntrigger: always_on\n"))
+        self.assertIn(".agents/rule0/skills/session-shutdown-check/SKILL.md", l2)
+        self.assertIn("(`ssc`)", l2)
+        self.assertIn("| Pre-close shutdown check (`ssc`) | `.agents/rule0/skills/session-shutdown-check/SKILL.md` |", l2)
+        self.assertIn(".agents/rule0/skills/looking-for-trouble/SKILL.md", l2)
+
+        l3 = render_antigravity_rule_md(3)
+        self.assertIn(".agents/rule0/skills/session-shutdown-check/SKILL.md", l3)
+        self.assertIn(".agents/rule0/skills/upgrade-rule0/SKILL.md", l3)
+        self.assertIn("rule0-poweruser", l3)
+
+        codex_l2 = render_codex_agents_md("demo", 2)
+        self.assertIn("| Pre-close shutdown check (`ssc`) | `.agents/rule0/skills/session-shutdown-check/SKILL.md` |", codex_l2)
+
+    def test_antigravity_skills_json_merge_idempotency_and_fail_closed_validation(self) -> None:
+        from rule0._cli_harnesses import merge_antigravity_skills_json
+        from rule0._guard_assets import (
+            normalize_skills_json_path,
+            parse_and_validate_antigravity_skills_json,
+        )
+
+        # Path normalization unit checks (no duplicate entries on trailing slashes / leading ./ / Windows slashes)
+        self.assertEqual(normalize_skills_json_path("./.agents/rule0/skills/"), ".agents/rule0/skills")
+        self.assertEqual(normalize_skills_json_path(".agents//rule0/./skills/"), ".agents/rule0/skills")
+        self.assertEqual(normalize_skills_json_path(".\\.agents\\rule0\\skills\\"), ".agents/rule0/skills")
+        self.assertEqual(normalize_skills_json_path("~/personal-skills/"), "~/personal-skills")
+        self.assertEqual(normalize_skills_json_path("/shared/skills/"), "/shared/skills")
+        self.assertEqual(normalize_skills_json_path("   "), "")
+
+        # Merging preserves inherits, user entries (including exclude/include_only), and extra keys,
+        # and deduplicates normalized .agents/rule0/skills paths without clobbering filters.
+        existing_with_norm_dup = {
+            "inherits": [{"path": "/shared/skills.json", "include_only": ["team-lint"]}],
+            "entries": [
+                {"path": "tools/agents/skills", "exclude": ["wip-skill"]},
+                {"path": "./.agents/rule0/skills/", "exclude": ["upgrade-rule0"]},
+            ],
+            "custom_meta": {"owner": "platform"},
+        }
+        merged_dup = merge_antigravity_skills_json(existing_with_norm_dup)
+        self.assertEqual(merged_dup, existing_with_norm_dup)
+
+        # Profile B monorepo end-to-end: existing .agents/skills.json with inherits & user entry -> init -> sync
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            (root / "backend" / "app").mkdir(parents=True)
+            (root / "backend" / "app" / "main.py").write_text("def ok() -> int:\n    return 1\n", encoding="utf-8")
+            (root / "frontend").mkdir()
+            skills_json = root / ".agents" / "skills.json"
+            skills_json.parent.mkdir(parents=True)
+            initial_doc = {
+                "inherits": [{"path": "../shared/skills.json", "include_only": ["shared-one"]}],
+                "entries": [{"path": "tools/custom/skills", "exclude": ["draft"]}],
+                "team": "core",
+            }
+            skills_json.write_text(json.dumps(initial_doc, indent=2) + "\n", encoding="utf-8")
+
+            rc_i, out_i, err_i = _run_cli(
+                ["init", "--repo-root", str(root), "--level", "2", "--harness", "antigravity", "--skip-hooks", "--json"]
+            )
+            self.assertEqual(rc_i, 0, err_i)
+            self.assertIn(".agents/skills.json", json.loads(out_i)["harness_files"])
+            after_init = json.loads(skills_json.read_text(encoding="utf-8"))
+            self.assertEqual(after_init["inherits"], initial_doc["inherits"])
+            self.assertEqual(after_init["team"], "core")
+            self.assertEqual(
+                after_init["entries"],
+                [
+                    {"path": "tools/custom/skills", "exclude": ["draft"]},
+                    {"path": ".agents/rule0/skills"},
+                ],
+            )
+
+            # Re-running rule0 sync is strictly idempotent (zero duplicate entries)
+            rc_s, _out_s, err_s = _run_cli(["sync", "--repo-root", str(root), "--skip-hooks"])
+            self.assertEqual(rc_s, 0, err_s)
+            after_sync = json.loads(skills_json.read_text(encoding="utf-8"))
+            self.assertEqual(after_sync, after_init)
+
+        # Fail-closed on corrupt / malformed .agents/skills.json (never clobbers user file or writes partial config)
+        bad_payloads = [
+            ("{broken json", "Invalid JSON"),
+            ("[]", "JSON object"),
+            (json.dumps({"entries": "not-a-list"}), "'entries'"),
+            (json.dumps({"entries": ["not-an-obj"]}), "'entries[0]'"),
+            (json.dumps({"entries": [{"path": "   "}]}), "'entries[0].path'"),
+            (json.dumps({"entries": [{"path": "x", "exclude": "bad"}]}), "'entries[0].exclude'"),
+            (json.dumps({"entries": [{"path": "x", "include_only": [123]}]}), "'entries[0].include_only'"),
+            (json.dumps({"inherits": {}}), "'inherits'"),
+        ]
+        for raw_text, expected_needle in bad_payloads:
+            with self.subTest(expected_needle=expected_needle), tempfile.TemporaryDirectory() as td:
+                root = Path(td).resolve()
+                self._make_minimal_repo(root)
+                skills_json = root / ".agents" / "skills.json"
+                skills_json.parent.mkdir(parents=True)
+                skills_json.write_text(raw_text, encoding="utf-8")
+
+                parsed, parse_err = parse_and_validate_antigravity_skills_json(skills_json)
+                self.assertIsNone(parsed)
+                self.assertIsNotNone(parse_err)
+                self.assertIn(expected_needle, parse_err or "")
+
+                rc_bad, _out_bad, err_bad = _run_cli(
+                    ["init", "--repo-root", str(root), "--level", "1", "--harness", "antigravity", "--skip-hooks"]
+                )
+                self.assertEqual(rc_bad, 1)
+                self.assertIn(".agents/skills.json", err_bad)
+                self.assertEqual(skills_json.read_text(encoding="utf-8"), raw_text)
+                self.assertFalse((root / ".agents" / "rule0.json").exists())
+
+        # Broken symlink at .agents/skills.json also fails closed
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            self._make_minimal_repo(root)
+            skills_json = root / ".agents" / "skills.json"
+            skills_json.parent.mkdir(parents=True)
+            skills_json.symlink_to(root / "nonexistent_target.json")
+            rc_sym, _out_sym, err_sym = _run_cli(
+                ["init", "--repo-root", str(root), "--level", "1", "--harness", "antigravity", "--skip-hooks"]
+            )
+            self.assertEqual(rc_sym, 1)
+            self.assertIn("Failed reading .agents/skills.json", err_sym)
+
+    def test_guard_audits_antigravity_skills_json_and_skips_non_antigravity_repos(self) -> None:
+        from rule0 import guard
+
+        # 1. Antigravity-enabled repo passes cleanly after init, fails closed if skills.json is missing/corrupt/unwired,
+        #    and recovers cleanly via `rule0 sync`.
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            self._make_minimal_repo(root)
+            rc_i, _out_i, err_i = _run_cli(
+                ["init", "--repo-root", str(root), "--level", "2", "--harness", "antigravity", "--skip-hooks"]
+            )
+            self.assertEqual(rc_i, 0, err_i)
+            self.assertEqual(guard.audit_repo_rule0_invariants(root, use_cache=False), [])
+
+            skills_json = root / ".agents" / "skills.json"
+
+            # Missing .agents/skills.json -> fail closed with remediation pointing to rule0 sync
+            skills_json.unlink()
+            viols_missing = guard.audit_repo_rule0_invariants(root, use_cache=False)
+            self.assertTrue(any("[AntigravitySkillsConfig]" in v and "rule0 sync" in v for v in viols_missing), viols_missing)
+
+            # Malformed JSON -> fail closed
+            skills_json.write_text("{corrupt", encoding="utf-8")
+            viols_corrupt = guard.audit_repo_rule0_invariants(root, use_cache=False)
+            self.assertTrue(any("[AntigravitySkillsConfig]" in v and "Invalid JSON" in v for v in viols_corrupt), viols_corrupt)
+
+            # Valid JSON missing .agents/rule0/skills entry -> fail closed
+            skills_json.write_text(json.dumps({"entries": [{"path": "tools/skills"}]}), encoding="utf-8")
+            viols_unwired = guard.audit_repo_rule0_invariants(root, use_cache=False)
+            self.assertTrue(
+                any("[AntigravitySkillsConfig]" in v and ".agents/rule0/skills" in v and "rule0 sync" in v for v in viols_unwired),
+                viols_unwired,
+            )
+
+            # Normalized variant "./.agents/rule0/skills/" passes cleanly
+            skills_json.write_text(json.dumps({"entries": [{"path": "./.agents/rule0/skills/"}]}), encoding="utf-8")
+            self.assertEqual(guard.audit_repo_rule0_invariants(root, use_cache=False), [])
+
+            # Repair missing file via `rule0 sync` restores clean pass
+            skills_json.unlink()
+            rc_s, _out_s, err_s = _run_cli(["sync", "--repo-root", str(root), "--skip-hooks"])
+            self.assertEqual(rc_s, 0, err_s)
+            self.assertEqual(guard.audit_repo_rule0_invariants(root, use_cache=False), [])
+
+        # 2. Hand-wired Antigravity repo (.agents/rules/rule0.md + .agents/rule0/skills without MANIFEST.json) also fails closed
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            self._make_minimal_repo(root)
+            (root / ".agents" / "rule0" / "skills" / "rule0-diff-audit").mkdir(parents=True)
+            (root / ".agents" / "rules").mkdir(parents=True)
+            (root / ".agents" / "rules" / "rule0.md").write_text("# Rules\n", encoding="utf-8")
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps({"schema_version": "1.0", "repo_name": "demo", "rule0": {"scan_dirs": ["src"], "strict_src_dirs": ["src"]}}),
+                encoding="utf-8",
+            )
+            viols_hand = guard.audit_repo_rule0_invariants(root, use_cache=False)
+            self.assertTrue(any("[AntigravitySkillsConfig]" in v for v in viols_hand), viols_hand)
+
+        # 3. Non-Antigravity repos (codex, claude, cursor, none) and submodule-only repos MUST NOT false-positive
+        for non_agy_harness in ("codex", "claude", "cursor", "none"):
+            with self.subTest(harness=non_agy_harness), tempfile.TemporaryDirectory() as td:
+                root = Path(td).resolve()
+                self._make_minimal_repo(root)
+                rc_i, _out_i, err_i = _run_cli(
+                    ["init", "--repo-root", str(root), "--level", "2", "--harness", non_agy_harness, "--skip-hooks"]
+                )
+                self.assertEqual(rc_i, 0, err_i)
+                self.assertFalse((root / ".agents" / "skills.json").exists())
+                self.assertEqual(guard.audit_repo_rule0_invariants(root, use_cache=False), [])
+
+        # Submodule-only consumer (.rule0/skills + .agents/hooks.json, NO .agents/rule0/skills) passes cleanly
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            self._make_minimal_repo(root)
+            (root / ".rule0" / "skills" / "rule0-diff-audit").mkdir(parents=True)
+            (root / ".agents").mkdir(parents=True)
+            (root / ".agents" / "hooks.json").write_text("{}\n", encoding="utf-8")
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps({"schema_version": "1.0", "repo_name": "submod", "rule0": {"scan_dirs": ["src"], "strict_src_dirs": ["src"]}}),
+                encoding="utf-8",
+            )
+            self.assertEqual(guard.audit_repo_rule0_invariants(root, use_cache=False), [])
 
 
 class TestPackagingAndResourceResolution(unittest.TestCase):

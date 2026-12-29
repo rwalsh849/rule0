@@ -10,6 +10,14 @@ import stat
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from rule0._cli_verify import run_git
+from rule0._guard_assets import (
+    ANTIGRAVITY_HOOKS_RELPATH,
+    ANTIGRAVITY_RULE0_SKILLS_PATH,
+    ANTIGRAVITY_RULE_RELPATH,
+    ANTIGRAVITY_SKILLS_RELPATH,
+    normalize_skills_json_path,
+    parse_and_validate_antigravity_skills_json,
+)
 from rule0.config import DEFAULT_VENV_CANDIDATES, load_config
 
 MANAGED_HOOK_MARKER = "# rule0-managed-hook:"
@@ -19,8 +27,6 @@ SUPPORTED_HARNESSES: Tuple[str, ...] = ("claude", "cursor", "codex", "antigravit
 CLAUDE_SETTINGS_RELPATH = ".claude/settings.json"
 CURSOR_RULE_RELPATH = ".cursor/rules/rule0.mdc"
 CODEX_AGENTS_RELPATH = "AGENTS.md"
-ANTIGRAVITY_RULE_RELPATH = ".agents/rules/rule0.md"
-ANTIGRAVITY_HOOKS_RELPATH = ".agents/hooks.json"
 ANTIGRAVITY_GUARD_HOOK_KEY = "rule0-anti-hack-guard"
 CLAUDE_GUARD_HOOK_COMMAND = "rule0 guard --repo-root ."
 _ANTIGRAVITY_MANAGED_CMD_PREFIX = "ROOT=$(git rev-parse --show-toplevel 2>/dev/null"
@@ -521,6 +527,29 @@ def merge_antigravity_hooks(
     return merged
 
 
+def merge_antigravity_skills_json(
+    existing: Dict[str, Any],
+    *,
+    required_paths: Sequence[str] = (ANTIGRAVITY_RULE0_SKILLS_PATH,),
+) -> Dict[str, Any]:
+    """Idempotently register required skill directories in `.agents/skills.json`, preserving user entries/inherits."""
+    merged: Dict[str, Any] = dict(existing)
+    existing_entries = existing.get("entries")
+    current_entries: List[Any] = list(existing_entries) if isinstance(existing_entries, list) else []
+    present_norm = {
+        normalize_skills_json_path(entry["path"])
+        for entry in current_entries
+        if isinstance(entry, dict) and isinstance(entry.get("path"), str)
+    }
+    for raw_req in required_paths:
+        norm_req = normalize_skills_json_path(raw_req)
+        if norm_req and norm_req not in present_norm:
+            current_entries.append({"path": norm_req})
+            present_norm.add(norm_req)
+    merged["entries"] = current_entries
+    return merged
+
+
 def render_cursor_rule_mdc(level: int) -> str:
     lines = [
         "---",
@@ -564,7 +593,7 @@ def render_codex_agents_md(repo_name: str, level: int) -> str:
     ]
     if level >= 2:
         lines.append("| Proactive audit | `.agents/rule0/skills/looking-for-trouble/SKILL.md` |")
-        lines.append("| Pre-close shutdown check | `.agents/rule0/skills/session-shutdown-check/SKILL.md` |")
+        lines.append("| Pre-close shutdown check (`ssc`) | `.agents/rule0/skills/session-shutdown-check/SKILL.md` |")
     if level >= 3:
         lines.append("| Upgrading `rule0` | `.agents/rule0/skills/upgrade-rule0/SKILL.md` |")
         lines.append("| Multi-worker queue & train | Companion `rule0-poweruser` (`pip install \"rule0[poweruser]\"`, https://github.com/rwalsh849/rule0-poweruser) |")
@@ -582,10 +611,14 @@ def render_codex_agents_md(repo_name: str, level: int) -> str:
 
 def render_antigravity_rule_md(level: int) -> str:
     lines = [
+        "---",
+        "trigger: always_on",
+        "description: Rule 0 mechanical guardrails and Thin-Router pointers for AI coding agents",
+        "---",
         f"<!-- {MANAGED_ADAPTER_MARKER} v1 -->",
         "# Rule 0 Operational Guardrails",
         "",
-        "Materialized standards and Open Agent Skills live in `.agents/rule0/`.",
+        "Materialized standards and Open Agent Skills live in `.agents/rule0/` (registered for discovery via `.agents/skills.json`).",
         "",
         "## Always-On Rules",
         "1. **Rule 0:** Zero hacks, fail-closed defaults, zero shims -> `.agents/rule0/standards/RULE0.md`",
@@ -595,11 +628,31 @@ def render_antigravity_rule_md(level: int) -> str:
         lines.append(
             "3. **Proactive Audits & Reviews:** Follow `.agents/rule0/standards/LOOKING_FOR_TROUBLE.md` and `.agents/rule0/skills/looking-for-trouble/SKILL.md` (optional SDID specs & ledgers: https://github.com/rwalsh849/rule0-sdid)."
         )
+        lines.append(
+            "4. **Pre-Close Shutdown Check (`ssc`):** On `ssc` or `session shutdown check`, follow `.agents/rule0/skills/session-shutdown-check/SKILL.md` (read-only first, fail-closed)."
+        )
     if level >= 3:
         lines.append(
-            "4. **Parallel Queue & Train:** Install companion `rule0-poweruser` (`pip install \"rule0[poweruser]\"`, https://github.com/rwalsh849/rule0-poweruser)."
+            "5. **Parallel Queue & Train:** Install companion `rule0-poweruser` (`pip install \"rule0[poweruser]\"`, https://github.com/rwalsh849/rule0-poweruser)."
         )
     lines.append("- **Human Gate:** Never merge to `main`, cut release tags, or deploy without explicit approval.")
+    lines.extend(
+        [
+            "",
+            "## Routing Table (Read On Demand)",
+            "| When doing... | Read |",
+            "| :--- | :--- |",
+            "| Pre-commit / diff review | `.agents/rule0/skills/rule0-diff-audit/SKILL.md` |",
+        ]
+    )
+    if level >= 2:
+        lines.append("| Proactive audit | `.agents/rule0/skills/looking-for-trouble/SKILL.md` |")
+        lines.append("| Pre-close shutdown check (`ssc`) | `.agents/rule0/skills/session-shutdown-check/SKILL.md` |")
+    if level >= 3:
+        lines.append("| Upgrading `rule0` | `.agents/rule0/skills/upgrade-rule0/SKILL.md` |")
+        lines.append(
+            "| Multi-worker queue & train | Companion `rule0-poweruser` (`pip install \"rule0[poweruser]\"`, https://github.com/rwalsh849/rule0-poweruser) |"
+        )
     return "\n".join(lines) + "\n"
 
 
@@ -627,6 +680,9 @@ def check_harnesses_preflight(
         _, agy_err = parse_and_validate_antigravity_hooks(repo_root / ANTIGRAVITY_HOOKS_RELPATH)
         if agy_err is not None:
             return agy_err
+        _, skills_err = parse_and_validate_antigravity_skills_json(repo_root / ANTIGRAVITY_SKILLS_RELPATH)
+        if skills_err is not None:
+            return skills_err
 
     if mode == "init" and not force:
         conflicts: List[str] = []
@@ -690,6 +746,14 @@ def apply_harnesses(
         )
         _atomic_write_text(hooks_path, json.dumps(merged_agy, indent=2) + "\n")
         written.append(ANTIGRAVITY_HOOKS_RELPATH)
+
+        skills_path = repo_root / ANTIGRAVITY_SKILLS_RELPATH
+        existing_skills, skills_err = parse_and_validate_antigravity_skills_json(skills_path)
+        if skills_err is not None or existing_skills is None:
+            raise ValueError(skills_err or f"Failed parsing {ANTIGRAVITY_SKILLS_RELPATH}")
+        merged_skills = merge_antigravity_skills_json(existing_skills)
+        _atomic_write_text(skills_path, json.dumps(merged_skills, indent=2) + "\n")
+        written.append(ANTIGRAVITY_SKILLS_RELPATH)
 
     for harness, relpath in harness_file_targets(harnesses):
         target = repo_root / relpath
