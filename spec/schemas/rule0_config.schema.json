@@ -130,6 +130,30 @@
           "default": false,
           "description": "Opt-in fail-closed check rejecting public PyPI publishing references (twine upload, uv publish, pypa/gh-action-pypi-publish, upload.pypi.org, test.pypi.org) in .github/workflows/*.y*ml (DEC-024, #356)."
         },
+        "check_package_import_closure": {
+          "type": "boolean",
+          "default": false,
+          "description": "Opt-in fail-closed check parsing root pyproject.toml package roots and flagging any packaged Python module with an unguarded top-level import of an unpackaged in-repo module or missing parent __init__.py (#364)."
+        },
+        "bundle_manifests": {
+          "type": "array",
+          "default": [],
+          "description": "Opt-in declarative list of curated deploy/worker/Lambda tarball manifests audited via static AST for zero files/empty_inits overlap, file existence, and transitive top-level in-repo import closure (#364).",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1 },
+              "files": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+              "files_symbol": { "type": ["string", "null"], "minLength": 1 },
+              "empty_inits": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+              "empty_inits_symbol": { "type": ["string", "null"], "minLength": 1 },
+              "include_globs": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+              "exclude_globs": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+            }
+          }
+        },
         "pre_read_hook": {
           "type": "boolean",
           "default": false,

@@ -13,6 +13,7 @@ import subprocess  # noqa: F401 — preserved for callers/tests patching rule0.c
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from rule0._config_models import (
+    BundleManifestConfig as BundleManifestConfig,
     CONFIG_CANDIDATE_RELPATHS as CONFIG_CANDIDATE_RELPATHS,
     ConfigError as ConfigError,
     CrossStackRule as CrossStackRule,
@@ -205,6 +206,63 @@ def _parse_plugins_section(raw: Mapping[str, Any]) -> Dict[str, Dict[str, Any]]:
 
 
 
+
+
+_KNOWN_BUNDLE_MANIFEST_KEYS = frozenset(
+    {"name", "files", "files_symbol", "empty_inits", "empty_inits_symbol", "include_globs", "exclude_globs"}
+)
+
+
+def _parse_bundle_manifests(raw: Any) -> Tuple[BundleManifestConfig, ...]:
+    if not isinstance(raw, list):
+        raise ConfigError(f"Config field 'rule0.bundle_manifests' must be a list of objects, got {type(raw).__name__}")
+    out: List[BundleManifestConfig] = []
+    seen_names: set[str] = set()
+    for idx, entry in enumerate(raw):
+        ctx = f"rule0.bundle_manifests[{idx}]"
+        if not isinstance(entry, Mapping):
+            raise ConfigError(f"Config field '{ctx}' must be a JSON object, got {type(entry).__name__}")
+        _reject_unknown_keys(entry, _KNOWN_BUNDLE_MANIFEST_KEYS, ctx)
+        if "name" not in entry:
+            raise ConfigError(f"Config field '{ctx}.name' is required")
+        name = _require_str(entry["name"], f"{ctx}.name")
+        if name in seen_names:
+            raise ConfigError(f"Duplicate bundle manifest name in rule0.bundle_manifests: {name!r}")
+        seen_names.add(name)
+        files = _require_str_tuple(entry["files"], f"{ctx}.files") if "files" in entry else ()
+        files_symbol = (
+            _require_str(entry["files_symbol"], f"{ctx}.files_symbol")
+            if entry.get("files_symbol") is not None
+            else None
+        )
+        empty_inits = _require_str_tuple(entry["empty_inits"], f"{ctx}.empty_inits") if "empty_inits" in entry else ()
+        empty_inits_symbol = (
+            _require_str(entry["empty_inits_symbol"], f"{ctx}.empty_inits_symbol")
+            if entry.get("empty_inits_symbol") is not None
+            else None
+        )
+        include_globs = (
+            _require_str_tuple(entry["include_globs"], f"{ctx}.include_globs") if "include_globs" in entry else ()
+        )
+        exclude_globs = (
+            _require_str_tuple(entry["exclude_globs"], f"{ctx}.exclude_globs") if "exclude_globs" in entry else ()
+        )
+        if not (files or files_symbol or include_globs):
+            raise ConfigError(
+                f"Config field '{ctx}' ({name!r}) must specify at least one of 'files', 'files_symbol', or 'include_globs'"
+            )
+        out.append(
+            BundleManifestConfig(
+                name=name,
+                files=files,
+                files_symbol=files_symbol,
+                empty_inits=empty_inits,
+                empty_inits_symbol=empty_inits_symbol,
+                include_globs=include_globs,
+                exclude_globs=exclude_globs,
+            )
+        )
+    return tuple(out)
 
 
 def _parse_rule0_section(raw: Mapping[str, Any]) -> Rule0Config:
@@ -484,6 +542,14 @@ def _parse_rule0_section(raw: Mapping[str, Any]) -> Rule0Config:
         )
         if "forbid_public_pypi_publish" in raw
         else defaults.forbid_public_pypi_publish,
+        check_package_import_closure=_require_bool(
+            raw["check_package_import_closure"], "rule0.check_package_import_closure"
+        )
+        if "check_package_import_closure" in raw
+        else defaults.check_package_import_closure,
+        bundle_manifests=_parse_bundle_manifests(raw["bundle_manifests"])
+        if "bundle_manifests" in raw
+        else defaults.bundle_manifests,
         pre_read_hook=_require_bool(raw["pre_read_hook"], "rule0.pre_read_hook")
         if "pre_read_hook" in raw
         else defaults.pre_read_hook,
