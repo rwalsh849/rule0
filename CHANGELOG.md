@@ -2,6 +2,26 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
+## 2.4.0 (2026-12-29)
+
+Minor feature & bugfix release adding pure-stdlib Java polyglot support (`#360`), opt-in `rule0 sync --install-hooks` (`#361`), and first-class `"cold_audit"` friction telemetry (`#369`) in PR #370.
+
+### Added
+- **Pure-Stdlib Java Polyglot Support (`rule0/_guard_layer_lex.py`, `rule0/_guard_layer_gravity.py`, `rule0/_guard_java.py`, `rule0/_guard_advise.py`, `rule0/guard.py`, `tests/test_java_support.py` — `#360`, PR #370):**
+  - Extended comment/string/char/Java 15+ text block (`"""..."""`) lexing and Layer Gravity import extraction (`package`, `import [static]`, wildcard imports, intra-package sibling references, and `src/main/java` root discovery).
+  - Added opt-in Java guard checks (`rule0.check_java_guard: true` or `".java"` in `spec.source_extensions`) enforcing `[JavaSilentSwallower]`, `[JavaBroadCatch]`, `[JavaHardcodedPath]`, and `[JavaSwallowedAssertion]` with tight catch-level waiver scoping and Javadoc header `ModuleLineBudget` waiver support across `--check`, `--check-diff`, `ratchet_caps`, and `locked_clean_paths`.
+  - Extended JUnit `*Test.java`/`*Tests.java`/`*IT.java` discovery in `--advise` (suggesting `rule0 test-audit --junit-xml`) while gating Python-only mutation-worker advisories on non-Java test suites.
+- **`rule0 sync --install-hooks` (`rule0/cli.py`, `tests/test_cli.py` — `#361`, PR #370):**
+  - Installs missing Rule 0-managed `pre-commit`/`pre-push` hooks on repos with pre-existing `.agents/rule0.json` without modifying `.agents/rule0.json`, running fail-closed hook preflight before disk writes, supporting `--dry-run` and `--json` (`installed_hooks`/`refreshed_hooks`), and rejecting `--install-hooks` combined with `--skip-hooks`.
+
+### Fixed
+- **Cold-Audit Friction Telemetry (`rule0/_config_models.py`, `spec/capabilities/CAP-001.md`, `spec/contracts/CONTRACT-004-hook-protocols.md`, `tests/test_friction.py` — `#369`, PR #370):**
+  - Added `"cold_audit"` to `VALID_FRICTION_SOURCES` and `VALID_FRICTION_TOOLS` so `rule0 review-pack --record-cold-audit` exits 0 when `friction_telemetry: true` is enabled and feeds `scorecard.py` S3 `cold_audit_catches`.
+
+### Upgrade Notes
+- **Backwards-compatible minor release (`2.3.14` → `2.4.0`):** Zero breaking CLI, config, or Python public API changes.
+- **Recommended companion trio:** `pip install -U "rule0==2.4.0" "rule0-sdid==0.15.0" "rule0-poweruser==0.2.13" && rule0 sync --repo-root . --show-upgrade-notes`.
+
 ## 2.3.14 (2026-12-29)
 
 Drop-in patch release adding single-pass multi-timestamp scorecard series computation (`build_scorecard_series()`) with preloaded Git/structural inputs and a per-series `plugin_series_cache` dict forwarded via `context["series_cache"]` (PR #368, supporting `rule0-poweruser#48` and `rule0-sdid#103`), and bumping `DEFAULT_POWERUSER_REF` to `v0.2.13`.
