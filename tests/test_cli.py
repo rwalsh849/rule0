@@ -1258,6 +1258,107 @@ class TestPackagingAndResourceResolution(unittest.TestCase):
             ssc_skill.index("Active Worktree Path:"),
         )
 
+    def test_sync_install_hooks_preserves_rule0_json_and_supports_dry_run(self) -> None:
+        """Issue #361: `rule0 sync --install-hooks` installs missing managed hooks without touching `.agents/rule0.json`."""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            _git(root, "init", "-b", "main")
+            cfg_path = root / ".agents" / "rule0.json"
+            cfg_path.parent.mkdir(parents=True, exist_ok=True)
+            original_cfg = (
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "repo_name": "custom-repo",
+                        "rule0": {"scan_dirs": ["src"], "strict_src_dirs": ["src"]},
+                    },
+                    indent=2,
+                )
+                + "\n"
+            )
+            cfg_path.write_text(original_cfg, encoding="utf-8")
+
+            hooks_dir = root / ".git" / "hooks"
+            pre_commit = hooks_dir / "pre-commit"
+            pre_push = hooks_dir / "pre-push"
+
+            # 1. --dry-run --install-hooks performs zero disk writes and previews installed_hooks
+            rc_dry, out_dry, err_dry = _run_cli(
+                ["sync", "--repo-root", str(root), "--level", "1", "--install-hooks", "--dry-run", "--json"]
+            )
+            self.assertEqual(rc_dry, 0, err_dry)
+            dry_payload = json.loads(out_dry)
+            self.assertTrue(dry_payload["dry_run"])
+            self.assertEqual(dry_payload["installed_hooks"], ["pre-commit", "pre-push"])
+            self.assertEqual(dry_payload["refreshed_hooks"], [])
+            self.assertFalse(pre_commit.exists())
+            self.assertFalse(pre_push.exists())
+            self.assertFalse((root / ".agents" / "rule0").exists())
+            self.assertEqual(cfg_path.read_text(encoding="utf-8"), original_cfg)
+
+            # 2. Real sync --install-hooks installs both managed hooks and leaves .agents/rule0.json untouched
+            rc_inst, out_inst, err_inst = _run_cli(
+                ["sync", "--repo-root", str(root), "--level", "1", "--install-hooks", "--json"]
+            )
+            self.assertEqual(rc_inst, 0, err_inst)
+            inst_payload = json.loads(out_inst)
+            self.assertEqual(inst_payload["installed_hooks"], ["pre-commit", "pre-push"])
+            self.assertEqual(inst_payload["refreshed_hooks"], [])
+            self.assertTrue(pre_commit.is_file())
+            self.assertTrue(pre_push.is_file())
+            self.assertIn(cli.MANAGED_HOOK_MARKER, pre_commit.read_text(encoding="utf-8"))
+            self.assertIn(cli.MANAGED_HOOK_MARKER, pre_push.read_text(encoding="utf-8"))
+            self.assertEqual(cfg_path.read_text(encoding="utf-8"), original_cfg)
+
+            # 3. Re-running sync --install-hooks classifies already-managed hooks as refreshed_hooks
+            rc_re, out_re, err_re = _run_cli(
+                ["sync", "--repo-root", str(root), "--install-hooks", "--json"]
+            )
+            self.assertEqual(rc_re, 0, err_re)
+            re_payload = json.loads(out_re)
+            self.assertEqual(re_payload["installed_hooks"], [])
+            self.assertEqual(re_payload["refreshed_hooks"], ["pre-commit", "pre-push"])
+            self.assertEqual(cfg_path.read_text(encoding="utf-8"), original_cfg)
+
+    def test_sync_install_hooks_fails_closed_on_custom_hooks_and_skip_hooks_conflict(self) -> None:
+        """Issue #361: fail-closed refusal on non-rule0 custom hooks / core.hooksPath and --skip-hooks conflict."""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            _git(root, "init", "-b", "main")
+            cfg_path = root / ".agents" / "rule0.json"
+            cfg_path.parent.mkdir(parents=True, exist_ok=True)
+            cfg_path.write_text(json.dumps({"schema_version": "1.0"}) + "\n", encoding="utf-8")
+
+            # 1. Mutual exclusion with --skip-hooks fails closed with exit 2 and zero disk writes
+            rc_mut, _out_mut, err_mut = _run_cli(
+                ["sync", "--repo-root", str(root), "--level", "1", "--install-hooks", "--skip-hooks"]
+            )
+            self.assertEqual(rc_mut, 2)
+            self.assertIn("mutually exclusive", err_mut)
+            self.assertFalse((root / ".agents" / "rule0").exists())
+
+            # 2. Existing non-rule0 custom hook fails closed before writing any assets or hooks
+            custom_hook = root / ".git" / "hooks" / "pre-commit"
+            custom_hook.write_text("#!/bin/sh\necho user-custom-hook\n", encoding="utf-8")
+            rc_custom, _out_c, err_c = _run_cli(
+                ["sync", "--repo-root", str(root), "--level", "1", "--install-hooks"]
+            )
+            self.assertEqual(rc_custom, 1)
+            self.assertIn("Refusing to clobber", err_c)
+            self.assertEqual(custom_hook.read_text(encoding="utf-8"), "#!/bin/sh\necho user-custom-hook\n")
+            self.assertFalse((root / ".git" / "hooks" / "pre-push").exists())
+            self.assertFalse((root / ".agents" / "rule0").exists())
+
+            # 3. Third-party core.hooksPath fails closed under --install-hooks
+            custom_hook.unlink()
+            _git(root, "config", "--local", "core.hooksPath", ".husky")
+            rc_hp, _out_hp, err_hp = _run_cli(
+                ["sync", "--repo-root", str(root), "--level", "1", "--install-hooks"]
+            )
+            self.assertEqual(rc_hp, 1)
+            self.assertIn("core.hooksPath", err_hp)
+            self.assertFalse((root / ".agents" / "rule0").exists())
+
 
 if __name__ == "__main__":
     unittest.main()
