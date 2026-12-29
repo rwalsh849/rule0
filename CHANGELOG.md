@@ -2,6 +2,22 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
+## 2.4.1 (2026-12-29)
+
+Drop-in patch release fixing Antigravity skill discovery and `ssc` (Session Shutdown Check) rule wiring (`#371`, PR #372).
+
+### Fixed
+- **Antigravity `.agents/skills.json` Emission, Idempotent Merging & Structural Guard (`rule0/_guard_assets.py`, `rule0/_cli_harnesses.py`, `rule0/guard.py`, `rule0/cli.py`, `tests/test_cli.py` — `#371`, PR #372):**
+  - `rule0 init` and `rule0 sync` for the `antigravity` harness now emit and idempotently merge `.agents/skills.json` (`{"entries": [{"path": ".agents/rule0/skills"}]}`), preserving user `inherits`, `entries` (`include_only`/`exclude`), and extra keys while deduplicating normalized paths.
+  - Fails closed on corrupt JSON, non-finite JSON (`NaN`/`Infinity`/`-Infinity`), symlinks, directories, or invalid schema without clobbering user files, and writes strictly RFC 8259 JSON (`allow_nan=False`).
+  - Added `[AntigravitySkillsConfig]` structural check to `rule0 guard` verifying `.agents/skills.json` on Antigravity-enabled repos with materialized `.agents/rule0/skills/` (zero false positives on non-Antigravity or submodule-only repos).
+- **Antigravity `trigger: always_on` Frontmatter & `ssc` Pointer (`rule0/_cli_harnesses.py` — `#371`, PR #372):**
+  - Updated `render_antigravity_rule_md()` with `trigger: always_on` YAML frontmatter, `.agents/skills.json` reference, and Level-2+ `session-shutdown-check` (`ssc`) rule + routing table row (with `ssc` parity in `render_codex_agents_md()`).
+
+### Upgrade Notes
+- **Backwards-compatible patch release (`2.4.0` → `2.4.1`):** Zero breaking CLI, config, or Python public API changes.
+- **Recommended companion trio:** `pip install -U "rule0==2.4.1" "rule0-sdid==0.15.0" "rule0-poweruser==0.2.13" && rule0 sync --repo-root . --show-upgrade-notes`.
+
 ## 2.4.0 (2026-12-29)
 
 Minor feature & bugfix release adding pure-stdlib Java polyglot support (`#360`), opt-in `rule0 sync --install-hooks` (`#361`), and first-class `"cold_audit"` friction telemetry (`#369`) in PR #370.
