@@ -1043,6 +1043,12 @@ def build_scorecard(
     offline: bool = False,
     as_of_ts: Optional[int] = None,
     plugins: Optional[Sequence[Rule0Plugin]] = None,
+    preloaded_commits: Optional[Sequence[Mapping[str, Any]]] = None,
+    preloaded_tags: Optional[Sequence[Tuple[str, int, str]]] = None,
+    preloaded_snapshot: Optional[Mapping[str, Any]] = None,
+    preloaded_process_drift: Optional[Mapping[str, Any]] = None,
+    preloaded_milestones: Optional[Mapping[str, Optional[str]]] = None,
+    preloaded_lg_viols: Optional[Sequence[Any]] = None,
 ) -> Dict[str, Any]:
     """Compute a read-only, human-diagnostic single-repo engineering goodness scorecard."""
     if isinstance(window_days, bool) or not isinstance(window_days, int) or window_days < 1:
@@ -1050,12 +1056,15 @@ def build_scorecard(
     root = Path(repo_root).resolve()
     cfg = config if config is not None else load_config(root)
 
-    commits = _collect_git_hunk_commits(root, max_lookback_days=max(window_days, 30))
+    if preloaded_commits is not None:
+        raw_commits: List[Dict[str, Any]] = [dict(c) for c in preloaded_commits]
+    else:
+        raw_commits = _collect_git_hunk_commits(root, max_lookback_days=max(window_days, 30))
     now_ts = int(as_of_ts) if as_of_ts is not None else (
-        max(int(c["ts"]) for c in commits) if commits else int(datetime.now(tz=timezone.utc).timestamp())
+        max(int(c["ts"]) for c in raw_commits) if raw_commits else int(datetime.now(tz=timezone.utc).timestamp())
     )
     # Exclude commits newer than explicit historical as_of_ts so future edits cannot leak into survival windows
-    commits = [c for c in commits if int(c["ts"]) <= now_ts]
+    commits = [c for c in raw_commits if int(c["ts"]) <= now_ts]
     win_sec = window_days * 86400
     win_start = now_ts - win_sec
     prev_start = win_start - win_sec
@@ -1154,7 +1163,7 @@ def build_scorecard(
 
     # S5: fail-closed production/release escape tracking (verified labels + incident log + fix-only rapid hotfix tags)
     deploy_pat = cfg.scorecard.deploy_tag_pattern
-    tags = _collect_release_tags(root, deploy_tag_pattern=deploy_pat)
+    tags = list(preloaded_tags) if preloaded_tags is not None else _collect_release_tags(root, deploy_tag_pattern=deploy_pat)
     s5_hotfix_tags = 0
     for ti in range(1, len(tags)):
         tname, tts, sha = tags[ti]
@@ -1237,7 +1246,7 @@ def build_scorecard(
 
     # Structural snapshot (also supplies active prod LOC denominator for system turnover)
     skip_dirs = set(cfg.rule0.skip_dirs)
-    snapshot = _scan_structural_snapshot(root, skip_dirs)
+    snapshot = dict(preloaded_snapshot) if preloaded_snapshot is not None else _scan_structural_snapshot(root, skip_dirs)
     active_prod_loc = int(snapshot["prod_loc"])
 
     def _system_turnover(days: int) -> Dict[str, Any]:
@@ -1278,8 +1287,16 @@ def build_scorecard(
                 ship_hours.append((first_tag_ts - cts) / 3600.0)
 
     # 5. Process drift & layer_gravity violations
-    process_drift = build_process_drift_inventory(root, config=cfg)
-    lg_viols = audit_repo_layer_gravity(root, cfg) if cfg.rule0.layer_gravity is not None else []
+    process_drift = (
+        dict(preloaded_process_drift)
+        if preloaded_process_drift is not None
+        else build_process_drift_inventory(root, config=cfg)
+    )
+    lg_viols = (
+        list(preloaded_lg_viols)
+        if preloaded_lg_viols is not None
+        else (audit_repo_layer_gravity(root, cfg) if cfg.rule0.layer_gravity is not None else [])
+    )
 
     # 6. Plugin scorecard enrichment (`Rule0Plugin.on_scorecard`)
     plugin_context = {
@@ -1432,7 +1449,7 @@ def build_scorecard(
             "disaggregated_ci": disagg_ci,
         },
         "causal_diagnostics": {
-            "milestones": _detect_governance_milestones(root),
+            "milestones": dict(preloaded_milestones) if preloaded_milestones is not None else _detect_governance_milestones(root),
             "rolling_3d_rewrite_delta_pp": (
                 round(float(h3["rewrite_pct"]) - float(prev_h3["rewrite_pct"]), 2)
                 if h3["rewrite_pct"] is not None and prev_h3["rewrite_pct"] is not None
@@ -1451,6 +1468,55 @@ def build_scorecard(
         },
         "plugins": plugin_results,
     }
+
+
+def build_scorecard_series(
+    repo_root: Path,
+    *,
+    as_of_timestamps: Sequence[Optional[int]],
+    window_days: int = 30,
+    offline: bool = True,
+    current_online: bool = False,
+    config: Optional[ProjectConfig] = None,
+    plugins: Optional[Sequence[Rule0Plugin]] = None,
+) -> List[Dict[str, Any]]:
+    """Compute a multi-timestamp scorecard series reusing one Git hunk/tag/structural parse."""
+    if isinstance(window_days, bool) or not isinstance(window_days, int) or window_days < 1:
+        raise ValueError(f"window_days must be a positive integer, got {window_days!r}")
+    root = Path(repo_root).resolve()
+    cfg = config if config is not None else load_config(root)
+
+    now_epoch = int(datetime.now(tz=timezone.utc).timestamp())
+    concrete_ts = [int(ts) for ts in as_of_timestamps if ts is not None]
+    oldest_ts = min(concrete_ts) if concrete_ts else now_epoch
+    span_days = max(0, int((now_epoch - oldest_ts) // 86400) + 2)
+    commits = _collect_git_hunk_commits(root, max_lookback_days=max(window_days, 30) + span_days)
+    tags = _collect_release_tags(root, deploy_tag_pattern=cfg.scorecard.deploy_tag_pattern)
+    snapshot = _scan_structural_snapshot(root, set(cfg.rule0.skip_dirs))
+    process_drift = build_process_drift_inventory(root, config=cfg)
+    milestones = _detect_governance_milestones(root)
+    lg_viols = audit_repo_layer_gravity(root, cfg) if cfg.rule0.layer_gravity is not None else []
+
+    out: List[Dict[str, Any]] = []
+    for ts in as_of_timestamps:
+        eff_offline = (not current_online) if ts is None else offline
+        out.append(
+            build_scorecard(
+                root,
+                config=cfg,
+                window_days=window_days,
+                offline=eff_offline,
+                as_of_ts=ts,
+                plugins=plugins,
+                preloaded_commits=commits,
+                preloaded_tags=tags,
+                preloaded_snapshot=snapshot,
+                preloaded_process_drift=process_drift,
+                preloaded_milestones=milestones,
+                preloaded_lg_viols=lg_viols,
+            )
+        )
+    return out
 
 
 def _fmt_opt(val: Any, suffix: str = "") -> str:
