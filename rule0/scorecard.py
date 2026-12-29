@@ -1049,6 +1049,7 @@ def build_scorecard(
     preloaded_process_drift: Optional[Mapping[str, Any]] = None,
     preloaded_milestones: Optional[Mapping[str, Optional[str]]] = None,
     preloaded_lg_viols: Optional[Sequence[Any]] = None,
+    plugin_series_cache: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Compute a read-only, human-diagnostic single-repo engineering goodness scorecard."""
     if isinstance(window_days, bool) or not isinstance(window_days, int) or window_days < 1:
@@ -1299,7 +1300,7 @@ def build_scorecard(
     )
 
     # 6. Plugin scorecard enrichment (`Rule0Plugin.on_scorecard`)
-    plugin_context = {
+    plugin_context: Dict[str, Any] = {
         "window_days": window_days,
         "as_of_ts": now_ts,
         "window_start_ts": win_start,
@@ -1310,6 +1311,8 @@ def build_scorecard(
             "14d_pct": h14["rewrite_pct"],
         },
     }
+    if plugin_series_cache is not None:
+        plugin_context["series_cache"] = plugin_series_cache
     try:
         plugin_results = run_plugin_scorecard(root, cfg, plugin_context, plugins=plugins)
     except PluginLoadError as exc:
@@ -1497,6 +1500,7 @@ def build_scorecard_series(
     milestones = _detect_governance_milestones(root)
     lg_viols = audit_repo_layer_gravity(root, cfg) if cfg.rule0.layer_gravity is not None else []
 
+    plugin_series_cache: Dict[str, Any] = {}
     out: List[Dict[str, Any]] = []
     for ts in as_of_timestamps:
         eff_offline = (not current_online) if ts is None else offline
@@ -1514,6 +1518,7 @@ def build_scorecard_series(
                 preloaded_process_drift=process_drift,
                 preloaded_milestones=milestones,
                 preloaded_lg_viols=lg_viols,
+                plugin_series_cache=plugin_series_cache,
             )
         )
     return out
