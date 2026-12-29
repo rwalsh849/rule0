@@ -585,8 +585,10 @@ class TestJavaJunitAdviseDiscovery(unittest.TestCase):
 
             self.assertIn("polyglot_extensibility", recs_by_id)
             self.assertIn("check_java_guard", recs_by_id["polyglot_extensibility"]["suggestion"])
+            # P2-4: pure-Java repo must NOT receive Python-only test_audit_mutation_workers advisory
+            self.assertNotIn("test_audit_mutation_workers", recs_by_id)
 
-            # Configuring max_total_seconds clears test_timing_audit
+            # Configuring max_total_seconds clears test_timing_audit and still suppresses mutation_workers on pure-Java
             (root / ".agents/rule0.json").write_text(
                 json.dumps(
                     {
@@ -598,7 +600,114 @@ class TestJavaJunitAdviseDiscovery(unittest.TestCase):
                 encoding="utf-8",
             )
             advice_after = build_adoption_advice(root)
-            self.assertNotIn("test_timing_audit", {r["id"] for r in advice_after["recommendations"]})
+            ids_after = {r["id"] for r in advice_after["recommendations"]}
+            self.assertNotIn("test_timing_audit", ids_after)
+            self.assertNotIn("test_audit_mutation_workers", ids_after)
+
+    def test_cold_audit_p1_p2_junit_default_scan_dirs_waiver_scoping_case_sensitive_paths_and_block_headers(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write_files(
+                root,
+                {
+                    ".agents/rule0.json": json.dumps(
+                        {
+                            "schema_version": "1.0",
+                            "rule0": {
+                                "scan_dirs": ["src"],
+                                "strict_src_dirs": ["src/main/java"],
+                                "check_runtime_airgap": False,
+                                "check_java_guard": True,
+                                "max_module_lines": 50,
+                            },
+                        }
+                    ),
+                    # P1-1: Under default scan_dirs=["src"], JUnit fail() escalation & JUnit 4 expected-exception pass cleanly
+                    "src/test/java/com/acme/DefaultScanDirJUnitTest.java": (
+                        "package com.acme;\n"
+                        "public class DefaultScanDirJUnitTest {\n"
+                        "    void testExpectedExceptionEmptyCatch() {\n"
+                        "        try {\n"
+                        '            throwBad();\n'
+                        '            fail("expected");\n'
+                        "        } catch (IllegalArgumentException expected) {\n"
+                        "            /* expected */\n"
+                        "        }\n"
+                        "    }\n"
+                        "    void testFailEscalationWithAndWithoutTryAssert() {\n"
+                        "        try {\n"
+                        "            assertEquals(1, 1);\n"
+                        "        } catch (Exception e) {\n"
+                        '            Assertions.fail("unexpected: " + e);\n'
+                        "        }\n"
+                        "        try {\n"
+                        "            setup();\n"
+                        "        } catch (Exception e) {\n"
+                        '            Assertions.fail("setup failed: " + e);\n'
+                        "        }\n"
+                        "    }\n"
+                        "}\n"
+                    ),
+                    # P2-1 + P2-2: Spring/JAX-RS lowercase /users/ route passes; Javadoc /* rule0-ok: */ waives ModuleLineBudget
+                    "src/main/java/com/acme/UserController.java": (
+                        "/**\n"
+                        " * rule0-ok: intentionally long controller fixture for block-comment header test\n"
+                        " */\n"
+                        "package com.acme;\n"
+                        "public class UserController {\n"
+                        '    @GetMapping("/users/{id}")\n'
+                        '    public String getUser() { return "/HOME/status"; }\n'
+                        + ("    // filler\n" * 55)
+                        + "}\n"
+                    ),
+                },
+            )
+            cfg = load_config(root, require_config=True)
+            self.assertEqual(audit_repo_rule0_invariants(root, config=cfg, use_cache=False), [])
+
+            # P1-2 + P2-1 negative cases: chained-catch leak, inner-body waiver leak, case-sensitive /Users/ & c:\
+            _write_files(
+                root,
+                {
+                    "src/main/java/com/acme/WaiverLeakAndPaths.java": (
+                        "package com.acme;\n"
+                        "public class WaiverLeakAndPaths {\n"
+                        '    String p1 = "/Users/dev/file";\n'
+                        '    String p2 = "c:\\\\temp\\\\file.txt";\n'
+                        "    void chainedLeak() {\n"
+                        "        try {\n"
+                        "            work();\n"
+                        "        } catch (java.io.IOException e) {\n"
+                        "            // rule0-ok: intentional IO ignore\n"
+                        "        } catch (Exception e) {\n"
+                        "            log(e);\n"
+                        "        }\n"
+                        "    }\n"
+                        "    void innerBodyLeak() {\n"
+                        "        try {\n"
+                        "            work();\n"
+                        "        } catch (Exception e) {\n"
+                        '            String path = "/Users/dev/fixture"; // rule0-ok: fixture literal only\n'
+                        "            log(e);\n"
+                        "        }\n"
+                        "        try {\n"
+                        "            work();\n"
+                        "        } catch (Throwable t) {\n"
+                        "            log(t);\n"
+                        "            // rule0-ok: trailing comment must not waive catch\n"
+                        "        }\n"
+                        "    }\n"
+                        "}\n"
+                    ),
+                },
+            )
+            viols = audit_repo_rule0_invariants(root, config=cfg, use_cache=False)
+            broad_hits = [v for v in viols if "[JavaBroadCatch]" in v and "WaiverLeakAndPaths.java" in v]
+            path_hits = [v for v in viols if "[JavaHardcodedPath]" in v and "WaiverLeakAndPaths.java" in v]
+            # All 3 unwaived broad catches (chainedLeak + innerBodyLeak Exception + innerBodyLeak Throwable) caught!
+            self.assertEqual(len(broad_hits), 3, viols)
+            # Only p1 (/Users/dev/file) and p2 (c:\\temp\\file.txt) caught; line-waived fixture path NOT flagged
+            self.assertEqual(len(path_hits), 2, viols)
 
 
 if __name__ == "__main__":

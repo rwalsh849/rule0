@@ -1320,8 +1320,10 @@ def build_adoption_advice(
                         "suggestion": "Add `test_audit` (`max_total_seconds`, `max_test_seconds`, or `baseline_path`) to `.agents/rule0.json` and run `rule0-test-audit` (`--run-unittest` or polyglot `--junit-xml`) with `--check-static` in CI.",
                     }
                 )
-    if cfg.test_audit.mutation_workers == 1 and (
-        test_file_count >= 5
+    non_java_test_file_count = test_file_count - java_test_file_count
+    is_java_only_tests = java_test_file_count > 0 and non_java_test_file_count == 0
+    if cfg.test_audit.mutation_workers == 1 and not is_java_only_tests and (
+        non_java_test_file_count >= 5
         or cfg.test_audit.max_total_seconds is not None
         or cfg.test_audit.max_test_seconds is not None
     ):
@@ -1331,7 +1333,7 @@ def build_adoption_advice(
                 "level": 1,
                 "reason": (
                     f"Diff micro-mutation testing is configured for serial execution (`test_audit.mutation_workers=1`, "
-                    f"{test_file_count} test file(s) discovered)."
+                    f"{non_java_test_file_count} test file(s) discovered)."
                 ),
                 "suggestion": "Set `test_audit.mutation_workers: 4` in `.agents/rule0.json` (or pass `--mutation-workers 4`) to parallelize diff micro-mutation checks.",
             }

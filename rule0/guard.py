@@ -81,6 +81,7 @@ from rule0._guard_issue_claim import (
 )
 from rule0._guard_java import (
     audit_diff_java_guard,
+    has_java_header_rule0_ok,
     is_java_guard_enabled,
 )
 from rule0._guard_layer_gravity import (
@@ -394,10 +395,9 @@ def audit_repo_rule0_invariants(
             if not fp.is_file() or not is_under_any_dir(fp, root, r0.strict_src_dirs):
                 continue
             mod_lines = fp.read_text(encoding="utf-8-sig", errors="replace").splitlines()
-            if len(mod_lines) > r0.max_module_lines and not any(
-                RULE0_OK_RE.search(ln)
-                or (rel.endswith(".java") and "//" in ln and bool(re.search(r"//[^\n]*\brule0-ok\s*:\s*\S+", ln, re.IGNORECASE)))
-                for ln in mod_lines[:5]
+            if len(mod_lines) > r0.max_module_lines and not (
+                any(RULE0_OK_RE.search(ln) for ln in mod_lines[:5])
+                or (rel.endswith(".java") and has_java_header_rule0_ok(mod_lines[:5]))
             ):
                 violations.append(
                     f"[ModuleLineBudget] {rel} has {len(mod_lines)} lines (> max_module_lines={r0.max_module_lines})"

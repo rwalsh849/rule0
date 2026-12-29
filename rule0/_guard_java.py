@@ -27,7 +27,7 @@ from rule0._guard_layer_lex import strip_c_style_comments_preserving_lines
 from rule0.config import ProjectConfig, build_canonical_git_diff_cmd
 
 _JAVA_RULE0_OK_RE = re.compile(r"\brule0-ok\s*:\s*\S+", re.IGNORECASE)
-_JAVA_ABS_PATH_RE = re.compile(r"(?i)(?:(?<![A-Za-z0-9_])[A-Z]:(?:\\\\|\\)|/Users/|/home/)")  # rule0-ok: rule0 absolute-path detector regex
+_JAVA_ABS_PATH_RE = re.compile(r"(?:(?<![A-Za-z0-9_])[A-Za-z]:(?:\\\\|\\)|/Users/|/home/)")  # rule0-ok: rule0 absolute-path detector regex
 _JAVA_TRY_RE = re.compile(r"\btry\b")
 _JAVA_CATCH_RE = re.compile(r"\bcatch\s*\(")
 _JAVA_BROAD_TYPES: frozenset[str] = frozenset(
@@ -137,18 +137,79 @@ def _skip_ws(text: str, idx: int) -> int:
     return idx
 
 
-def _has_java_rule0_ok(
+def has_java_header_rule0_ok(header_lines: Sequence[str]) -> bool:
+    """Return True if a real Java `//` or `/* ... */` / `/** ... */` comment in `header_lines` carries `rule0-ok:`."""
+    if not header_lines:
+        return False
+    norm = "\n".join(header_lines)
+    _both, _code, _str, comment_lines = strip_c_style_comments_preserving_lines(norm, is_java=True)
+    return any(_JAVA_RULE0_OK_RE.search(cl) for cl in comment_lines)
+
+
+def _has_java_line_rule0_ok(
     comment_lines: Sequence[str],
+    code_lines: Sequence[str],
     lineno: int,
-    *,
-    end_lineno: Optional[int] = None,
 ) -> bool:
-    """Return True if a real Java comment on `lineno-1`, `lineno`, or within `[lineno, end_lineno]` has `rule0-ok:`."""
-    start_check = max(1, lineno - 1)
-    end_check = min(len(comment_lines), end_lineno if end_lineno is not None else lineno)
-    for ln in range(start_check, end_check + 1):
+    """Return True if a real Java comment on `lineno` or a standalone comment on `lineno - 1` has `rule0-ok:`."""
+    if 1 <= lineno <= len(comment_lines) and _JAVA_RULE0_OK_RE.search(comment_lines[lineno - 1]):
+        return True
+    prev_ln = lineno - 1
+    if (
+        1 <= prev_ln <= len(comment_lines)
+        and prev_ln <= len(code_lines)
+        and code_lines[prev_ln - 1].strip() == ""
+        and _JAVA_RULE0_OK_RE.search(comment_lines[prev_ln - 1])
+    ):
+        return True
+    return False
+
+
+def _has_java_catch_rule0_ok(
+    comment_lines: Sequence[str],
+    code_lines: Sequence[str],
+    *,
+    catch_line: int,
+    catch_col: int,
+    open_brace_line: int,
+    end_lineno: int,
+) -> bool:
+    """Return True only for a scoped `rule0-ok:` comment attached directly to a `catch` clause.
+
+    Honors strictly:
+      1. Inline comment on the `catch (...) {` header line(s) (`catch_line..open_brace_line`).
+      2. Standalone directive comment on `catch_line - 1` ONLY when `catch` begins on its own line
+         (nothing precedes `catch` on `catch_line`, preventing chained `} catch` leaks) AND
+         `code_lines[catch_line - 2].strip() == ""`.
+      3. Pure comment line on the first non-blank line immediately inside `{ ... }`
+         (`code_lines[ln - 1].strip() == ""`), never an unrelated inner code statement.
+    """
+    n_comments = len(comment_lines)
+    n_code = len(code_lines)
+
+    # 1. Inline comment on `catch` header line(s)
+    for ln in range(max(1, catch_line), min(n_comments, open_brace_line) + 1):
         if _JAVA_RULE0_OK_RE.search(comment_lines[ln - 1]):
             return True
+
+    # 2. Standalone directive comment directly above `catch` (not inside a chained prior catch block)
+    if 1 <= catch_line <= n_code and catch_line > 1:
+        prefix_before_catch = code_lines[catch_line - 1][:catch_col]
+        if (
+            prefix_before_catch.strip() == ""
+            and (catch_line - 1) <= n_comments
+            and code_lines[catch_line - 2].strip() == ""
+            and _JAVA_RULE0_OK_RE.search(comment_lines[catch_line - 2])
+        ):
+            return True
+
+    # 3. Pure directive comment as the very first non-blank line inside `{ ... }`
+    for ln in range(open_brace_line + 1, min(n_comments, n_code, end_lineno) + 1):
+        has_code = code_lines[ln - 1].strip() != ""
+        has_comment = comment_lines[ln - 1].strip() != ""
+        if not has_code and not has_comment:
+            continue
+        return (not has_code) and bool(_JAVA_RULE0_OK_RE.search(comment_lines[ln - 1]))
     return False
 
 
@@ -238,11 +299,14 @@ def _parse_catch_clauses(code_text: str) -> List[Dict[str, Any]]:
             continue
         param_decl = code_text[open_paren + 1 : close_paren]
         body = code_text[open_brace + 1 : close_brace]
+        line_start_off = code_text.rfind("\n", 0, m.start()) + 1
         clauses.append(
             {
                 "start": m.start(),
                 "end": close_brace + 1,
                 "line": _line_of(code_text, m.start()),
+                "col": m.start() - line_start_off,
+                "open_brace_line": _line_of(code_text, open_brace),
                 "end_line": _line_of(code_text, close_brace),
                 "header": f"catch ({re.sub(r'\\s+', ' ', param_decl).strip()})",
                 "types": _parse_catch_types(param_decl),
@@ -296,6 +360,7 @@ def scan_java_file(
     _both_text, code_text, str_text, comment_lines = strip_c_style_comments_preserving_lines(
         norm_source, is_java=True
     )
+    code_lines = code_text.split("\n")
 
     silent_swallow: List[Dict[str, Any]] = []
     broad_catch: List[Dict[str, Any]] = []
@@ -305,9 +370,10 @@ def scan_java_file(
     clauses = _parse_catch_clauses(code_text)
     catch_by_start = {int(c["start"]): c for c in clauses}
     handled_catch_starts: Set[int] = set()
+    is_test_file = is_java_test_file(rel)
 
     # Rule 4: Swallowed test assertions in *Test.java / *Tests.java / *IT.java
-    if is_java_test_file(rel):
+    if is_test_file:
         for try_body, chained_catches in _find_try_catch_chains(code_text, catch_by_start):
             has_assert_or_verify = bool(
                 _JAVA_ASSERT_CALL_RE.search(try_body) or _JAVA_ASSERT_KW_RE.search(try_body)
@@ -318,13 +384,23 @@ def scan_java_file(
             for clause in chained_catches:
                 c_start = int(clause["start"])
                 c_line = int(clause["line"])
+                c_col = int(clause["col"])
+                c_open_brace_line = int(clause["open_brace_line"])
                 c_end_line = int(clause["end_line"])
                 c_body = str(clause["body"])
                 c_types = set(clause["types"])
-                if _has_java_rule0_ok(comment_lines, c_line, end_lineno=c_end_line):
+                if _has_java_catch_rule0_ok(
+                    comment_lines,
+                    code_lines,
+                    catch_line=c_line,
+                    catch_col=c_col,
+                    open_brace_line=c_open_brace_line,
+                    end_lineno=c_end_line,
+                ):
                     handled_catch_starts.add(c_start)
                     continue
                 if _body_has_unconditional_throw(c_body) or _body_has_unconditional_fail(c_body):
+                    handled_catch_starts.add(c_start)
                     continue
                 catches_assertion_or_broad = bool(c_types & _JAVA_ASSERTION_CATCH_TYPES)
                 catch_has_assertion = bool(
@@ -334,7 +410,7 @@ def scan_java_file(
                 #  - catch catches AssertionError/Error/Throwable/Exception around assertions/fail(), OR
                 #  - try contains assert*/verify(...) and catch silently masks without asserting/rethrowing.
                 # Preserve classic JUnit 4 expected-exception pattern:
-                #  `try { doBad(); fail("expected"); } catch (SpecificException e) { assert...; }`
+                #  `try { doBad(); fail("expected"); } catch (SpecificException e) { ... }`
                 if catches_assertion_or_broad or (has_assert_or_verify and not catch_has_assertion):
                     handled_catch_starts.add(c_start)
                     swallowed_assertions.append(
@@ -345,6 +421,8 @@ def scan_java_file(
                             "handler": str(clause["header"]),
                         }
                     )
+                elif has_fail and not catches_assertion_or_broad:
+                    handled_catch_starts.add(c_start)
 
     if not test_assertions_only:
         # Rules 1 & 2: Swallowed exceptions & broad Exception/Throwable catches
@@ -353,10 +431,19 @@ def scan_java_file(
             if c_start in handled_catch_starts:
                 continue
             c_line = int(clause["line"])
+            c_col = int(clause["col"])
+            c_open_brace_line = int(clause["open_brace_line"])
             c_end_line = int(clause["end_line"])
             c_body = str(clause["body"])
             c_types = set(clause["types"])
-            if _has_java_rule0_ok(comment_lines, c_line, end_lineno=c_end_line):
+            if _has_java_catch_rule0_ok(
+                comment_lines,
+                code_lines,
+                catch_line=c_line,
+                catch_col=c_col,
+                open_brace_line=c_open_brace_line,
+                end_lineno=c_end_line,
+            ):
                 continue
 
             swallow_kind = _is_empty_or_print_stack_trace_only(c_body)
@@ -373,7 +460,10 @@ def scan_java_file(
                 continue
 
             if c_types & _JAVA_BROAD_TYPES:
-                if not _body_has_unconditional_throw(c_body):
+                escalates = _body_has_unconditional_throw(c_body) or (
+                    is_test_file and _body_has_unconditional_fail(c_body)
+                )
+                if not escalates:
                     broad_catch.append(
                         {
                             "file": rel,
@@ -392,7 +482,7 @@ def scan_java_file(
                 m_path = _JAVA_ABS_PATH_RE.search(sln)
                 if not m_path:
                     continue
-                if _has_java_rule0_ok(comment_lines, lineno):
+                if _has_java_line_rule0_ok(comment_lines, code_lines, lineno):
                     continue
                 snippet = sln.strip()
                 if len(snippet) > 80:
