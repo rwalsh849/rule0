@@ -19,7 +19,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from rule0 import cli, guard, review_pack, test_audit
+from rule0 import cli, guard, review_pack, scorecard, test_audit
 from rule0._guard_friction import (
     HUMAN_DIAGNOSTIC_NOTE,
     build_friction_report,
@@ -29,6 +29,7 @@ from rule0._guard_friction import (
 from rule0.config import (
     ConfigError,
     FRICTION_LOG_FILENAME,
+    VALID_FRICTION_SOURCES,
     VALID_FRICTION_TOOLS,
     load_config,
     record_friction_event,
@@ -799,6 +800,102 @@ class TestFrictionReportingAndThrashAdvisory(unittest.TestCase):
             self.assertEqual(entries[0]["tool"], "test_audit")
             self.assertEqual(entries[0]["outcome"], "advisory")
             self.assertIn("TestCaseBudgetExceeded", entries[0]["codes"])
+
+    def test_record_cold_audit_friction_source_and_scorecard_counting(self) -> None:
+        self.assertIn("cold_audit", VALID_FRICTION_SOURCES)
+        self.assertIn("cold_audit", VALID_FRICTION_TOOLS)
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp).resolve()
+            _init_git_repo(repo, branch="main")
+            _write_config(repo, friction_telemetry=True)
+            (repo / "src").mkdir()
+            (repo / "src" / "app.py").write_text("VALUE = 1\n", encoding="utf-8")
+            _git(repo, "add", "-A")
+            _git(repo, "commit", "-m", "base")
+            _git(repo, "checkout", "-b", "feat/cold-audit-369")
+            (repo / "src" / "app.py").write_text("VALUE = 2\n", encoding="utf-8")
+            _git(repo, "add", "-A")
+            _git(repo, "commit", "-m", "feat: update value")
+
+            att_pass = repo / ".git" / "cold_audit_pass.json"
+            att_fail = repo / ".git" / "cold_audit_fail.json"
+            with mock.patch.dict(os.environ, _clean_env(), clear=False):
+                # Positive: 0 findings exits 0 and writes valid cold_audit pass event
+                out_pass = io.StringIO()
+                err_pass = io.StringIO()
+                with redirect_stdout(out_pass), redirect_stderr(err_pass):
+                    rc_pass = review_pack.main(
+                        [
+                            "--repo-root",
+                            str(repo),
+                            "--base-ref",
+                            "main",
+                            "--record-cold-audit",
+                            str(att_pass),
+                            "--p0-findings",
+                            "0",
+                            "--p1-findings",
+                            "0",
+                            "--json",
+                        ]
+                    )
+                self.assertEqual(rc_pass, 0, f"stdout={out_pass.getvalue()} stderr={err_pass.getvalue()}")
+                pass_payload = json.loads(out_pass.getvalue())
+                self.assertTrue(pass_payload["ok"])
+                self.assertTrue(att_pass.is_file())
+
+                # Findings > 0: seals attestation, logs fail event with ColdAuditP0/P1, exits 1 (not ValueError)
+                out_fail = io.StringIO()
+                err_fail = io.StringIO()
+                with redirect_stdout(out_fail), redirect_stderr(err_fail):
+                    rc_fail = review_pack.main(
+                        [
+                            "--repo-root",
+                            str(repo),
+                            "--base-ref",
+                            "main",
+                            "--record-cold-audit",
+                            str(att_fail),
+                            "--p0-findings",
+                            "1",
+                            "--p1-findings",
+                            "2",
+                            "--json",
+                        ]
+                    )
+                self.assertEqual(rc_fail, 1)
+                fail_payload = json.loads(out_fail.getvalue())
+                self.assertTrue(fail_payload["ok"])
+                self.assertNotIn("error", fail_payload)
+                self.assertTrue(att_fail.is_file())
+
+                log_path = resolve_friction_log_path(repo)
+                self.assertIsNotNone(log_path)
+                assert log_path is not None
+                entries = [json.loads(ln) for ln in log_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+                self.assertEqual(len(entries), 2)
+                self.assertEqual(entries[0]["source"], "cold_audit")
+                self.assertEqual(entries[0]["tool"], "cold_audit")
+                self.assertEqual(entries[0]["outcome"], "pass")
+                self.assertEqual(entries[0]["codes"], {})
+                self.assertEqual(entries[1]["source"], "cold_audit")
+                self.assertEqual(entries[1]["tool"], "cold_audit")
+                self.assertEqual(entries[1]["outcome"], "fail")
+                self.assertEqual(entries[1]["codes"], {"ColdAuditP0": 1, "ColdAuditP1": 2})
+
+                f_report = build_friction_report(repo)
+                self.assertEqual(f_report["stage_breakdown"]["s3_cold_audit_catches"], 1)
+
+                sc_report = scorecard.build_scorecard(repo, window_days=30, offline=True, plugins=())
+                self.assertEqual(sc_report["fault_slippage"]["s3_breakdown"]["cold_audit_catches"], 1)
+                self.assertGreaterEqual(sc_report["fault_slippage"]["s3_pre_main_catches"], 1)
+
+                # Negative: invalid source and invalid tool remain rejected fail-closed
+                cfg = load_config(repo)
+                with self.assertRaises(ValueError):
+                    record_friction_event(repo, source="not_a_source", tool="cold_audit", outcome="pass", config=cfg)
+                with self.assertRaises(ValueError):
+                    record_friction_event(repo, source="cold_audit", tool="not_a_tool", outcome="pass", config=cfg)
 
 
 if __name__ == "__main__":

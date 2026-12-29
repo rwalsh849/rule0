@@ -151,8 +151,8 @@ Evaluated in strict sequence; first violation denies immediately:
 - **Append-Only Log (`<common_gitdir>/rule0_friction.jsonl`):** Written with mode `0600` as compact ASCII JSONL outside the working tree (never tracked by Git). Each record is a closed JSON object with keys:
   - `ts`: ISO-8601 UTC timestamp (`...Z`).
   - `branch`: Git branch name (truncated to 128 chars; `"unknown"` fallback).
-  - `source`: `"pre_tool_use"` | `"stop"` | `"pre_commit"` | `"pre_push"` | `"ci"` | `"manual"`.
-  - `tool`: `"guard"` | `"spec"` | `"test_audit"` | `"review_pack"`.
+  - `source`: `"pre_tool_use"` | `"stop"` | `"pre_commit"` | `"pre_push"` | `"ci"` | `"manual"` | `"cold_audit"`.
+  - `tool`: `"guard"` | `"spec"` | `"test_audit"` | `"review_pack"` | `"cold_audit"`.
   - `outcome`: `"pass"` | `"block"` | `"fail"`.
   - `codes`: mapping of sanitized `[RuleCode]` identifiers (`"unspecified"` fallback) to positive integer counts (never raw commands, paths, diffs, or secrets).
   - `model` *(optional)*: trimmed `RULE0_MODEL` tag (up to 128 chars; omitted when unset/blank).

@@ -283,6 +283,7 @@ from rule0._cli_harnesses import (
     check_harnesses_preflight as _check_harnesses_preflight,
     check_hooks_preflight as _check_hooks_preflight,
     detect_harnesses as detect_harnesses,
+    is_rule0_managed_hook as _is_rule0_managed_hook,
     parse_harness_arg as _parse_harness_arg,
     render_managed_hook as _render_managed_hook,  # noqa: F401
     write_managed_hooks as _write_managed_hooks,
@@ -667,6 +668,9 @@ def _run_sync(args: argparse.Namespace) -> int:
     if not root.is_dir():
         print(f"ERROR: Target repository root does not exist: {root}", file=sys.stderr)
         return 2
+    if args.install_hooks and args.skip_hooks:
+        print("ERROR: --install-hooks and --skip-hooks are mutually exclusive.", file=sys.stderr)
+        return 2
 
     prior_version = read_recorded_repo_version(root)
 
@@ -690,6 +694,15 @@ def _run_sync(args: argparse.Namespace) -> int:
     if harness_err is not None:
         print(f"ERROR: {harness_err}", file=sys.stderr)
         return 1
+
+    hooks_dir: Optional[Path] = None
+    hook_notes: List[str] = []
+    if not args.skip_hooks:
+        preflight_mode = "init" if args.install_hooks else "sync"
+        hooks_dir, hook_notes, hook_err = _check_hooks_preflight(root, mode=preflight_mode)
+        if hook_err is not None:
+            print(f"ERROR: {hook_err}", file=sys.stderr)
+            return 1
 
     upgrade_notes_result: Optional[Dict[str, Any]] = None
     if args.show_upgrade_notes:
@@ -728,15 +741,29 @@ def _run_sync(args: argparse.Namespace) -> int:
         print(f"ERROR: Failed syncing assets: {exc}", file=sys.stderr)
         return 1
 
+    installed_hooks: List[str] = []
     refreshed_hooks: List[str] = []
-    hook_notes: List[str] = []
-    if not args.skip_hooks:
-        hooks_dir, hook_notes, hook_err = _check_hooks_preflight(root, mode="sync")
-        if hook_err is not None:
-            print(f"ERROR: {hook_err}", file=sys.stderr)
-            return 1
-        if hooks_dir is not None and not args.dry_run:
-            refreshed_hooks = _write_managed_hooks(hooks_dir, only_existing_managed=True)
+    if hooks_dir is not None:
+        existing_managed = {
+            hook_name
+            for hook_name in ("pre-commit", "pre-push")
+            if _is_rule0_managed_hook(hooks_dir / hook_name)
+        }
+        if args.dry_run:
+            if args.install_hooks:
+                installed_hooks = [
+                    hook_name for hook_name in ("pre-commit", "pre-push") if hook_name not in existing_managed
+                ]
+                refreshed_hooks = [
+                    hook_name for hook_name in ("pre-commit", "pre-push") if hook_name in existing_managed
+                ]
+        else:
+            written_hooks = _write_managed_hooks(hooks_dir, only_existing_managed=not args.install_hooks)
+            if args.install_hooks:
+                installed_hooks = [hook_name for hook_name in written_hooks if hook_name not in existing_managed]
+                refreshed_hooks = [hook_name for hook_name in written_hooks if hook_name in existing_managed]
+            else:
+                refreshed_hooks = written_hooks
 
     harness_files: List[str] = []
     harness_notes: List[str] = []
@@ -764,6 +791,7 @@ def _run_sync(args: argparse.Namespace) -> int:
         "harnesses": effective_harnesses,
         "harness_files": harness_files,
         "harness_notes": harness_notes,
+        "installed_hooks": installed_hooks,
         "refreshed_hooks": refreshed_hooks,
         "hook_notes": hook_notes,
     }
@@ -780,8 +808,12 @@ def _run_sync(args: argparse.Namespace) -> int:
         )
         if harness_files:
             print(f"Refreshed harness adapters ({', '.join(effective_harnesses)}): {', '.join(harness_files)}")
+        if installed_hooks:
+            install_verb = "Would install" if args.dry_run else "Installed"
+            print(f"{install_verb} rule0-managed Git hooks: {', '.join(installed_hooks)}")
         if refreshed_hooks:
-            print(f"Refreshed rule0-managed Git hooks: {', '.join(refreshed_hooks)}")
+            refresh_verb = "Would refresh" if args.dry_run else "Refreshed"
+            print(f"{refresh_verb} rule0-managed Git hooks: {', '.join(refreshed_hooks)}")
         for note in [*harness_notes, *hook_notes]:
             print(f"NOTE: {note}")
         if upgrade_notes_result is not None:
@@ -957,6 +989,11 @@ def build_parser() -> argparse.ArgumentParser:
             "Optional override harness adapter(s): auto, none, or comma-separated/repeatable "
             "values from {claude,cursor,codex,antigravity} (defaults to `.agents/rule0/MANIFEST.json`)"
         ),
+    )
+    sync_parser.add_argument(
+        "--install-hooks",
+        action="store_true",
+        help="Install missing rule0-managed Git hooks (`pre-commit`, `pre-push`) with fail-closed preflight without touching `.agents/rule0.json`",
     )
     sync_parser.add_argument("--skip-hooks", action="store_true", help="Skip refreshing rule0-managed Git hooks")
     sync_parser.add_argument(

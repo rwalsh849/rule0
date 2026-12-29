@@ -27,6 +27,7 @@ from rule0._guard_ast import (
     DIRECTIVE_RULE0_OK_RE,
     scan_python_file,
 )
+from rule0._guard_java import collect_java_category_findings, is_java_guard_enabled, is_java_test_file
 from rule0.config import DEFAULT_SKIP_DIRS, VALID_RATCHET_CATEGORIES, ProjectConfig, load_config
 from rule0.plugins import PluginLoadError, run_plugin_advise
 
@@ -148,6 +149,9 @@ def _guard_cache_key(cfg: ProjectConfig) -> str:
     ast_mod_path = Path(__file__).with_name("_guard_ast.py")
     if ast_mod_path.is_file():
         h.update(ast_mod_path.read_bytes())
+    java_mod_path = Path(__file__).with_name("_guard_java.py")
+    if java_mod_path.is_file():
+        h.update(java_mod_path.read_bytes())
     cfg_mod_path = Path(__file__).with_name("config.py")
     if cfg_mod_path.is_file():
         h.update(cfg_mod_path.read_bytes())
@@ -338,6 +342,13 @@ def collect_ast_category_findings(
 
     if cache_enabled and (not cache_loaded or next_cache != cached_files):
         _save_ast_cache(cache_path, cache_key, next_cache)
+
+    if is_java_guard_enabled(cfg):
+        java_by_cat, java_scanned_rels = collect_java_category_findings(root, cfg)
+        for cat, items in java_by_cat.items():
+            if cat in by_category:
+                by_category[cat].extend(items)
+        scanned_rels.extend(java_scanned_rels)
 
     return syntax_violations, by_category, scanned_rels
 
@@ -1213,12 +1224,21 @@ def build_adoption_advice(
     # 4. Polyglot extensibility
     polyglot_exts = _find_polyglot_extensions(root, cfg)
     if polyglot_exts and cfg.spec.source_extensions == (".py",) and not r0.extra_check_commands:
+        java_hint = (
+            " For Java projects, you can also enable pure-stdlib `rule0.check_java_guard: true`."
+            if ".java" in polyglot_exts and not r0.check_java_guard
+            else ""
+        )
         recommendations.append(
             {
                 "id": "polyglot_extensibility",
                 "level": 1,
                 "reason": f"Non-Python source file(s) detected ({polyglot_exts}) with default Python-only settings.",
-                "suggestion": "Wire native linters via `rule0.extra_check_commands` (e.g. `[\"npx\", \"tsc\", \"--noEmit\"]`, `[\"golangci-lint\", \"run\"]`, `[\"cargo\", \"clippy\"]`) and optionally set `spec.source_extensions`.",
+                "suggestion": (
+                    "Wire native linters via `rule0.extra_check_commands` "
+                    "(e.g. `[\"npx\", \"tsc\", \"--noEmit\"]`, `[\"golangci-lint\", \"run\"]`, `[\"cargo\", \"clippy\"]`) "
+                    f"and optionally set `spec.source_extensions`.{java_hint}"
+                ),
                 "extensions": polyglot_exts,
             }
         )
@@ -1238,28 +1258,72 @@ def build_adoption_advice(
 
     # 8. Unit-test timing bloat, inefficiency & diff micro-mutation worker parallelism
     test_file_count = 0
-    for rel_td in cfg.test_audit.test_dirs:
+    java_test_file_count = 0
+    seen_test_files: Set[Path] = set()
+    test_scan_dirs: List[str] = list(cfg.test_audit.test_dirs)
+    for java_td in ("src/test/java", "src/test"):
+        if (root / java_td).is_dir() and java_td not in test_scan_dirs:
+            test_scan_dirs.append(java_td)
+    for rel_td in test_scan_dirs:
         td_path = (root / rel_td).resolve()
-        if not td_path.is_dir():
+        if not td_path.is_dir() or not td_path.is_relative_to(root):
             continue
-        for cur_root, dirs, files in os.walk(td_path):
+        for cur_root, dirs, files in os.walk(td_path, followlinks=False):
             cur_dir = Path(cur_root)
             dirs[:] = sorted(d for d in dirs if d not in skip_dirs and not is_link_or_junction(cur_dir / d))
-            for fname in files:
-                if fname.startswith("test_") or fname.endswith(("_test.py", ".test.ts", ".test.tsx", ".spec.ts", ".spec.tsx", "_test.go")):
+            for fname in sorted(files):
+                fp = (cur_dir / fname).resolve()
+                if fp in seen_test_files or is_link_or_junction(cur_dir / fname):
+                    continue
+                is_java_test = is_java_test_file(fname)
+                is_other_test = fname.startswith("test_") or fname.endswith(
+                    ("_test.py", ".test.ts", ".test.tsx", ".spec.ts", ".spec.tsx", "_test.go")
+                )
+                if is_java_test or is_other_test:
+                    seen_test_files.add(fp)
                     test_file_count += 1
+                    if is_java_test:
+                        java_test_file_count += 1
     if cfg.test_audit.max_total_seconds is None and cfg.test_audit.max_test_seconds is None:
         if test_file_count >= 5:
-            recommendations.append(
-                {
-                    "id": "test_timing_audit",
-                    "level": 1,
-                    "reason": f"{test_file_count} test files detected without configured `test_audit` timing budgets.",
-                    "suggestion": "Add `test_audit` (`max_total_seconds`, `max_test_seconds`, or `baseline_path`) to `.agents/rule0.json` and run `rule0-test-audit` (`--run-unittest` or polyglot `--junit-xml`) with `--check-static` in CI.",
-                }
-            )
-    if cfg.test_audit.mutation_workers == 1 and (
-        test_file_count >= 5
+            if java_test_file_count > 0:
+                junit_hints: List[str] = []
+                has_gradle = (root / "build.gradle").is_file() or (root / "build.gradle.kts").is_file()
+                has_maven = (root / "pom.xml").is_file()
+                if has_gradle or not has_maven:
+                    junit_hints.append("build/test-results/test/TEST-*.xml")
+                if has_maven or not has_gradle:
+                    junit_hints.append("target/surefire-reports/TEST-*.xml")
+                recommendations.append(
+                    {
+                        "id": "test_timing_audit",
+                        "level": 1,
+                        "reason": (
+                            f"{test_file_count} test files detected ({java_test_file_count} Java/JUnit) "
+                            "without configured `test_audit` timing budgets."
+                        ),
+                        "suggestion": (
+                            "Add `test_audit` (`max_total_seconds`, `max_test_seconds`, `junit_xml_paths`, or `baseline_path`) "
+                            "to `.agents/rule0.json` and run `rule0 test-audit --junit-xml` "
+                            "(Gradle: `build/test-results/test/TEST-*.xml`, Maven: `target/surefire-reports/TEST-*.xml`) in CI."
+                        ),
+                        "java_test_file_count": java_test_file_count,
+                        "junit_xml_hints": junit_hints,
+                    }
+                )
+            else:
+                recommendations.append(
+                    {
+                        "id": "test_timing_audit",
+                        "level": 1,
+                        "reason": f"{test_file_count} test files detected without configured `test_audit` timing budgets.",
+                        "suggestion": "Add `test_audit` (`max_total_seconds`, `max_test_seconds`, or `baseline_path`) to `.agents/rule0.json` and run `rule0-test-audit` (`--run-unittest` or polyglot `--junit-xml`) with `--check-static` in CI.",
+                    }
+                )
+    non_java_test_file_count = test_file_count - java_test_file_count
+    is_java_only_tests = java_test_file_count > 0 and non_java_test_file_count == 0
+    if cfg.test_audit.mutation_workers == 1 and not is_java_only_tests and (
+        non_java_test_file_count >= 5
         or cfg.test_audit.max_total_seconds is not None
         or cfg.test_audit.max_test_seconds is not None
     ):
@@ -1269,7 +1333,7 @@ def build_adoption_advice(
                 "level": 1,
                 "reason": (
                     f"Diff micro-mutation testing is configured for serial execution (`test_audit.mutation_workers=1`, "
-                    f"{test_file_count} test file(s) discovered)."
+                    f"{non_java_test_file_count} test file(s) discovered)."
                 ),
                 "suggestion": "Set `test_audit.mutation_workers: 4` in `.agents/rule0.json` (or pass `--mutation-workers 4`) to parallelize diff micro-mutation checks.",
             }

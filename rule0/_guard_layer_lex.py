@@ -1,7 +1,7 @@
 """Comment/docstring lexing and multi-language import extraction for Layer Gravity (`guard_engine`, `#288`).
 
 Pure Python standard library (`0s` startup). Supports Python (AST/tokenize),
-JavaScript/TypeScript, and Rust comment-stripped import extraction and forbidden-spec matching.
+JavaScript/TypeScript, Rust, and Java comment-stripped import extraction and forbidden-spec matching.
 """
 
 from __future__ import annotations
@@ -28,6 +28,13 @@ _JS_IMPORT_PATTERNS: Tuple[re.Pattern[str], ...] = (
 _RUST_USE_RE = re.compile(r"""\b(?:pub(?:\([^)]*\))?\s+)?use\s+([^;]+);""", re.DOTALL)
 _RUST_EXTERN_CRATE_RE = re.compile(r"""\bextern\s+crate\s+([A-Za-z_][A-Za-z0-9_]*)""")
 _RUST_MOD_DECL_RE = re.compile(r"""\b(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;""")
+_JAVA_PACKAGE_RE = re.compile(
+    r"""\bpackage\s+([A-Za-z_$][A-Za-z0-9_$]*(?:\s*\.\s*[A-Za-z_$][A-Za-z0-9_$]*)*)\s*;"""
+)
+_JAVA_IMPORT_RE = re.compile(
+    r"""\bimport\s+(static\s+)?([A-Za-z_$][A-Za-z0-9_$]*(?:\s*\.\s*[A-Za-z_$][A-Za-z0-9_$]*)*(?:\s*\.\s*\*)?)\s*;"""
+)
+_JAVA_TYPE_STEM_RE = re.compile(r"^[A-Z][A-Za-z0-9_$]*$")
 
 
 def _strip_dot_slash(raw: str) -> str:
@@ -120,6 +127,7 @@ def strip_c_style_comments_preserving_lines(
     norm_source: str,
     *,
     is_rust: bool = False,
+    is_java: bool = False,
 ) -> Tuple[str, str, str, List[str]]:
     """Return `(both_text, code_text, str_text, comment_lines)` with exact 1:1 `\\n` line alignment."""
     both_chars: List[str] = []
@@ -145,6 +153,8 @@ def strip_c_style_comments_preserving_lines(
         if in_str:
             if ch == "\n":
                 _emit_newline()
+                if is_java:
+                    in_str = False
                 i += 1
                 continue
             both_chars.append(ch)
@@ -165,6 +175,56 @@ def strip_c_style_comments_preserving_lines(
             if ch == str_ch:
                 in_str = False
             i += 1
+            continue
+
+        # Java 15+ text blocks: """..."""
+        if is_java and ch == '"' and norm_source[i : i + 3] == '"""':
+            for _ in range(3):
+                both_chars.append('"')
+                code_chars.append(" ")
+                str_chars.append('"')
+                comment_chars.append(" ")
+            i += 3
+            while i < n:
+                c = norm_source[i]
+                if c == "\n":
+                    _emit_newline()
+                    i += 1
+                    continue
+                if c == "\\" and i + 1 < n:
+                    esc_nxt = norm_source[i + 1]
+                    both_chars.append(c)
+                    code_chars.append(" ")
+                    str_chars.append(c)
+                    comment_chars.append(" ")
+                    if esc_nxt == "\n":
+                        _emit_newline()
+                    else:
+                        both_chars.append(esc_nxt)
+                        code_chars.append(" ")
+                        str_chars.append(esc_nxt)
+                        comment_chars.append(" ")
+                    i += 2
+                    continue
+                if c == '"' and norm_source[i : i + 3] == '"""':
+                    while i + 3 < n and norm_source[i + 3] == '"':
+                        both_chars.append('"')
+                        code_chars.append(" ")
+                        str_chars.append('"')
+                        comment_chars.append(" ")
+                        i += 1
+                    for _ in range(3):
+                        both_chars.append('"')
+                        code_chars.append(" ")
+                        str_chars.append('"')
+                        comment_chars.append(" ")
+                    i += 3
+                    break
+                both_chars.append(c)
+                code_chars.append(" ")
+                str_chars.append(c)
+                comment_chars.append(" ")
+                i += 1
             continue
 
         # Rust raw strings: r"...", r#"..."#, br#"..."#, cr#"..."#
@@ -222,8 +282,8 @@ def strip_c_style_comments_preserving_lines(
             i += 1
             continue
 
-        # Standard string literals
-        if ch == '"' or (not is_rust and ch in ("'", "`")):
+        # Standard string/char literals (Java: "..." and '...'; JS/TS: "...", '...', `...`; Rust: "...")
+        if ch == '"' or (is_java and ch == "'") or (not is_rust and not is_java and ch in ("'", "`")):
             in_str = True
             str_ch = ch
             both_chars.append(ch)
@@ -284,7 +344,7 @@ def strip_c_style_comments_preserving_lines(
             continue
 
         # JS/TS regex literal /.../flags
-        if not is_rust and ch == "/" and _js_prev_allows_regex(code_chars):
+        if not is_rust and not is_java and ch == "/" and _js_prev_allows_regex(code_chars):
             j = i + 1
             in_class = False
             closed = False
@@ -681,6 +741,178 @@ def extract_rust_imports(
     return found
 
 
+def extract_java_package(code_text: str) -> str:
+    """Return normalized Java `package` declaration (e.g. `'com.acme.api'`) or `''`."""
+    m = _JAVA_PACKAGE_RE.search(code_text)
+    if not m:
+        return ""
+    return re.sub(r"\s+", "", m.group(1))
+
+
+def _infer_java_source_root(rel_posix: str, pkg_name: str) -> str:
+    """Infer repo-relative Java source root prefix (e.g. `'src/main/java'`) from file path & package."""
+    norm_rel = _strip_dot_slash(rel_posix)
+    parent = Path(norm_rel).parent.as_posix()
+    if parent == ".":
+        parent = ""
+    if pkg_name:
+        pkg_dir = pkg_name.replace(".", "/")
+        if parent == pkg_dir:
+            return ""
+        if parent.endswith("/" + pkg_dir):
+            return parent[: -(len(pkg_dir) + 1)]
+    for marker in ("src/main/java", "src/test/java", "src/java"):
+        if parent == marker or parent.startswith(marker + "/"):
+            return marker
+        idx = parent.find("/" + marker + "/")
+        if idx != -1:
+            return parent[: idx + 1 + len(marker)]
+        if parent.endswith("/" + marker):
+            return parent
+    return ""
+
+
+def _resolve_java_import_relpaths(
+    rel_posix: str,
+    imp_target: str,
+    *,
+    is_static: bool,
+    pkg_name: str,
+) -> Tuple[str, ...]:
+    clean = re.sub(r"\s+", "", imp_target).strip()
+    if not clean:
+        return ()
+    is_wildcard = clean.endswith(".*")
+    base_spec = clean[:-2] if is_wildcard else clean
+    parts = [p for p in base_spec.split(".") if p]
+    if not parts:
+        return ()
+
+    java_src_root = _infer_java_source_root(rel_posix, pkg_name)
+    prefixes: Tuple[str, ...] = (java_src_root, "") if java_src_root else ("",)
+
+    cands: List[str] = []
+
+    def _add_rel(subpath: str) -> None:
+        for pref in prefixes:
+            full = f"{pref}/{subpath}" if pref else subpath
+            if full not in cands:
+                cands.append(full)
+
+    joined = "/".join(parts)
+    if is_wildcard:
+        # Wildcard package import (`import com.acme.db.*;`) or static wildcard (`import static com.acme.db.Repo.*;`)
+        _add_rel(f"{joined}/*.java")
+        if is_static:
+            _add_rel(f"{joined}.java")
+            if len(parts) >= 2:
+                _add_rel(f"{'/'.join(parts[:-1])}.java")
+    else:
+        _add_rel(f"{joined}.java")
+        # Static member import (`import static com.acme.db.Repo.find;`) or nested class (`Outer.Inner`)
+        if len(parts) >= 2:
+            _add_rel(f"{'/'.join(parts[:-1])}.java")
+        if is_static and len(parts) >= 3:
+            _add_rel(f"{'/'.join(parts[:-2])}.java")
+
+    return tuple(cands)
+
+
+def extract_java_imports(
+    code_text: str,
+    rel_posix: str,
+    *,
+    file_path: Optional[Path] = None,
+    sibling_names: Optional[Sequence[str]] = None,
+) -> List[Tuple[int, str, Tuple[str, ...]]]:
+    """Extract Java `import [static] <fqcn|pkg.*>;` and intra-package sibling class references."""
+    found: List[Tuple[int, str, Tuple[str, ...]]] = []
+    seen: Set[Tuple[int, str]] = set()
+    pkg_name = extract_java_package(code_text)
+
+    # Track statement spans (`package ...;`, `import ...;`) and shadowed simple names imported from other packages
+    header_spans: List[Tuple[int, int]] = []
+    pkg_m = _JAVA_PACKAGE_RE.search(code_text)
+    if pkg_m:
+        header_spans.append((pkg_m.start(), pkg_m.end()))
+
+    shadowed_simple_names: Set[str] = set()
+    for m in _JAVA_IMPORT_RE.finditer(code_text):
+        header_spans.append((m.start(), m.end()))
+        is_static = bool(m.group(1))
+        target = re.sub(r"\s+", "", m.group(2)).strip()
+        if not target:
+            continue
+        ln = code_text.count("\n", 0, m.start(2)) + 1
+        cands = _resolve_java_import_relpaths(rel_posix, target, is_static=is_static, pkg_name=pkg_name)
+        if (ln, target) not in seen:
+            seen.add((ln, target))
+            found.append((ln, target, cands))
+        if not is_static and not target.endswith(".*") and "." in target:
+            imp_pkg, imp_simple = target.rsplit(".", 1)
+            if imp_pkg != pkg_name:
+                shadowed_simple_names.add(imp_simple)
+
+    # Resolve intra-package sibling Java class references (same directory, no import required in Java)
+    sibs: List[str] = []
+    if sibling_names is not None:
+        for raw_s in sibling_names:
+            s = str(raw_s).strip()
+            if _JAVA_TYPE_STEM_RE.match(s) and s not in shadowed_simple_names:
+                sibs.append(s)
+    elif file_path is not None and file_path.parent.is_dir():
+        own_name = file_path.name
+        try:
+            entries = sorted(file_path.parent.iterdir(), key=lambda p: p.name)
+        except OSError:
+            entries = []
+        for entry in entries:
+            if entry.name == own_name or entry.suffix != ".java" or entry.is_symlink() or not entry.is_file():
+                continue
+            stem = entry.stem
+            if _JAVA_TYPE_STEM_RE.match(stem) and stem not in shadowed_simple_names:
+                sibs.append(stem)
+
+    if sibs:
+        parent_rel = Path(_strip_dot_slash(rel_posix)).parent.as_posix()
+        pkg_dir = pkg_name.replace(".", "/") if pkg_name else ""
+        sib_pat = re.compile(r"\b(" + "|".join(re.escape(s) for s in sorted(set(sibs), key=lambda x: (-len(x), x))) + r")\b")
+        for m in sib_pat.finditer(code_text):
+            start_off = m.start(1)
+            if any(h0 <= start_off < h1 for h0, h1 in header_spans):
+                continue
+            # Skip member accesses like `obj.Sibling` or foreign FQCNs `other.pkg.Sibling`,
+            # while allowing own-package FQCNs `<pkg_name>.Sibling`.
+            k = start_off - 1
+            while k >= 0 and code_text[k] in (" ", "\t"):
+                k -= 1
+            if k >= 0 and code_text[k] == ".":
+                if not pkg_name:
+                    continue
+                prefix_slice = re.sub(r"\s+", "", code_text[max(0, k - len(pkg_name) - 16) : k])
+                if not (prefix_slice == pkg_name or prefix_slice.endswith(pkg_name)):
+                    continue
+                # Ensure package prefix itself isn't part of a longer identifier (e.g. `mycom.acme`)
+                if len(prefix_slice) > len(pkg_name):
+                    prev_c = prefix_slice[-(len(pkg_name) + 1)]
+                    if prev_c.isalnum() or prev_c in ("_", "$", "."):
+                        continue
+            sib_name = m.group(1)
+            ln = code_text.count("\n", 0, start_off) + 1
+            imp_display = f"{pkg_name}.{sib_name}" if pkg_name else sib_name
+            sib_rel = f"{parent_rel}/{sib_name}.java" if parent_rel and parent_rel != "." else f"{sib_name}.java"
+            cands_list: List[str] = [sib_rel]
+            if pkg_dir:
+                bare_sib = f"{pkg_dir}/{sib_name}.java"
+                if bare_sib not in cands_list:
+                    cands_list.append(bare_sib)
+            if (ln, imp_display) not in seen:
+                seen.add((ln, imp_display))
+                found.append((ln, imp_display, tuple(cands_list)))
+
+    return found
+
+
 def import_matches_forbidden_spec(
     imp_name: str,
     candidate_relpaths: Sequence[str],
@@ -721,7 +953,7 @@ def import_matches_forbidden_spec(
             else:
                 expanded_cands.append(c[len(sr) + 1 :])
 
-    if "/" in norm_spec or "*" in norm_spec or norm_spec.endswith((".py", ".js", ".ts", ".tsx", ".mjs", ".cjs", ".rs")):
+    if "/" in norm_spec or "*" in norm_spec or norm_spec.endswith((".py", ".js", ".ts", ".tsx", ".mjs", ".cjs", ".rs", ".java")):
         for cand in expanded_cands:
             if match_layer_glob(cand, norm_spec):
                 return True
@@ -742,6 +974,7 @@ def import_matches_forbidden_spec(
                     f"{spec_path}.cjs",
                     f"{spec_path}.rs",
                     f"{spec_path}/mod.rs",
+                    f"{spec_path}.java",
                 )
             ):
                 return True

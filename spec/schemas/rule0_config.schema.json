@@ -159,6 +159,11 @@
           "default": false,
           "description": "Opt-in strictly non-blocking read-tool PreToolUse observation seam for Rule0Plugin extensions (e.g., SDID read-before-spec telemetry; #310)."
         },
+        "check_java_guard": {
+          "type": "boolean",
+          "default": false,
+          "description": "Opt-in pure-stdlib Java Rule 0 guard checks (swallowed exceptions, broad Exception/Throwable catches, hardcoded OS paths in strict_src_dirs, and swallowed test assertions in *Test.java/*Tests.java; also auto-activated when '.java' is in spec.source_extensions; #360)."
+        },
         "layer_gravity": {
           "type": ["object", "null"],
           "additionalProperties": false,
