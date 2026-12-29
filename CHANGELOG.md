@@ -2,6 +2,25 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
+## 2.3.12 (2026-12-29)
+
+Drop-in patch release adding opt-in tarball bundle and `pyproject.toml` wheel import-closure guards (`rule0.bundle_manifests` and `rule0.check_package_import_closure`, `#364`, PR #365), fixing AST inline-vocabulary detection for `BinOp` (`|` / `+`), `.union()`, `Starred` unpacking, and multi-line `--check-diff` edits (`#362`, PR #363), streamlining cold-audit & `ssc` skill workflows, and bumping `DEFAULT_POWERUSER_REF` to `v0.2.11`.
+
+### Added & Fixed
+- **Opt-In Bundle & Package Import-Closure Guards (`rule0/_guard_bundle_closure.py`, `rule0/_config_models.py`, `rule0/config.py`, `rule0/guard.py`, `spec/schemas/rule0_config.schema.json`, `spec/capabilities/{CAP-001,CAP-002}.md`, `tests/test_bundle_closure.py` — PR #365, closes #364):**
+  - Added pure-stdlib `rule0/_guard_bundle_closure.py` supporting `rule0.bundle_manifests` (`[BundleImportClosure]` verifying every top-level local import transitively reachable from declared tarball/upload bundle manifests is included in the bundle or `empty_inits`) and `rule0.check_package_import_closure: true` (`[PackageImportClosure]` verifying every top-level import reachable from `pyproject.toml` packaged modules is shipped in the wheel).
+  - Strictly opt-in (`bundle_manifests: []`, `check_package_import_closure: false` by default) with zero impact on existing repositories until enabled.
+- **Inline-Vocabulary AST Coverage & Multi-Line Diff Guard (`rule0/_guard_ast.py`, `rule0/guard.py`, `skills/rule0-diff-audit/SKILL.md`, `skills/session-shutdown-check/SKILL.md`, `standards/LOOKING_FOR_TROUBLE.md`, `CHANGELOG.md`, `tests/test_guard.py` — PR #363, closes #362):**
+  - Extended `_guard_ast.py` inline-vocabulary extraction to resolve `BinOp` (`|` / `+`), `.union()` / `.update()`, `Starred` unpacking, and full multi-line `end_line` spans so `--check-diff` catches newly grown inline vocabularies when any line of a multi-line constant is touched.
+  - Updated `rule0-diff-audit`, `session-shutdown-check`, and `LOOKING_FOR_TROUBLE.md` workflows to pair parallel PR CI with warm-worker Cold-Audit fix loops and evidence-backed advisory rollover, and scrubbed legacy consumer references from `CHANGELOG.md`.
+- **Companion Workflow Pin (`enforcement/github-actions/rule0-issue-lifecycle.yml`):**
+  - Bumped `DEFAULT_POWERUSER_REF` from `v0.2.10` to `v0.2.11`.
+
+### Upgrade Notes
+- **Drop-in patch release (`2.3.11` → `2.3.12`):** Zero breaking CLI, config, or Python public API changes (`rule0.bundle_manifests` and `rule0.check_package_import_closure` are opt-in and disabled by default).
+- **Recommended adoption:** Enable `rule0.check_package_import_closure: true` in `.agents/rule0.json` for Python packages built from `pyproject.toml`, and configure `rule0.bundle_manifests` for repositories that assemble tarball/worker code bundles.
+- **Recommended companion trio:** `pip install -U "rule0==2.3.12" "rule0-sdid==0.14.2" "rule0-poweruser==0.2.11" && rule0 sync --repo-root . --show-upgrade-notes` (or `git -C .rule0 fetch --tags && git -C .rule0 checkout v2.3.12`).
+
 ## 2.3.11 (2026-12-28)
 
 Drop-in patch release introducing Error-to-Error-Class Generalization (`RULE0.md`), opt-in private packaging & PyPI publish guards (`DEC-024`, `#356`, PR #357, PR #358) with publish-guard hardening (`#359`), and the §7 Multi-Repo & Abstract/Concrete LFT Sweep Taxonomy (`standards/LOOKING_FOR_TROUBLE.md`, PR #359).

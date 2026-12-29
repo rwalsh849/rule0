@@ -20,7 +20,7 @@
 #       uses: ./.github/workflows/rule0-review-pack.yml
 #       with:
 #         rule0_path: "" # Set ".rule0" if using the git submodule
-#         rule0_ref: "v2.3.11"
+#         rule0_ref: "v2.3.12"
 #
 # Or copy this file directly to `.github/workflows/rule0-review-pack.yml` and
 # uncomment the `pull_request:` trigger below if you prefer a standalone workflow.
@@ -39,7 +39,7 @@ on:
       rule0_ref:
         description: "Pinned rule0 git tag or commit SHA to install via pip when no submodule is present"
         required: false
-        default: "v2.3.11"
+        default: "v2.3.12"
         type: string
       python_version:
         description: "Python version (>= 3.12)"
@@ -107,7 +107,7 @@ jobs:
           COMMENT_PR: ${{ inputs.comment_pr }}
         run: |
           set -euo pipefail
-          RULE0_REF="${RULE0_REF:-v2.3.11}"
+          RULE0_REF="${RULE0_REF:-v2.3.12}"
           if [ "${RULE0_DIR_IS_SET:-false}" != "true" ] && [ -z "${RULE0_DIR:-}" ]; then
             if [ -e ".rule0" ] || { [ -f .gitmodules ] && git config -f .gitmodules --get-regexp '^submodule\..*\.path$' 2>/dev/null | awk '{print $2}' | grep -Fxq -- ".rule0"; }; then
               RULE0_DIR=".rule0"
