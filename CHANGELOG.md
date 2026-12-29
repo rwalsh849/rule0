@@ -2,6 +2,22 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
+## 2.3.13 (2026-12-29)
+
+Drop-in patch release adding Stage 3 (`s3_pre_main_catches`) to `rule0 scorecard`, fail-closed `S5` observability (`unmeasured | tag_heuristic_only | instrumented`) with typed `ScorecardConfig` and generalized `rule0 record-incident` CLI (`.agents/prod_incidents.jsonl`), `RELEASE_AND_DEPLOY.md` §9, upper-bounded `--as-of-utc` friction windowing, and `S0`/`S1` `tool == "spec"` deduplication (`#366`, PR #367), and bumping `DEFAULT_POWERUSER_REF` to `v0.2.12`.
+
+### Added & Fixed
+- **S3 Pre-`main` Stage, Fail-Closed S5 Observability, `rule0 record-incident` & S0/S1 Dedup (`rule0/scorecard.py`, `rule0/_guard_friction.py`, `rule0/review_pack.py`, `rule0/_config_models.py`, `rule0/config.py`, `rule0/cli.py`, `spec/schemas/rule0_config.schema.json`, `standards/RELEASE_AND_DEPLOY.md`, `spec/capabilities/{CAP-001,CAP-002,CAP-008}.md`, `tests/test_scorecard.py` — PR #367, closes #366):**
+  - Partitioned friction log failures cleanly into `s0_spec_friction_failures` (`tool == "spec"`, fallback-only when no plugin already reports `s0_design_catches`), `s1_local_hook_blocks` (`s1_breakdown`), and `s3_pre_main_catches` (`review_pack`, `cold_audit`, `train`, plus GraphQL PR `CHANGES_REQUESTED`), and added `--as-of-utc` with upper-bounded friction windowing.
+  - Added typed `ScorecardConfig` (`scorecard.prod_escape_labels`, `scorecard.deploy_tag_pattern`, `scorecard.incident_log_path` default `".agents/prod_incidents.jsonl"`), fail-closed `s5_observability` (returning `s5_prod_release_escapes: null` when unmeasured rather than a false `0`), fix-only rapid hotfix tag classification, generalized `rule0 record-incident` CLI, and `standards/RELEASE_AND_DEPLOY.md` §9.
+- **Companion Workflow Pin (`enforcement/github-actions/rule0-issue-lifecycle.yml`):**
+  - Bumped `DEFAULT_POWERUSER_REF` from `v0.2.11` to `v0.2.12`.
+
+### Upgrade Notes
+- **Drop-in patch release (`2.3.12` → `2.3.13`):** Zero breaking CLI, config, or Python public API changes (`scorecard` config section is opt-in and `.agents/prod_incidents.jsonl` is inactive until created).
+- **Recommended adoption:** Create the `escape:prod` GitHub label and wire deployment rollback paths to `rule0 record-incident --kind deploy_rollback ...` so `rule0 scorecard` tracks S5 escapes fail-closed rather than reporting `unmeasured`.
+- **Recommended companion trio:** `pip install -U "rule0==2.3.13" "rule0-sdid==0.14.3" "rule0-poweruser==0.2.12" && rule0 sync --repo-root . --show-upgrade-notes` (or `git -C .rule0 fetch --tags && git -C .rule0 checkout v2.3.13`).
+
 ## 2.3.12 (2026-12-29)
 
 Drop-in patch release adding opt-in tarball bundle and `pyproject.toml` wheel import-closure guards (`rule0.bundle_manifests` and `rule0.check_package_import_closure`, `#364`, PR #365), fixing AST inline-vocabulary detection for `BinOp` (`|` / `+`), `.union()`, `Starred` unpacking, and multi-line `--check-diff` edits (`#362`, PR #363), streamlining cold-audit & `ssc` skill workflows, and bumping `DEFAULT_POWERUSER_REF` to `v0.2.11`.
