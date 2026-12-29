@@ -56,7 +56,7 @@ Most real defects are first discovered *outside* `looking-for-trouble` (producti
 | **4. Upstream `rule0`** | `rwalsh849/rule0` | Failure class is stack-agnostic and benefits every consumer repository. *(Never edit files inside `.rule0/` from a consumer repo; flag it once in `Follow-ups / Unlogged Discoveries:` as an optional upstream PR/issue candidate referencing `.rule0/CONTRIBUTING.md`.)* |
 
 ### Automatic Feedback Triggers
-1. **`rule0-diff-audit` (PR fix time):** When auditing a PR that fixes a `P0`/`P1` or recurring bug, verify whether the failure class should be promoted to `rule0_repo_checks.py` or `DOMAIN_PROBES.md`.
+1. **`rule0-diff-audit` (PR fix time):** Run PR CI in parallel with the Cold-Context Diff Audit and route `FIX_NOW` blockers back to the warm implementing worker (`send_message`) instead of spawning a cold Fix Worker. When auditing a PR that fixes a `P0`/`P1` or recurring bug, verify whether the failure class should be promoted to `rule0_repo_checks.py` or `DOMAIN_PROBES.md`.
 2. **`session-shutdown-check` (`ssc` Category 1):** Flag any real bug class discovered during the session that is missing from `DOMAIN_PROBES.md` or `rule0_repo_checks.py`.
 3. **`looking-for-trouble` (Step 1 History Harvest):** Scan recently closed bug/incident PRs & issues since the last audit for newly fixed `P0`/`P1` classes not yet represented in probes or static guards; sweep sibling modules immediately and propose adding the probe.
 

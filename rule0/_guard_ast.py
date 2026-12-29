@@ -521,19 +521,29 @@ def handler_label(handler: ast.ExceptHandler) -> str:
 
 
 def extract_vocab_strings(expr: ast.AST) -> List[str]:
-    if not isinstance(expr, (ast.Set, ast.List, ast.Tuple, ast.Dict)):
+    if isinstance(expr, ast.BinOp) and isinstance(expr.op, (ast.BitOr, ast.Add)):
+        return extract_vocab_strings(expr.left) + extract_vocab_strings(expr.right)
+    if isinstance(expr, ast.Call):
         if (
-            isinstance(expr, ast.Call)
-            and isinstance(expr.func, ast.Name)
+            isinstance(expr.func, ast.Name)
             and expr.func.id in {"frozenset", "set", "tuple", "list"}
             and len(expr.args) == 1
         ):
             return extract_vocab_strings(expr.args[0])
+        if isinstance(expr.func, ast.Attribute) and expr.func.attr == "union":
+            words: List[str] = extract_vocab_strings(expr.func.value)
+            for arg in expr.args:
+                words.extend(extract_vocab_strings(arg))
+            return words
+        return []
+    if not isinstance(expr, (ast.Set, ast.List, ast.Tuple, ast.Dict)):
         return []
     elts = list(expr.keys) if isinstance(expr, ast.Dict) else list(expr.elts)
-    words: List[str] = []
+    words = []
     for elt in elts:
-        if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
+        if isinstance(elt, ast.Starred):
+            words.extend(extract_vocab_strings(elt.value))
+        elif isinstance(elt, ast.Constant) and isinstance(elt.value, str):
             val = elt.value.strip()
             if VOCAB_WORD_RE.match(val):
                 words.append(val)
@@ -852,7 +862,8 @@ def scan_python_file(
 
         elif isinstance(node, (ast.Assign, ast.AnnAssign)):
             val_expr = node.value
-            if val_expr is not None and not has_rule0_ok(lines, node.lineno):
+            end_ln = int(getattr(node, "end_lineno", None) or node.lineno)
+            if val_expr is not None and not has_rule0_ok(lines, node.lineno, (end_ln,)):
                 words = extract_vocab_strings(val_expr)
                 if len(words) >= r0.inline_vocab_min_items:
                     target_name = "<expr>"
@@ -864,6 +875,7 @@ def scan_python_file(
                         {
                             "file": rel_posix,
                             "line": node.lineno,
+                            "end_line": end_ln,
                             "target": target_name,
                             "count": len(words),
                         }

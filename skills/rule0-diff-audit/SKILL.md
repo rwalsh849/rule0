@@ -7,6 +7,16 @@ description: Cold-context adversarial Rule 0 diff audit and deterministic AST in
 
 Run this 3-step audit whenever production code or agent governance files changed and before wrapping up, committing, pushing, or merging.
 
+## Step 0 — Fast Inner Loop & Worker Pre-Submit Self-Check
+
+Before handing a PR off to the Cold-Context Diff Reviewer:
+1. **Fast inner-loop vs. final-commit verification:** Iterate during development with targeted unit tests + `rule0 guard --check --check-diff` (fast), and run full `rule0 verify` + `rule0 review-pack` **once** right before final handoff rather than after every intermediate edit.
+2. **4-Point Pre-Submit Self-Check (catches the most common cold-audit `FIX_NOW` blockers upfront):**
+   - **Packaging & import closure:** If you added imports to a file shipped inside a deploy/worker tarball or wheel manifest, confirm every newly imported in-repo module (and its transitive deps) is listed in every affected manifest and no module performs `require_file=True` disk reads at import time.
+   - **Repo-wide callsite sweep:** When moving/renaming a table, digest, status key, or shared contract, grep the entire repo for the old identifier and account for every reader, writer, pruner, repairer, and mid-cutover state.
+   - **State & failure-order check:** Verify pre-mutation checks run strictly before mutations, empty/booting/delete-only states are handled honestly, and non-fatal post-swap cleanup never aborts watermark/receipt commits.
+   - **Adversarial parser/regex inputs:** For any new or edited regex/parser, include negative tests covering short tokens, diacritics, trailing `\n` (`\Z` vs `$`), compound clauses, and multi-match strings.
+
 ## Step 1 — Deterministic AST & Diff Guards
 
 Run against the target repository root:
@@ -43,6 +53,10 @@ Classify every finding and act immediately without asking `"should I fix or log 
 - **`FIX_NOW`:** Fix every diff-introduced violation/fallback/shim AND any unambiguous `XS` pre-existing fallback in touched files right now, update callers/tests, and re-run Step 1.
 - **`LOG_ISSUE`:** File a properly labeled GitHub issue for out-of-scope pre-existing fallbacks causing real safety, user, data, security, or cost harm.
 - **`ASK_USER` (rare):** Surface under `### 🚨 Rule 0 Mandatory Fallback Flagging` only on genuine product/safety/UX trade-offs (`needs-decision` or explicit `"do the workaround"`).
+
+### Parallel CI & Warm-Worker Fix Loop (Multi-Agent Execution)
+- **Run PR CI in parallel with Cold Audit:** Dispatch or let PR CI run immediately when the PR opens (concurrently with the cold-context reviewer) so CI test failures and Cold-Audit `FIX_NOW` items merge into a **single** fix round instead of two serial cycles.
+- **Reuse the warm implementing worker:** Keep the implementing subagent idle until Cold Audit + PR CI complete, then route `FIX_NOW` items and any CI failure back to that **same `conversationId`** via `send_message` instead of spawning a brand-new cold-start Fix Worker (preserves warm prompt cache and avoids cold workers breaking tests the original author understood).
 
 ## Step 3 — Stamp the Audited Diff Hash
 
