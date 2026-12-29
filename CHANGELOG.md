@@ -2,6 +2,21 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
+## 2.3.14 (2026-12-29)
+
+Drop-in patch release adding single-pass multi-timestamp scorecard series computation (`build_scorecard_series()`) with preloaded Git/structural inputs and a per-series `plugin_series_cache` dict forwarded via `context["series_cache"]` (PR #368, supporting `rule0-poweruser#48` and `rule0-sdid#103`), and bumping `DEFAULT_POWERUSER_REF` to `v0.2.13`.
+
+### Added
+- **Single-Pass Scorecard Series & Plugin Series Cache (`rule0/scorecard.py`, `spec/capabilities/CAP-008.md`, `tests/test_scorecard.py` — PR #368):**
+  - Added optional preloaded inputs (`preloaded_commits`, `preloaded_tags`, `preloaded_snapshot`, `preloaded_process_drift`, `preloaded_milestones`, `preloaded_lg_viols`) and `plugin_series_cache` to `build_scorecard()`.
+  - Added `build_scorecard_series()` to evaluate multiple `as_of_timestamps` while running only one Git hunk/tag/structural/drift/milestone/layer-gravity scan and sharing one per-series `context["series_cache"]` dict with `Rule0Plugin.on_scorecard()` plugins (omitted on standalone `build_scorecard()` calls; zero global state).
+- **Companion Workflow Pin (`enforcement/github-actions/rule0-issue-lifecycle.yml`):**
+  - Bumped `DEFAULT_POWERUSER_REF` from `v0.2.12` to `v0.2.13`.
+
+### Upgrade Notes
+- **Drop-in patch release (`2.3.13` → `2.3.14`):** Zero breaking CLI, config, or Python public API changes (`build_scorecard()` defaults remain unchanged and `build_scorecard_series()` is strictly additive).
+- **Recommended companion trio:** `pip install -U "rule0==2.3.14" "rule0-sdid==0.14.4" "rule0-poweruser==0.2.13" && rule0 sync --repo-root . --show-upgrade-notes` (or `git -C .rule0 fetch --tags && git -C .rule0 checkout v2.3.14`).
+
 ## 2.3.13 (2026-12-29)
 
 Drop-in patch release adding Stage 3 (`s3_pre_main_catches`) to `rule0 scorecard`, fail-closed `S5` observability (`unmeasured | tag_heuristic_only | instrumented`) with typed `ScorecardConfig` and generalized `rule0 record-incident` CLI (`.agents/prod_incidents.jsonl`), `RELEASE_AND_DEPLOY.md` §9, upper-bounded `--as-of-utc` friction windowing, and `S0`/`S1` `tool == "spec"` deduplication (`#366`, PR #367), and bumping `DEFAULT_POWERUSER_REF` to `v0.2.12`.
