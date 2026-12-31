@@ -697,6 +697,126 @@ def classify_diff_guard_mode(cmd_line: str, cmd_worktree: Path) -> Optional[str]
     return None
 
 
+_READ_ONLY_INSPECT_EXES: frozenset[str] = frozenset(
+    {
+        "rg",
+        "grep",
+        "egrep",
+        "fgrep",
+        "ag",
+        "ack",
+        "fd",
+        "cat",
+        "head",
+        "tail",
+        "less",
+        "more",
+        "wc",
+        "ls",
+        "stat",
+        "file",
+        "which",
+        "type",
+        "echo",
+        "printf",
+        "nl",
+        "cut",
+        "uniq",
+        "tr",
+        "diff",
+        "cmp",
+        "readlink",
+        "realpath",
+        "dirname",
+        "basename",
+        "pwd",
+        "env",
+        "printenv",
+    }
+)
+_READ_ONLY_GIT_SUBCMDS: frozenset[str] = frozenset(
+    {
+        "diff",
+        "log",
+        "status",
+        "show",
+        "grep",
+        "rev-parse",
+        "ls-files",
+        "ls-tree",
+        "blame",
+        "shortlog",
+        "describe",
+        "rev-list",
+        "cat-file",
+        "merge-base",
+        "name-rev",
+        "for-each-ref",
+    }
+)
+_SAFE_NULL_OR_FD_REDIR_RE = re.compile(r"^(?:[0-9]*>&[0-9]+|[0-9]*>>?/dev/null|&>>?/dev/null)$")
+_OUTPUT_REDIR_TOKEN_RE = re.compile(r"^(?:[0-9]+|&)?>>?")
+
+
+def _segment_has_mutating_redirection(tokens: Sequence[str]) -> bool:
+    for idx, tok in enumerate(tokens):
+        if not _OUTPUT_REDIR_TOKEN_RE.match(tok):
+            continue
+        if _SAFE_NULL_OR_FD_REDIR_RE.match(tok):
+            continue
+        if tok.endswith(">") and idx + 1 < len(tokens) and tokens[idx + 1] == "/dev/null":
+            continue
+        return True
+    return False
+
+
+def is_read_only_shell_segment(
+    tokens: Sequence[str],
+    cur_dir: Path,
+    *,
+    has_subst: bool = False,
+) -> bool:
+    """Return True when a parsed shell segment is a provably read-only inspection command."""
+    if not tokens or has_subst or _segment_has_mutating_redirection(tokens):
+        return False
+    exe = exe_stem(tokens[0])
+    if exe in _READ_ONLY_INSPECT_EXES:
+        return True
+    if exe == "git":
+        _seg_dir, subcmd, sub_args = parse_git_prefix(tokens, cur_dir)
+        if subcmd in _READ_ONLY_GIT_SUBCMDS:
+            return not any(arg == "--output" or arg.startswith("--output=") for arg in sub_args)
+    return False
+
+
+def matches_non_readonly_shell_patterns(
+    cmd_line: str,
+    patterns: Sequence[str],
+    *,
+    cmd_worktree: Optional[Path] = None,
+) -> bool:
+    """Return True if any regex in ``patterns`` matches a non-read-only shell segment of ``cmd_line``."""
+    if not patterns or not cmd_line.strip():
+        return False
+    segments = split_shell_commands_with_env(cmd_line)
+    if not segments:
+        return any(re.search(pat, cmd_line, re.IGNORECASE) for pat in patterns)
+    cur_dir = cmd_worktree if cmd_worktree is not None else Path.cwd()
+    for _seg_env, tokens, tok_substs in segments:
+        if not tokens:
+            continue
+        next_dir = advance_shell_cwd(tokens, cur_dir)
+        if next_dir is not None:
+            cur_dir = next_dir
+            continue
+        if is_read_only_shell_segment(tokens, cur_dir, has_subst=any(tok_substs)):
+            continue
+        seg_text = " ".join(tokens)
+        if any(re.search(pat, seg_text, re.IGNORECASE) for pat in patterns):
+            return True
+    return False
+
+
 def _is_git_repo_root(cand: Path) -> bool:
     return cand.is_dir() and ((cand / ".git").exists() or (cand / "AGENTS.md").is_file())
 
@@ -710,15 +830,18 @@ def classify_release_cmd(
 ) -> Tuple[bool, bool, Path]:
     """Classify a shell command into ``(is_mutating_release, force_full_sweep, audit_root)``."""
     cfg = config if config is not None else load_config(fallback_root)
-    is_mutating = False
-    force_full = False
-    for pat in cfg.rule0.mutating_release_patterns:
-        if re.search(pat, cmd_line, re.IGNORECASE):
-            is_mutating = True
-    for pat in cfg.rule0.full_sweep_patterns:
-        if re.search(pat, cmd_line, re.IGNORECASE):
-            is_mutating = True
-            force_full = True
+    is_mutating = matches_non_readonly_shell_patterns(
+        cmd_line,
+        cfg.rule0.mutating_release_patterns,
+        cmd_worktree=cmd_worktree,
+    )
+    force_full = matches_non_readonly_shell_patterns(
+        cmd_line,
+        cfg.rule0.full_sweep_patterns,
+        cmd_worktree=cmd_worktree,
+    )
+    if force_full:
+        is_mutating = True
 
     audit_root = cmd_worktree if _is_git_repo_root(cmd_worktree) else fallback_root
     locked_root = False
