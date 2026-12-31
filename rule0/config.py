@@ -463,6 +463,14 @@ def _parse_rule0_section(raw: Mapping[str, Any]) -> Rule0Config:
         private_repo_tokens=_require_str_tuple(raw["private_repo_tokens"], "rule0.private_repo_tokens")
         if "private_repo_tokens" in raw
         else defaults.private_repo_tokens,
+        enforce_public_issue_author_guard=_require_bool(
+            raw["enforce_public_issue_author_guard"], "rule0.enforce_public_issue_author_guard"
+        )
+        if "enforce_public_issue_author_guard" in raw
+        else defaults.enforce_public_issue_author_guard,
+        trusted_issue_authors=_require_str_tuple(raw["trusted_issue_authors"], "rule0.trusted_issue_authors")
+        if "trusted_issue_authors" in raw
+        else defaults.trusted_issue_authors,
         use_ast_cache=_require_bool(raw["use_ast_cache"], "rule0.use_ast_cache")
         if "use_ast_cache" in raw
         else defaults.use_ast_cache,

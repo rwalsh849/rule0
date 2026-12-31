@@ -293,6 +293,8 @@ class Rule0Config:
     enforce_dependabot_gate: bool = True
     enforce_cross_repo_leak_guard: bool = True
     private_repo_tokens: Tuple[str, ...] = ()
+    enforce_public_issue_author_guard: bool = True
+    trusted_issue_authors: Tuple[str, ...] = ()
     use_ast_cache: bool = True
     extra_checks_module: Optional[str] = None
     plugin_modules: Tuple[str, ...] = ()
@@ -569,6 +571,8 @@ KNOWN_RULE0_KEYS = frozenset(
         "enforce_dependabot_gate",
         "enforce_cross_repo_leak_guard",
         "private_repo_tokens",
+        "enforce_public_issue_author_guard",
+        "trusted_issue_authors",
         "use_ast_cache",
         "extra_checks_module",
         "plugin_modules",

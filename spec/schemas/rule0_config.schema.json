@@ -62,6 +62,17 @@
         "enforce_dependabot_gate": { "type": "boolean", "default": true },
         "enforce_cross_repo_leak_guard": { "type": "boolean", "default": true },
         "private_repo_tokens": { "type": "array", "items": { "type": "string" }, "default": [] },
+        "enforce_public_issue_author_guard": {
+          "type": "boolean",
+          "default": true,
+          "description": "Fail-closed PreToolUse & issue-claim guard blocking unfiltered `gh issue list` / `gh search issues` or untrusted external issue claims on PUBLIC GitHub repositories."
+        },
+        "trusted_issue_authors": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "default": [],
+          "description": "Optional additional trusted GitHub author logins allowed on PUBLIC repositories alongside `@me` and the repository owner."
+        },
         "use_ast_cache": { "type": "boolean", "default": true },
         "extra_checks_module": { "type": ["string", "null"], "default": null },
         "plugin_modules": { "type": "array", "items": { "type": "string", "minLength": 1 }, "default": [], "description": "Optional list of repo-confined Python module paths exposing create_plugin(repo_root, config) -> Rule0Plugin (DEC-021)." },

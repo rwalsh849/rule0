@@ -64,6 +64,7 @@ _CORE_DEFAULT_ON_GUARDS: Tuple[str, ...] = (
     "check_runtime_airgap",
     "enforce_pr_integration_guard",
     "enforce_cross_repo_leak_guard",
+    "enforce_public_issue_author_guard",
 )
 
 

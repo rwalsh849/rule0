@@ -16,7 +16,7 @@ Check whether the configured domain probes file (`rule0.domain_probes_doc`, defa
 ## Step 1 — Baseline Commit, Historical Memory & Defense-Loop Harvest
 
 1. Record the audited release/commit SHA and diff against `origin/main` (and `origin/integrate/train` if active).
-2. Pull recent open & closed GitHub issues (`gh issue list --state all --limit 100 --json number,title,state,labels,url`) plus any experiment ledger / changelog history so already-tracked or fixed items are never duplicated.
+2. Pull recent open & closed GitHub issues (`gh issue list --state all --limit 100 --json number,title,state,labels,url`; on **public** repositories include `--author @me` per `standards/GITHUB_WORKFLOW.md` §5) plus any experiment ledger / changelog history so already-tracked or fixed items are never duplicated.
 3. **Defect-to-Defense Harvest:** Inspect recently closed `P0`/`P1` bug or incident issues/PRs since the last audit. Note any recurring failure class discovered *outside* `looking-for-trouble` that is not yet covered by `scripts/rule0_repo_checks.py` or `docs/agents/DOMAIN_PROBES.md` — include it in Step 3's sibling sweep and propose promoting it in Step 4.
 4. **Fail closed:** If the baseline SHA or issue history cannot be fetched, report the baseline as unverified and do not claim findings as confirmed `NEW`.
 
