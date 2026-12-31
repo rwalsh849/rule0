@@ -1879,6 +1879,49 @@ class TestRule0GuardDualProfile(unittest.TestCase):
             self.assertFalse(force_full_c)
             self.assertEqual(classify_diff_guard_mode("gh pr create --title x", root), "working_tree")
 
+    def test_issue_382_diff_ast_http_timeout_nan_equality_and_nonatomic_state_write(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            (root / "src").mkdir()
+            target = root / "src" / "worker.py"
+            target.write_text("VALUE = 1\n", encoding="utf-8")
+            subprocess.run(["git", "init", "-b", "main"], cwd=str(root), capture_output=True, check=True)
+            subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=str(root), capture_output=True, check=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=str(root), capture_output=True, check=True)
+            subprocess.run(["git", "add", "."], cwd=str(root), capture_output=True, check=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=str(root), capture_output=True, check=True)
+
+            # Bad additions should all trigger diff AST violations
+            target.write_text(
+                "import math\n"
+                "import urllib.request\n"
+                "from pathlib import Path\n"
+                "def bad(x: float, cache_path: Path) -> bool:\n"
+                "    urllib.request.urlopen('https://example.com')\n"
+                "    cache_path.write_text('{}', encoding='utf-8')\n"
+                "    return x == float('nan') or x != math.nan\n",
+                encoding="utf-8",
+            )
+            viols = audit_diff_rule0_invariants(root, use_cache=False)
+            self.assertTrue(any("[Diff HttpNoTimeout]" in v for v in viols), viols)
+            self.assertTrue(any("[Diff NonAtomicStateWrite]" in v for v in viols), viols)
+            self.assertTrue(any("[Diff NanEquality]" in v for v in viols), viols)
+
+            # Clean equivalents (explicit timeout=, temp file write, math.isnan) should pass cleanly
+            target.write_text(
+                "import math\n"
+                "import urllib.request\n"
+                "from pathlib import Path\n"
+                "TIMEOUT_SEC = 5.0\n"
+                "def good(x: float, tmp_cache_path: Path) -> bool:\n"
+                "    urllib.request.urlopen('https://example.com', timeout=TIMEOUT_SEC)\n"
+                "    tmp_cache_path.write_text('{}', encoding='utf-8')\n"
+                "    return math.isnan(x)\n",
+                encoding="utf-8",
+            )
+            clean_viols = audit_diff_rule0_invariants(root, use_cache=False)
+            self.assertEqual(clean_viols, [])
+
     def test_baseline_report_warns_on_zero_files_scanned_with_unscanned_python_dirs(self) -> None:
         from contextlib import redirect_stdout
         import io

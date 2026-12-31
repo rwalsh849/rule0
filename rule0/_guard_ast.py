@@ -725,6 +725,9 @@ def scan_python_file(
     runtime_airgap: List[Dict[str, Any]] = []
     inline_vocabs: List[Dict[str, Any]] = []
     subprocess_timeouts: List[Dict[str, Any]] = []
+    http_timeouts: List[Dict[str, Any]] = []
+    nan_equalities: List[Dict[str, Any]] = []
+    non_atomic_state_writes: List[Dict[str, Any]] = []
     unsafe_path_strips: List[Dict[str, Any]] = []
     magic_numbers: List[Dict[str, Any]] = []
     unguarded_env_casts: List[Dict[str, Any]] = []
@@ -735,6 +738,7 @@ def scan_python_file(
             parent_map[child] = pnode
 
     subprocess_mod_aliases, subprocess_fn_aliases = _collect_subprocess_aliases(tree)
+    requests_mod_aliases, urllib_req_mod_aliases, urlopen_fn_aliases = _collect_http_timeout_aliases(tree)
     json_mod_aliases, json_fn_aliases = _collect_json_aliases(tree)
     json_value_error_handlers = (
         _collect_json_value_error_handlers(tree, json_mod_aliases, json_fn_aliases)
@@ -901,6 +905,33 @@ def scan_python_file(
                 if not has_kwargs_unpack and missing_timeout and not has_rule0_ok(lines, node.lineno):
                     subprocess_timeouts.append({"file": rel_posix, "line": node.lineno, "call": call_label})
 
+            http_label = _match_http_timeout_call(
+                node, requests_mod_aliases, urllib_req_mod_aliases, urlopen_fn_aliases
+            )
+            if http_label is not None:
+                has_kwargs_unpack = any(k.arg is None for k in node.keywords)
+                timeout_kw = next((k for k in node.keywords if k.arg == "timeout"), None)
+                missing_timeout = timeout_kw is None or (
+                    isinstance(timeout_kw.value, ast.Constant) and timeout_kw.value.value is None
+                )
+                if not has_kwargs_unpack and missing_timeout and not has_rule0_ok(lines, node.lineno):
+                    http_timeouts.append({"file": rel_posix, "line": node.lineno, "call": http_label})
+
+            state_write_target = _match_non_atomic_state_write(node)
+            if state_write_target is not None and not has_rule0_ok(lines, node.lineno):
+                non_atomic_state_writes.append(
+                    {
+                        "file": rel_posix,
+                        "line": node.lineno,
+                        "method": node.func.attr,
+                        "target": state_write_target,
+                    }
+                )
+
+        elif isinstance(node, ast.Compare):
+            if _is_direct_nan_equality(node) and not has_rule0_ok(lines, node.lineno):
+                nan_equalities.append({"file": rel_posix, "line": node.lineno})
+
         if (
             r0.check_unsafe_path_strip
             and isinstance(node, ast.Call)
@@ -936,6 +967,9 @@ def scan_python_file(
         "runtime_airgap": runtime_airgap,
         "inline_vocabs": inline_vocabs,
         "subprocess_timeouts": subprocess_timeouts,
+        "http_timeouts": http_timeouts,
+        "nan_equalities": nan_equalities,
+        "non_atomic_state_writes": non_atomic_state_writes,
         "unsafe_path_strips": unsafe_path_strips,
         "magic_numbers": magic_numbers,
         "unguarded_env_casts": unguarded_env_casts,
@@ -944,6 +978,122 @@ def scan_python_file(
 
 _UPPER_CONST_RE = re.compile(r"^_?[A-Z][A-Z0-9_]*$")
 _ENUM_BASE_SUFFIXES: Tuple[str, ...] = ("Enum", "Flag")
+_HTTP_REQUESTS_METHODS: frozenset[str] = frozenset(
+    {"get", "post", "put", "patch", "delete", "head", "options", "request"}
+)
+_NAN_MODULE_NAMES: frozenset[str] = frozenset({"math", "np", "numpy", "cmath"})
+_STATE_WRITE_KEYWORDS: Tuple[str, ...] = (
+    "cache",
+    "state",
+    "stamp",
+    "checkpoint",
+    "manifest",
+    "baseline",
+    "lockfile",
+    "index",
+)
+_TEMP_PATH_HINTS: Tuple[str, ...] = ("tmp", "temp")
+
+
+def _collect_http_timeout_aliases(tree: ast.AST) -> Tuple[Set[str], Set[str], Set[str]]:
+    requests_mods: Set[str] = set()
+    urllib_req_mods: Set[str] = set()
+    urlopen_fns: Set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                bound = alias.asname or alias.name
+                if alias.name == "requests":
+                    requests_mods.add(bound)
+                elif alias.name == "urllib.request":
+                    urllib_req_mods.add(bound)
+        elif isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            for alias in node.names:
+                bound = alias.asname or alias.name
+                if mod == "urllib" and alias.name == "request":
+                    urllib_req_mods.add(bound)
+                elif mod == "urllib.request" and alias.name == "urlopen":
+                    urlopen_fns.add(bound)
+    return requests_mods, urllib_req_mods, urlopen_fns
+
+
+def _match_http_timeout_call(
+    node: ast.Call,
+    requests_mods: Set[str],
+    urllib_req_mods: Set[str],
+    urlopen_fns: Set[str],
+) -> Optional[str]:
+    func = node.func
+    if isinstance(func, ast.Name) and func.id in urlopen_fns:
+        return "urllib.request.urlopen"
+    if isinstance(func, ast.Attribute):
+        if func.attr in _HTTP_REQUESTS_METHODS and isinstance(func.value, ast.Name) and func.value.id in requests_mods:
+            return f"requests.{func.attr}"
+        if func.attr == "urlopen":
+            if isinstance(func.value, ast.Name) and func.value.id in urllib_req_mods:
+                return "urllib.request.urlopen"
+            if (
+                isinstance(func.value, ast.Attribute)
+                and func.value.attr == "request"
+                and isinstance(func.value.value, ast.Name)
+                and func.value.value.id == "urllib"
+            ):
+                return "urllib.request.urlopen"
+    return None
+
+
+def _is_nan_expr(expr: ast.AST) -> bool:
+    if (
+        isinstance(expr, ast.Call)
+        and isinstance(expr.func, ast.Name)
+        and expr.func.id == "float"
+        and len(expr.args) == 1
+        and not expr.keywords
+        and isinstance(expr.args[0], ast.Constant)
+        and isinstance(expr.args[0].value, str)
+        and expr.args[0].value.strip().lower() in ("nan", "+nan", "-nan")
+    ):
+        return True
+    if (
+        isinstance(expr, ast.Attribute)
+        and expr.attr == "nan"
+        and isinstance(expr.value, ast.Name)
+        and expr.value.id in _NAN_MODULE_NAMES
+    ):
+        return True
+    return False
+
+
+def _is_direct_nan_equality(node: ast.Compare) -> bool:
+    operands = [node.left, *node.comparators]
+    for op, lhs, rhs in zip(node.ops, operands, operands[1:]):
+        if isinstance(op, (ast.Eq, ast.NotEq)) and (_is_nan_expr(lhs) or _is_nan_expr(rhs)):
+            return True
+    return False
+
+
+def _match_non_atomic_state_write(node: ast.Call) -> Optional[str]:
+    if not (isinstance(node.func, ast.Attribute) and node.func.attr in ("write_text", "write_bytes")):
+        return None
+    recv = node.func.value
+    tokens: List[str] = []
+    for sub in ast.walk(recv):
+        if isinstance(sub, ast.Name):
+            tokens.append(sub.id.lower())
+        elif isinstance(sub, ast.Attribute):
+            tokens.append(sub.attr.lower())
+        elif isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+            tokens.append(sub.value.lower())
+    joined = " ".join(tokens)
+    if any(t in joined for t in _TEMP_PATH_HINTS):
+        return None
+    if any(kw in joined for kw in _STATE_WRITE_KEYWORDS):
+        try:
+            return ast.unparse(recv)
+        except (AttributeError, ValueError):
+            return joined[:40]
+    return None
 
 
 def _is_enum_class(cls_node: ast.ClassDef) -> bool:
