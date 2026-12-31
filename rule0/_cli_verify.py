@@ -407,6 +407,10 @@ def run_verify(
     base_ref: Optional[str] = None,
     staged: bool = False,
     with_tests: bool = False,
+    mutate_diff: bool = False,
+    min_mutation_score: Optional[float] = None,
+    max_mutants: Optional[int] = None,
+    mutation_test_cmd: Optional[str] = None,
     use_cache: bool = True,
     capture_test_output: bool = True,
 ) -> Dict[str, Any]:
@@ -502,16 +506,19 @@ def run_verify(
     diff_test_violations: List[str] = []
     test_failure_messages: List[str] = []
     budget_violations: List[str] = []
+    mutation_violations: List[str] = []
+    mutation_report: Optional[Dict[str, Any]] = None
     test_violations: List[str] = []
     budget_report: Optional[Dict[str, Any]] = None
     tests_run_count = test_failures_count = test_errors_count = test_skipped_count = 0
     suite_elapsed_s = 0.0
 
     if not existing_test_dirs and not diff_test_dirs and not has_junit:
-        if with_tests:
+        if with_tests or mutate_diff:
             tests_applicable = True
+            flag_label = "--with-tests/--mutate-diff" if (with_tests and mutate_diff) else ("--with-tests" if with_tests else "--mutate-diff")
             test_violations.append(
-                f"[TestDirMissing] --with-tests requested, but no configured test_dirs exist: {list(tcfg.test_dirs)}"
+                f"[TestDirMissing] {flag_label} requested, but no configured test_dirs exist: {list(tcfg.test_dirs)}"
             )
             tests_status = "fail(1)"
         else:
@@ -663,6 +670,40 @@ def run_verify(
             test_violations = [*static_test_violations, *diff_test_violations]
             tests_status = "static-ok" if not test_violations else f"static-fail({len(test_violations)})"
 
+        if mutate_diff:
+            mut_base = resolved_base_ref or ("HEAD" if diff_mode == "staged" else None)
+            if not mut_base:
+                mutation_violations.append(
+                    "[TestMutationError] --mutate-diff requested, but no Git base ref could be resolved"
+                )
+            else:
+                eff_max_mut = max_mutants if max_mutants is not None else test_audit.DEFAULT_MAX_MUTANTS
+                try:
+                    mutation_report = test_audit.audit_diff_mutations(
+                        root,
+                        base_ref=mut_base,
+                        config=cfg,
+                        test_dirs=existing_test_dirs or None,
+                        mutation_test_cmd=mutation_test_cmd,
+                        max_mutants=eff_max_mut,
+                        min_mutation_score=min_mutation_score,
+                    )
+                    mutation_violations.extend(str(v) for v in (mutation_report.get("violations") or ()))
+                except (ValueError, RuntimeError, OSError) as exc:
+                    err_txt = str(exc)
+                    mutation_violations.append(
+                        err_txt if err_txt.startswith("[") else f"[TestMutationError] {err_txt}"
+                    )
+            if mutation_violations:
+                test_violations.extend(mutation_violations)
+            if mutation_report is not None:
+                mut_k = int(mutation_report.get("killed", 0))
+                mut_n = int(mutation_report.get("total_evaluated", 0))
+                mut_tag = f"mut={mut_k}/{mut_n}" if not mutation_violations else f"mut-fail({mut_k}/{mut_n})"
+                tests_status = f"{tests_status}, {mut_tag}"
+            elif mutation_violations:
+                tests_status = f"{tests_status}, mut-fail({len(mutation_violations)})"
+
         record_friction_event(
             root, source=f_src, tool="test_audit", outcome="fail" if test_violations else "pass",
             messages=test_violations, default_code="TestAuditFailure", config=cfg,
@@ -695,6 +736,8 @@ def run_verify(
             "static_violations": static_test_violations, "diff_violations": diff_test_violations,
             "failure_messages": test_failure_messages,
             "budget_violations": budget_violations,
+            "mutation_violations": mutation_violations,
+            "mutation": mutation_report,
             "top_slowest": budget_report["top_slowest"] if budget_report is not None else [],
             "top_n_share_pct": budget_report["top_n_share_pct"] if budget_report is not None else 0.0,
             "violation_count": len(test_violations), "violations": test_violations,

@@ -1188,8 +1188,13 @@ def handle_hook_payload(
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="rule0 AST/Diff Guard & Lifecycle Hook")
-    parser.add_argument("--check", action="store_true", help="Run structural Rule 0 checks (non-zero on violations)")
+    parser.add_argument("--check", action="store_true", help="Run structural Rule 0 checks (and diff audit on dirty Git trees unless --no-check-diff)")
     parser.add_argument("--check-diff", action="store_true", help="Run diff-level Rule 0 AST guard")
+    parser.add_argument(
+        "--no-check-diff",
+        action="store_true",
+        help="Skip automatic diff audit during --check in dirty Git working trees",
+    )
     parser.add_argument(
         "--check-issue-claim",
         action="store_true",
@@ -1233,6 +1238,35 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _has_dirty_git_diff(repo_root: Path, *, staged: bool = False) -> bool:
+    """Return True when ``repo_root`` is inside a Git repo with a valid HEAD and dirty changes."""
+    try:
+        head_proc = subprocess.run(
+            ["git", "-C", str(repo_root), "rev-parse", "--verify", "HEAD^{commit}"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=5.0,
+        )
+        if head_proc.returncode != 0:
+            return False
+        diff_cmd = (
+            build_canonical_git_diff_cmd(repo_root, ["--cached", "--name-only"])
+            if staged
+            else ["git", "-C", str(repo_root), "status", "--porcelain", "--untracked-files=no"]
+        )
+        diff_proc = subprocess.run(
+            diff_cmd,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=5.0,
+        )
+        return diff_proc.returncode == 0 and bool((diff_proc.stdout or "").strip())
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     if argv is None and sys.version_info < (3, 12):
         hook_py = Path(__file__).resolve().with_name("hook_python.py")
@@ -1250,6 +1284,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 2
     if args.check_tracker and not args.advise:
         print("ERROR: --check-tracker requires --advise.", file=sys.stderr)
+        return 2
+    if args.check_diff and args.no_check_diff:
+        print("ERROR: --check-diff and --no-check-diff are mutually exclusive.", file=sys.stderr)
         return 2
 
     cli_mode = any(
@@ -1317,14 +1354,23 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     record_guard_pass_cache(root, cfg, tree_sha=staged_tree_sha, check_mode="check")
             print(f"OK: 0 Rule 0 structural violations in {root}")
 
-    if args.check_diff:
+    auto_check_diff = (
+        bool(args.check)
+        and not bool(args.check_diff)
+        and not bool(args.no_check_diff)
+        and _has_dirty_git_diff(root, staged=bool(args.staged))
+    )
+    if args.check_diff or auto_check_diff:
         if args.staged and args.base_ref:
             print("ERROR: --staged and --base-ref are mutually exclusive.", file=sys.stderr)
             return 2
+        eff_diff_base = args.base_ref
+        if auto_check_diff and eff_diff_base is None and not args.staged:
+            eff_diff_base = "HEAD"
         diff_cache_hit: Dict[str, str] = {}
         diff_violations = audit_diff_rule0_invariants(
             root,
-            base_ref=args.base_ref,
+            base_ref=eff_diff_base,
             config=cfg,
             staged=args.staged,
             pr_body=args.pr_body,

@@ -717,7 +717,7 @@ def apply_harnesses(
         from rule0._guard_assets import is_pre_edit_context_enforced
 
         cfg_loaded = load_config(repo_root)
-        include_pre_edit = is_pre_edit_context_enforced(cfg_loaded)
+        include_pre_edit = is_pre_edit_context_enforced(cfg_loaded, repo_root=repo_root)
         include_pre_read = bool(cfg_loaded.rule0.pre_read_hook)
 
     if "claude" in harnesses:
