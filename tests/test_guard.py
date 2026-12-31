@@ -1913,6 +1913,11 @@ class TestRule0GuardDualProfile(unittest.TestCase):
                 'rg -n "foo" scripts/release_tool.py && python scripts/release_tool.py publish',
                 "echo $(python scripts/release_tool.py publish)",
                 'rg -n "foo" scripts/release_tool.py > /tmp/out.txt',
+                "cat scripts/release_tool.py>/tmp/out.txt",
+                "/usr/bin/env python scripts/release_tool.py publish",
+                "fd -x python scripts/release_tool.py publish",
+                "rg --pre sh scripts/release_tool.py",
+                "git -c diff.external=sh diff scripts/release_tool.py",
                 "find . -name release_tool.py -exec rm {} +",
                 "git diff --output=/tmp/d.patch scripts/release_tool.py",
             ):
