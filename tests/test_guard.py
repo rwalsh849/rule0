@@ -1879,6 +1879,47 @@ class TestRule0GuardDualProfile(unittest.TestCase):
             self.assertFalse(force_full_c)
             self.assertEqual(classify_diff_guard_mode("gh pr create --title x", root), "working_tree")
 
+    def test_classify_release_cmd_skips_readonly_inspection_segments(self) -> None:
+        from rule0._guard_hooks import matches_non_readonly_shell_patterns
+        from rule0.config import ProjectConfig, Rule0Config
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            cfg = ProjectConfig(
+                rule0=Rule0Config(
+                    mutating_release_patterns=(r"\brelease_tool\b", r"\bvalidate-release\b"),
+                    full_sweep_patterns=(r"\brelease_tool\b", r"\bvalidate-release\b"),
+                )
+            )
+            for readonly_cmd in (
+                'rg -n "secrets\\.py|bundle" scripts/release_tool.py 2>/dev/null | head -n 120',
+                'grep -n "validate-release" scripts/release_tool.py >/dev/null 2>&1',
+                "git diff -- scripts/release_tool.py",
+                "git log -n 5 -- scripts/release_tool.py",
+                "cat scripts/release_tool.py | wc -l",
+            ):
+                is_mut, force_full, _ = classify_release_cmd(readonly_cmd, root, root, config=cfg)
+                self.assertFalse(is_mut, readonly_cmd)
+                self.assertFalse(force_full, readonly_cmd)
+                self.assertFalse(
+                    matches_non_readonly_shell_patterns(
+                        readonly_cmd, cfg.rule0.mutating_release_patterns, cmd_worktree=root
+                    ),
+                    readonly_cmd,
+                )
+
+            for mutating_cmd in (
+                "python scripts/release_tool.py publish",
+                'rg -n "foo" scripts/release_tool.py && python scripts/release_tool.py publish',
+                "echo $(python scripts/release_tool.py publish)",
+                'rg -n "foo" scripts/release_tool.py > /tmp/out.txt',
+                "find . -name release_tool.py -exec rm {} +",
+                "git diff --output=/tmp/d.patch scripts/release_tool.py",
+            ):
+                is_mut, force_full, _ = classify_release_cmd(mutating_cmd, root, root, config=cfg)
+                self.assertTrue(is_mut, mutating_cmd)
+                self.assertTrue(force_full, mutating_cmd)
+
     def test_baseline_report_warns_on_zero_files_scanned_with_unscanned_python_dirs(self) -> None:
         from contextlib import redirect_stdout
         import io

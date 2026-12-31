@@ -74,6 +74,8 @@ from rule0._guard_hooks import (
     classify_diff_guard_mode,
     classify_release_cmd,
     extract_issue_create_targets,
+    is_read_only_shell_segment,
+    matches_non_readonly_shell_patterns,
 )
 from rule0._guard_issue_claim import (
     audit_pre_push_stdin,
