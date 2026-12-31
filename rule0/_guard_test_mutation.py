@@ -784,6 +784,45 @@ def _normalize_mutation_test_cmd(
     return tokens_seq
 
 
+_BASELINE_FAILURE_HEADER_RE = re.compile(r"^(?:FAILED|ERROR|FAIL:|ERROR:)\s+\S")
+_BASELINE_EXCERPT_MAX_TAIL_LINES = 25
+_BASELINE_EXCERPT_MAX_CHARS = 2000
+
+
+def _format_baseline_failure_excerpt(
+    snippet_err: str,
+    returncode: int,
+    *,
+    max_tail_lines: int = _BASELINE_EXCERPT_MAX_TAIL_LINES,
+    max_chars: int = _BASELINE_EXCERPT_MAX_CHARS,
+) -> str:
+    """Preserve failing test summary headers and bounded traceback tail for baseline failures (#379)."""
+    raw_lines = [ln.rstrip() for ln in str(snippet_err or "").splitlines() if ln.strip()]
+    if not raw_lines:
+        return f"exit code {returncode}"
+
+    tail = raw_lines[-max_tail_lines:]
+    tail_set = set(tail)
+    extra_headers: List[str] = []
+    seen_headers: Set[str] = set()
+    for ln in raw_lines[:-max_tail_lines] if len(raw_lines) > max_tail_lines else ():
+        if _BASELINE_FAILURE_HEADER_RE.match(ln.lstrip()) and ln not in tail_set and ln not in seen_headers:
+            seen_headers.add(ln)
+            extra_headers.append(ln)
+
+    combined_lines = [*extra_headers[:5], *tail]
+    joined = "\n".join(combined_lines)
+    if len(joined) <= max_chars:
+        return joined
+
+    header_block = "\n".join(extra_headers[:5])
+    marker = "... (truncated)\n"
+    if header_block and len(header_block) + len(marker) + 200 < max_chars:
+        remaining = max_chars - len(header_block) - len(marker) - 1
+        return f"{header_block}\n{marker}{joined[-remaining:]}"
+    return f"{marker}{joined[-(max_chars - len(marker)):]}"
+
+
 def audit_diff_mutations(
     repo_root: Path,
     *,
@@ -929,9 +968,10 @@ def audit_diff_mutations(
             base_elapsed = max(0.0, time.perf_counter() - t0)
             snippet_err = ((base_proc.stderr or "") + "\n" + (base_proc.stdout or "")).strip()
             if base_proc.returncode != 0:
-                tail_line = snippet_err.splitlines()[-1][:200] if snippet_err else f"exit code {base_proc.returncode}"
+                excerpt = _format_baseline_failure_excerpt(snippet_err, base_proc.returncode)
+                sep = "\n" if "\n" in excerpt else " "
                 raise ValueError(
-                    f"Unmutated baseline tests failed before mutation run ({' '.join(cmd_key)}): {tail_line}"
+                    f"Unmutated baseline tests failed before mutation run ({' '.join(cmd_key)}):{sep}{excerpt}"
                 )
             if "unittest" in cmd_key and re.search(r"\bRan 0 tests\b", snippet_err):
                 raise ValueError(
