@@ -983,6 +983,33 @@ def _resolve_hook_target_config(
     return fallback_cfg
 
 
+_HOOK_MAX_VIOLATIONS = 100
+
+
+def _format_hook_violation_list(items: Sequence[str], *, max_items: int = _HOOK_MAX_VIOLATIONS) -> str:
+    shown = list(items[:max_items])
+    out = "- " + "\n- ".join(shown)
+    remaining = len(items) - len(shown)
+    if remaining > 0:
+        out += f"\n- ... (+{remaining} more; run 'rule0 guard --repo-root . --check --no-cache' to see all)"
+    return out
+
+
+def _format_combined_hook_violations(
+    structural_violations: Sequence[str],
+    diff_violations: Sequence[str],
+    *,
+    structural_header: str,
+    diff_header: str,
+) -> str:
+    parts: List[str] = []
+    if structural_violations:
+        parts.append(f"{structural_header}:\n{_format_hook_violation_list(structural_violations)}")
+    if diff_violations:
+        parts.append(f"{diff_header}:\n{_format_hook_violation_list(diff_violations)}")
+    return "\n\n".join(parts)
+
+
 def handle_hook_payload(
     payload: Mapping[str, Any],
     *,
@@ -1111,9 +1138,7 @@ def handle_hook_payload(
                 use_cache=not force_full_sweep,
                 allow_tree_pass_cache=True,
             )
-            if violations:
-                reason = "[Rule 0 AST Gate] Fix structural Rule 0 violations before commit/push/merge:\n- " + "\n- ".join(violations[:10])
-                return {"decision": "deny", "reason": record_hook_block(audit_root, source="pre_tool_use", reason=reason, config=block_cfg, violations=violations)}
+            diff_violations: List[str] = []
             diff_mode = classify_diff_guard_mode(cmd_line, cmd_worktree)
             if diff_mode is not None:
                 try:
@@ -1125,10 +1150,18 @@ def handle_hook_payload(
                         allow_tree_pass_cache=True,
                     )
                 except RuntimeError as exc:
-                    return {"decision": "deny", "reason": record_hook_block(audit_root, source="pre_tool_use", reason=f"[Rule 0 Diff Fail-Closed] {exc}", config=block_cfg)}
-                if diff_violations:
-                    reason = "[Rule 0 Diff AST Gate] Fix diff-introduced Rule 0 violations:\n- " + "\n- ".join(diff_violations[:10])
-                    return {"decision": "deny", "reason": record_hook_block(audit_root, source="pre_tool_use", reason=reason, config=block_cfg, violations=diff_violations)}
+                    if not violations:
+                        return {"decision": "deny", "reason": record_hook_block(audit_root, source="pre_tool_use", reason=f"[Rule 0 Diff Fail-Closed] {exc}", config=block_cfg)}
+                    diff_violations = [f"[Rule 0 Diff Fail-Closed] {exc}"]
+            if violations or diff_violations:
+                all_viols = [*violations, *diff_violations]
+                reason = _format_combined_hook_violations(
+                    violations,
+                    diff_violations,
+                    structural_header="[Rule 0 AST Gate] Fix structural Rule 0 violations before commit/push/merge",
+                    diff_header="[Rule 0 Diff AST Gate] Fix diff-introduced Rule 0 violations",
+                )
+                return {"decision": "deny", "reason": record_hook_block(audit_root, source="pre_tool_use", reason=reason, config=block_cfg, violations=all_viols)}
         return {"decision": "allow"}
 
     if event_name == "Stop":
@@ -1156,21 +1189,30 @@ def handle_hook_payload(
             return {"decision": "stop"}
 
         violations = audit_repo_rule0_invariants(root, config=cfg, use_cache=True)
-        if violations:
-            reason = "[Rule 0 AST Gate] Fix structural Rule 0 violations before ending turn:\n- " + "\n- ".join(violations[:10])
-            return {"decision": "continue", "reason": record_hook_block(root, source="stop", reason=reason, config=cfg, violations=violations)}
-
         last_user = str(payload.get("lastUserInput") or "")
-        if _WORKAROUND_AUTH_RE.search(last_user):
-            return {"decision": "stop"}
+        workaround_authorized = bool(_WORKAROUND_AUTH_RE.search(last_user))
 
-        try:
-            diff_violations = audit_diff_rule0_invariants(root, config=cfg)
-        except RuntimeError as exc:
-            return {"decision": "continue", "reason": record_hook_block(root, source="stop", reason=f"[Rule 0 Diff Fail-Closed] {exc}", config=cfg)}
-        if diff_violations:
-            reason = "[Rule 0 Diff AST Gate] Fix diff-introduced Rule 0 violations before ending turn:\n- " + "\n- ".join(diff_violations[:10])
-            return {"decision": "continue", "reason": record_hook_block(root, source="stop", reason=reason, config=cfg, violations=diff_violations)}
+        diff_violations: List[str] = []
+        if not workaround_authorized:
+            try:
+                diff_violations = audit_diff_rule0_invariants(root, config=cfg)
+            except RuntimeError as exc:
+                if not violations:
+                    return {"decision": "continue", "reason": record_hook_block(root, source="stop", reason=f"[Rule 0 Diff Fail-Closed] {exc}", config=cfg)}
+                diff_violations = [f"[Rule 0 Diff Fail-Closed] {exc}"]
+
+        if violations or diff_violations:
+            all_viols = [*violations, *diff_violations]
+            reason = _format_combined_hook_violations(
+                violations,
+                diff_violations,
+                structural_header="[Rule 0 AST Gate] Fix structural Rule 0 violations before ending turn",
+                diff_header="[Rule 0 Diff AST Gate] Fix diff-introduced Rule 0 violations before ending turn",
+            )
+            return {"decision": "continue", "reason": record_hook_block(root, source="stop", reason=reason, config=cfg, violations=all_viols)}
+
+        if workaround_authorized:
+            return {"decision": "stop"}
 
         if not should_run_stop_cold_audit(root, cfg):
             return {"decision": "stop"}
