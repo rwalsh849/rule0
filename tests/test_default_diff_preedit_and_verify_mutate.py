@@ -121,6 +121,17 @@ class TestDefaultDiffPreEditAndVerifyMutate(unittest.TestCase):
                     rc_mut = guard_main(["--repo-root", str(root), "--check-diff", "--no-check-diff"])
                 self.assertEqual(rc_mut, 2)
 
+                # Untracked new Python file with magic number MUST also trigger auto diff check (P1 cold audit)
+                subprocess.run(["git", "checkout", "--", str(src_path)], cwd=root, check=True)
+                untracked_py = src_path.parent / "new_untracked.py"
+                untracked_py.write_text("def f(x: int) -> bool:\n    return x > 999\n", encoding="utf-8")
+                out_untr = io.StringIO()
+                with contextlib.redirect_stdout(out_untr):
+                    rc_untr = guard_main(["--repo-root", str(root), "--check", "--no-cache"])
+                self.assertEqual(rc_untr, 1)
+                self.assertIn("MagicNumber", out_untr.getvalue())
+                untracked_py.unlink()
+
     def test_pre_edit_context_hook_auto_enabled_when_system_graph_exists_dual_profile(self) -> None:
         """#375: `is_pre_edit_context_enforced` + `rule0 init/sync` default ON when `spec/architecture/system_graph.json` exists."""
         for profile in ("profile_a", "profile_b"):
@@ -163,6 +174,11 @@ class TestDefaultDiffPreEditAndVerifyMutate(unittest.TestCase):
                 # Explicit enforce_pre_edit_context: false still opts out cleanly
                 cfg_raw = json.loads((root / ".agents" / "rule0.json").read_text(encoding="utf-8"))
                 cfg_raw["spec"] = {"enforce_pre_edit_context": False}
+                (root / ".agents" / "rule0.json").write_text(json.dumps(cfg_raw, indent=2) + "\n", encoding="utf-8")
+                self.assertFalse(is_pre_edit_context_enforced(load_config(root, require_config=True), repo_root=root))
+
+                # Escaping spec_dir (`..` or absolute path) must fail closed to False (P1 cold audit)
+                cfg_raw["spec"] = {"spec_dir": "../outside"}
                 (root / ".agents" / "rule0.json").write_text(json.dumps(cfg_raw, indent=2) + "\n", encoding="utf-8")
                 self.assertFalse(is_pre_edit_context_enforced(load_config(root, require_config=True), repo_root=root))
 
@@ -246,6 +262,24 @@ class TestDefaultDiffPreEditAndVerifyMutate(unittest.TestCase):
                 self.assertTrue(payload["ok"])
                 self.assertGreater(payload["tests"]["mutation"]["killed"], 0)
                 self.assertEqual(payload["tests"]["mutation"]["survived"], 0)
+
+                # Fail-closed CLI validation: --staged + --mutate-diff and modifier flags without --mutate-diff (P1/P2 cold audit)
+                with contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(
+                        cli_main(["verify", "--repo-root", str(root), "--staged", "--mutate-diff"]),
+                        2,
+                    )
+                    self.assertEqual(
+                        cli_main(["verify", "--repo-root", str(root), "--min-mutation-score", "0.8"]),
+                        2,
+                    )
+                    self.assertEqual(
+                        cli_main(["verify", "--repo-root", str(root), "--max-mutants", "5"]),
+                        2,
+                    )
+                res_staged_mut = run_verify(root, staged=True, mutate_diff=True, use_cache=False)
+                self.assertFalse(res_staged_mut["ok"])
+                self.assertTrue(any("TestMutationError" in v for v in res_staged_mut["violations"]))
 
 
 if __name__ == "__main__":

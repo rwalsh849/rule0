@@ -598,6 +598,14 @@ def _run_verify(args: argparse.Namespace) -> int:
     if args.staged and args.base_ref:
         print("ERROR: --staged and --base-ref are mutually exclusive.", file=sys.stderr)
         return 2
+    if args.staged and args.mutate_diff:
+        print("ERROR: --staged and --mutate-diff are mutually exclusive (mutation testing diffs against a Git base ref).", file=sys.stderr)
+        return 2
+    if not args.mutate_diff and (
+        args.min_mutation_score is not None or args.max_mutants is not None or args.mutation_test_cmd is not None
+    ):
+        print("ERROR: --min-mutation-score, --max-mutants, and --mutation-test-cmd require --mutate-diff.", file=sys.stderr)
+        return 2
     if args.quiet and args.verbose:
         print("ERROR: --quiet and --verbose are mutually exclusive.", file=sys.stderr)
         return 2
