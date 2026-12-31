@@ -2,6 +2,22 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
+## 2.7.0 (2026-12-31)
+
+Minor security & diagnostics release adding a default-on fail-closed **Public-Repo Issue Author Trust Guard** (`#390`, PR #391) and preserving failing test names and bounded tracebacks when unmutated mutation-audit baseline tests fail (`#379`, PR #392).
+
+### Added & Fixed
+- **Public-Repo Issue Author Trust Guard (`rule0/_config_models.py`, `rule0/config.py`, `rule0/_guard_issue_claim.py`, `rule0/guard.py`, `standards/GITHUB_WORKFLOW.md`, `skills/looking-for-trouble/SKILL.md`, `spec/`, `tests/test_issue_lifecycle.py` — `#390`, PR #391):**
+  - Added typed config fields `rule0.enforce_public_issue_author_guard` (`bool`, default `true`) and `rule0.trusted_issue_authors` (`list[str]`, default `[]`, allowing `@me` and the repository owner by default with zero consumer-repo hardcoding).
+  - Added `check_public_issue_author_guard()` to `PreToolUse` blocking unfiltered `gh issue list` / `gh issue ls` and `gh search issues` targeting `PUBLIC` GitHub repositories unless an explicit trusted `--author` / `-A` or positive `author:<login>` search filter is passed (and rejecting shell command substitution). Private, internal, and unresolvable/local-only repositories are unaffected.
+  - Extended `fetch_github_issue_via_gh()` and `audit_push_issue_claims()` to query `author,authorAssociation` and fail closed (`[PublicIssueAuthorGuard]`) when pushing work referencing open `PUBLIC`-repo issues authored by untrusted external accounts.
+- **Baseline Failure Excerpt Preservation in Diff Micro-Mutation Audit (`rule0/_guard_test_mutation.py`, `tests/test_test_audit_mutation.py` — `#379`, PR #392):**
+  - Added `_format_baseline_failure_excerpt()` so unmutated baseline test failures preserve failing test node IDs (`FAILED ...`, `ERROR ...`, `FAIL: ...`, `ERROR: ...`) and a bounded multi-line traceback tail (up to 25 non-empty lines / 2,000 chars) instead of slicing only the last summary-count line.
+
+### Upgrade Notes
+- **New default-ON behavior (`2.6.1` → `2.7.0`):** `rule0.enforce_public_issue_author_guard` defaults to `true` on `PUBLIC` GitHub repositories, requiring `--author @me` (or `--author <owner>` / `rule0.trusted_issue_authors`) on `gh issue list` and `gh search issues` so external issues and untrusted bodies cannot enter agent context during batch runs. Set `"rule0": {"enforce_public_issue_author_guard": false}` or list trusted collaborators in `"trusted_issue_authors"` to customize. Private/internal repositories are unaffected.
+- **Recommended upgrade command:** `pip install -U "rule0==2.7.0" && rule0 sync --repo-root . --show-upgrade-notes` (companion trio: `rule0==2.7.0`, `rule0-sdid==0.17.0`, `rule0-poweruser==0.3.0`).
+
 ## 2.6.1 (2026-12-31)
 
 Drop-in patch release eliminating incremental multi-turn hook feedback when edits introduce `>10` violations or both structural and diff violations (PR #388).
