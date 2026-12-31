@@ -1067,7 +1067,7 @@ def _is_nan_expr(expr: ast.AST) -> bool:
 
 def _is_direct_nan_equality(node: ast.Compare) -> bool:
     operands = [node.left, *node.comparators]
-    for op, lhs, rhs in zip(node.ops, operands, operands[1:]):
+    for op, lhs, rhs in zip(node.ops, operands, operands[1:], strict=False):
         if isinstance(op, (ast.Eq, ast.NotEq)) and (_is_nan_expr(lhs) or _is_nan_expr(rhs)):
             return True
     return False
