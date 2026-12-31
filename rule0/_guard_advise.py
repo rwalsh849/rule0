@@ -1110,6 +1110,68 @@ def _collect_legacy_poweruser_top_level_keys(cfg: ProjectConfig) -> List[str]:
     return found
 
 
+_HOOK_PY_SCRIPT_RE = re.compile(r'["\']?([^\s"\']+\.py)["\']?')
+_HOOK_FORKED_EVENTS: frozenset[str] = frozenset({"PreToolUse", "Stop"})
+
+
+def _audit_custom_hook_wrapper_divergence(root: Path) -> List[Dict[str, Any]]:
+    """Detect repo-local Python hook wrappers in `.agents/hooks.json` that fork PreToolUse/Stop logic."""
+    hooks_path = root / ".agents" / "hooks.json"
+    if not hooks_path.is_file():
+        return []
+    try:
+        doc = json.loads(hooks_path.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, json.JSONDecodeError):  # rule0-ok: read-only advisor skips unreadable/malformed hooks.json
+        return []
+    if not isinstance(doc, Mapping):
+        return []
+
+    candidate_scripts: Set[Path] = set()
+    for _group_name, group_val in doc.items():
+        if not isinstance(group_val, Mapping):
+            continue
+        for ev_name in _HOOK_FORKED_EVENTS:
+            entries = group_val.get(ev_name)
+            if not isinstance(entries, list):
+                continue
+            for entry in entries:
+                hook_objs = entry.get("hooks", [entry]) if isinstance(entry, Mapping) else []
+                for hook_obj in hook_objs:
+                    if not isinstance(hook_obj, Mapping):
+                        continue
+                    cmd = str(hook_obj.get("command") or "")
+                    for raw_script in _HOOK_PY_SCRIPT_RE.findall(cmd):
+                        clean = raw_script.replace("\\", "/")
+                        if clean.endswith(("rule0/guard.py", "poweruser/subagent_hook.py")):
+                            continue
+                        for base in (hooks_path.parent, root):
+                            cand = (base / clean).resolve()
+                            if cand.is_file() and cand.is_relative_to(root):
+                                candidate_scripts.add(cand)
+                                break
+
+    findings: List[Dict[str, Any]] = []
+    for script_path in sorted(candidate_scripts):
+        try:
+            tree = ast.parse(script_path.read_text(encoding="utf-8-sig", errors="replace"), filename=str(script_path))
+        except (OSError, SyntaxError):
+            continue
+        forked_events: Set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef) and node.name == "handle_hook_payload":
+                for sub in ast.walk(node):
+                    if isinstance(sub, ast.Constant) and isinstance(sub.value, str) and sub.value in _HOOK_FORKED_EVENTS:
+                        forked_events.add(sub.value)
+        if forked_events:
+            findings.append(
+                {
+                    "script": script_path.relative_to(root).as_posix(),
+                    "forked_events": sorted(forked_events),
+                }
+            )
+    return findings
+
+
 def build_adoption_advice(
     repo_root: Path,
     *,
@@ -1532,6 +1594,29 @@ def build_adoption_advice(
             }
         )
 
+    hook_divergences = _audit_custom_hook_wrapper_divergence(root)
+    if hook_divergences:
+        desc = ", ".join(
+            f"{d['script']} ({'/'.join(d['forked_events'])})" for d in hook_divergences
+        )
+        recommendations.append(
+            {
+                "id": "custom_hook_wrapper_divergence",
+                "level": 2,
+                "priority": "medium",
+                "reason": (
+                    f"Repo-local hook wrapper(s) re-implement `handle_hook_payload` lifecycle events instead of "
+                    f"delegating directly to `rule0.guard.handle_hook_payload`: {desc}."
+                ),
+                "suggestion": (
+                    "Move repo-specific hook logic into a `Rule0Plugin` (`rule0.plugin_modules`) and delegate "
+                    "`PreToolUse`/`Stop` to `rule0.guard.handle_hook_payload`, or persist intentional acceptance "
+                    "in `.agents/rule0.json` via `rule0.accepted_advice.custom_hook_wrapper_divergence: \"<reason>\"`."
+                ),
+                "divergent_hooks": hook_divergences,
+            }
+        )
+
     normalized_recs = [_normalize_advice_priority(rec) for rec in recommendations]
     normalized_recs.sort(
         key=lambda rec: (
@@ -1541,10 +1626,22 @@ def build_adoption_advice(
         )
     )
 
+    accepted_map = r0.accepted_advice
+    active_recs: List[Dict[str, Any]] = []
+    accepted_recs: List[Dict[str, Any]] = []
+    for rec in normalized_recs:
+        rec_id = str(rec.get("id") or "")
+        if rec_id in accepted_map:
+            accepted_recs.append({**rec, "accepted_reason": accepted_map[rec_id]})
+        else:
+            active_recs.append(rec)
+
     out_payload: Dict[str, Any] = {
         "repo_root": str(root),
-        "recommendation_count": len(normalized_recs),
-        "recommendations": normalized_recs,
+        "recommendation_count": len(active_recs),
+        "recommendations": active_recs,
+        "accepted_recommendation_count": len(accepted_recs),
+        "accepted_recommendations": accepted_recs,
         "process_drift": drift,
     }
     if tracker_check is not None:

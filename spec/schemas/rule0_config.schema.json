@@ -78,6 +78,12 @@
         "required_governance_files": { "type": "array", "items": { "type": "string" }, "default": [] },
         "domain_probes_doc": { "type": "string", "default": "docs/agents/DOMAIN_PROBES.md" },
         "locked_clean_paths": { "type": "array", "items": { "type": "string" }, "default": [] },
+        "accepted_advice": {
+          "type": "object",
+          "additionalProperties": { "type": "string", "minLength": 1 },
+          "default": {},
+          "description": "Persisted acceptance map of adoption advice ID -> non-empty rationale suppressing repeated advisories."
+        },
         "ratchet_caps": {
           "type": "object",
           "additionalProperties": false,
