@@ -30,11 +30,13 @@ from rule0._guard_issue_claim import (
     audit_pre_push_stdin,
     audit_push_issue_claims,
     check_issue_claim_command_guard,
+    check_public_issue_author_guard,
     extract_branch_issue_numbers,
     extract_commit_issue_numbers,
     fetch_github_issue_via_gh,
+    is_trusted_issue_author,
 )
-from rule0.config import ConfigError, ProjectConfig, QueueConfig, load_config
+from rule0.config import ConfigError, ProjectConfig, QueueConfig, Rule0Config, load_config
 
 try:
     from poweruser import queue
@@ -1486,6 +1488,296 @@ class TestServerSideIssueLifecycle(unittest.TestCase):
                 pr_body=pr_body,
                 github_repo="acme/demo",
             )
+
+
+class PublicIssueAuthorGuardTests(unittest.TestCase):
+    """Dual-profile tests for public-repo issue author trust filtering (`issue:390`)."""
+
+    def test_config_defaults_and_validation_dual_profiles(self) -> None:
+        for profile, scan_dirs in (
+            ("profile_a", ["src", "scripts"]),
+            ("profile_b", ["backend", "frontend"]),
+        ):
+            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as td:
+                root = Path(td).resolve()
+                (root / ".agents").mkdir()
+                (root / ".agents" / "rule0.json").write_text(
+                    json.dumps({"github_repo": "owner/demo", "rule0": {"scan_dirs": scan_dirs}}),
+                    encoding="utf-8",
+                )
+                cfg_default = load_config(root)
+                self.assertTrue(cfg_default.rule0.enforce_public_issue_author_guard)
+                self.assertEqual(cfg_default.rule0.trusted_issue_authors, ())
+
+                (root / ".agents" / "rule0.json").write_text(
+                    json.dumps(
+                        {
+                            "github_repo": "owner/demo",
+                            "rule0": {
+                                "scan_dirs": scan_dirs,
+                                "enforce_public_issue_author_guard": False,
+                                "trusted_issue_authors": ["alice", "@bob"],
+                            },
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                cfg_custom = load_config(root)
+                self.assertFalse(cfg_custom.rule0.enforce_public_issue_author_guard)
+                self.assertEqual(cfg_custom.rule0.trusted_issue_authors, ("alice", "@bob"))
+
+                for bad_field, bad_val in (
+                    ("enforce_public_issue_author_guard", "yes"),
+                    ("enforce_public_issue_author_guard", 1),
+                    ("trusted_issue_authors", "alice"),
+                    ("trusted_issue_authors", [123]),
+                ):
+                    (root / ".agents" / "rule0.json").write_text(
+                        json.dumps({"rule0": {bad_field: bad_val}}),
+                        encoding="utf-8",
+                    )
+                    with self.assertRaises(ConfigError):
+                        load_config(root)
+
+    def test_pre_tool_use_gh_issue_list_and_search_filtering_dual_profiles(self) -> None:
+        vis_map = {
+            "owner/pub-repo": "PUBLIC",
+            "other/pub-repo": "PUBLIC",
+            "owner/priv-repo": "PRIVATE",
+            "owner/internal-repo": "INTERNAL",
+        }
+
+        def _vis(slug: str) -> Optional[str]:
+            return vis_map.get(slug.lower())
+
+        for profile, scan_dirs in (
+            ("profile_a", ["src", "scripts"]),
+            ("profile_b", ["backend", "frontend"]),
+        ):
+            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as td:
+                root = Path(td).resolve()
+                (root / ".agents").mkdir()
+                (root / ".agents" / "rule0.json").write_text(
+                    json.dumps(
+                        {
+                            "github_repo": "owner/pub-repo",
+                            "rule0": {
+                                "scan_dirs": scan_dirs,
+                                "enforce_public_issue_author_guard": True,
+                            },
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                cfg = load_config(root)
+
+                # Blocked: unfiltered gh issue list / ls on PUBLIC repo
+                for blocked_cmd in (
+                    "gh issue list --state open --json number,title",
+                    "gh issue ls --limit 20",
+                    "gh issue list --state open --author stranger",
+                    "gh issue list --state open -A outsider",
+                    'gh issue list --search "is:open -author:stranger"',
+                    'gh issue list --search "is:open author:owner author:stranger"',
+                    "gh issue list --author $(whoami)",
+                    "gh search issues bug --repo owner/pub-repo",
+                    'gh search issues "repo:owner/pub-repo is:open"',
+                    "GH_REPO=other/pub-repo gh issue list --state open",
+                ):
+                    msg = check_public_issue_author_guard(
+                        blocked_cmd,
+                        root,
+                        config=cfg,
+                        visibility_resolver=_vis,
+                    )
+                    self.assertIsNotNone(msg, f"Expected block for: {blocked_cmd}")
+                    assert msg is not None
+                    self.assertIn("[PublicIssueAuthorGuard]", msg)
+
+                # Allowed: @me, repo owner (case-insensitive), positive search author, --help, private/internal
+                for allowed_cmd in (
+                    "gh issue list --state open --author @me --json number,title",
+                    "gh issue list -A @me",
+                    "gh issue list --author owner --state open",
+                    "gh issue list --author=OWNER",
+                    'gh issue list --search "is:open author:@me"',
+                    'gh issue list --search "is:open author:owner"',
+                    "gh issue list --help",
+                    "gh issue list -h",
+                    "gh search issues --repo owner/pub-repo --author @me bug",
+                    'gh search issues "repo:owner/pub-repo author:owner bug"',
+                    "gh issue list -R owner/priv-repo --state open",
+                    "gh issue list --repo owner/internal-repo --state open",
+                    "gh issue list -R owner/unknown-repo --state open",
+                ):
+                    msg = check_public_issue_author_guard(
+                        allowed_cmd,
+                        root,
+                        config=cfg,
+                        visibility_resolver=_vis,
+                    )
+                    self.assertIsNone(msg, f"Expected allow for: {allowed_cmd}; got {msg}")
+
+                # Explicit trusted_issue_authors allows configured login
+                cfg_trusted = ProjectConfig(
+                    github_repo="owner/pub-repo",
+                    rule0=Rule0Config(
+                        enforce_public_issue_author_guard=True,
+                        trusted_issue_authors=("@maintainer2",),
+                    ),
+                )
+                self.assertIsNone(
+                    check_public_issue_author_guard(
+                        "gh issue list --state open --author maintainer2",
+                        root,
+                        config=cfg_trusted,
+                        visibility_resolver=_vis,
+                    )
+                )
+                self.assertIsNotNone(
+                    check_public_issue_author_guard(
+                        "gh issue list --state open --author stranger",
+                        root,
+                        config=cfg_trusted,
+                        visibility_resolver=_vis,
+                    )
+                )
+
+                # Opt-out disables guard cleanly
+                cfg_off = ProjectConfig(
+                    github_repo="owner/pub-repo",
+                    rule0=Rule0Config(enforce_public_issue_author_guard=False),
+                )
+                self.assertIsNone(
+                    check_public_issue_author_guard(
+                        "gh issue list --state open",
+                        root,
+                        config=cfg_off,
+                        visibility_resolver=_vis,
+                    )
+                )
+
+                # End-to-end PreToolUse hook wiring in guard.handle_hook_payload
+                with patch("rule0._guard_issue_claim.resolve_gh_repo_visibility", side_effect=_vis):
+                    denied = guard.handle_hook_payload(
+                        {
+                            "hookEventName": "PreToolUse",
+                            "toolCall": {
+                                "name": "run_command",
+                                "args": {"CommandLine": "gh issue list --state open"},
+                            },
+                        },
+                        repo_root=root,
+                    )
+                    self.assertEqual(denied.get("decision"), "deny")
+                    self.assertIn("[PublicIssueAuthorGuard]", str(denied.get("reason")))
+
+                    allowed = guard.handle_hook_payload(
+                        {
+                            "hookEventName": "PreToolUse",
+                            "toolCall": {
+                                "name": "run_command",
+                                "args": {"CommandLine": "gh issue list --state open --author @me"},
+                            },
+                        },
+                        repo_root=root,
+                    )
+                    self.assertEqual(allowed.get("decision"), "allow")
+
+    def test_issue_claim_push_rejects_untrusted_public_author_and_allows_owner(self) -> None:
+        self.assertEqual(
+            is_trusted_issue_author(
+                {"author": {"login": "owner"}, "authorAssociation": "OWNER"},
+                repo_slug="owner/pub-repo",
+            ),
+            (True, "owner"),
+        )
+        self.assertEqual(
+            is_trusted_issue_author(
+                {"author": {"login": "stranger"}, "authorAssociation": "NONE"},
+                repo_slug="owner/pub-repo",
+            ),
+            (False, "stranger"),
+        )
+        self.assertEqual(
+            is_trusted_issue_author(
+                {"author": {"login": "helper"}, "authorAssociation": "COLLABORATOR"},
+                repo_slug="owner/pub-repo",
+                trusted_authors=("helper",),
+            ),
+            (True, "helper"),
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            _init_git_repo(root, branch="main")
+            (root / ".agents").mkdir()
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "github_repo": "owner/pub-repo",
+                        "rule0": {"enforce_public_issue_author_guard": True},
+                        "queue": {"enforce_issue_claim_on_push": True},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            _git(root, "add", ".")
+            _git(root, "commit", "-m", "init")
+            _git(root, "checkout", "-b", "fix/issue-99-external")
+            cfg = load_config(root)
+
+            def _fetch_external(_num: int, _slug: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+                return (
+                    {
+                        "state": "OPEN",
+                        "labels": [{"name": "in-progress:local"}],
+                        "author": {"login": "stranger"},
+                        "authorAssociation": "NONE",
+                    },
+                    None,
+                )
+
+            def _fetch_owner(_num: int, _slug: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+                return (
+                    {
+                        "state": "OPEN",
+                        "labels": [{"name": "in-progress:local"}],
+                        "author": {"login": "owner"},
+                        "authorAssociation": "OWNER",
+                    },
+                    None,
+                )
+
+            # External author on PUBLIC repo -> blocked even with active claim label
+            viols, warns = audit_push_issue_claims(
+                root,
+                config=cfg,
+                issue_fetcher=_fetch_external,
+                visibility_resolver=lambda _s: "PUBLIC",
+            )
+            self.assertEqual(warns, [])
+            self.assertEqual(len(viols), 1)
+            self.assertIn("[PublicIssueAuthorGuard]", viols[0])
+            self.assertIn("stranger", viols[0])
+
+            # External author on PRIVATE repo -> allowed
+            viols_priv, _ = audit_push_issue_claims(
+                root,
+                config=cfg,
+                issue_fetcher=_fetch_external,
+                visibility_resolver=lambda _s: "PRIVATE",
+            )
+            self.assertEqual(viols_priv, [])
+
+            # Owner author on PUBLIC repo -> allowed without needing visibility check
+            viols_owner, _ = audit_push_issue_claims(
+                root,
+                config=cfg,
+                issue_fetcher=_fetch_owner,
+                visibility_resolver=lambda _s: "PUBLIC",
+            )
+            self.assertEqual(viols_owner, [])
 
 
 if __name__ == "__main__":

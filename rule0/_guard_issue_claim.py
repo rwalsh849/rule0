@@ -6,6 +6,7 @@ sibling `rule0._guard_*` helpers (zero imports from `queue_tracker` or `train_en
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
@@ -15,18 +16,21 @@ import subprocess
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from rule0._guard_gh_leak import (
+    VisibilityResolver,
     advance_shell_cwd,
     exe_stem,
     normalize_github_repo_slug,
     resolve_cmd_dir,
     resolve_origin_github_repo,
     split_shell_commands,
+    split_shell_commands_with_env,
 )
 from rule0._guard_hooks import (
     CHECKOUT_PATHSPEC_FLAGS,
     extract_first_positional,
     parse_git_prefix,
     parse_git_push_args,
+    resolve_gh_repo_visibility,
     resolve_git_branch,
     resolve_upstream_default_ref,
 )
@@ -372,7 +376,7 @@ def fetch_github_issue_via_gh(
             f"[IssueClaimGate] `gh` CLI is not available; skipping online issue claim verification "
             f"for #{issue_number} (air-gapped/offline host).",
         )
-    cmd = ["gh", "issue", "view", str(issue_number), "--json", "state,labels,title,url"]
+    cmd = ["gh", "issue", "view", str(issue_number), "--json", "state,labels,title,url,author,authorAssociation"]
     clean_slug = str(repo_slug or "").strip()
     if clean_slug:
         cmd.extend(["-R", clean_slug])
@@ -443,6 +447,59 @@ def _extract_label_names(issue_data: Mapping[str, Any]) -> Set[str]:
     return names
 
 
+def _normalize_author_token(raw: str) -> str:
+    cleaned = str(raw or "").strip().strip("'\"")
+    if not cleaned:
+        return ""
+    lowered = cleaned.lower()
+    if lowered == "@me":
+        return "@me"
+    return lowered.lstrip("@")
+
+
+def _trusted_author_set(repo_slug: str, trusted_authors: Sequence[str] = (), *, include_me: bool = True) -> Set[str]:
+    allowed: Set[str] = {"@me"} if include_me else set()
+    norm_slug = normalize_github_repo_slug(repo_slug) if repo_slug else None
+    if norm_slug and "/" in norm_slug:
+        owner = norm_slug.split("/", 1)[0].strip().lower()
+        if owner:
+            allowed.add(owner)
+    for raw in trusted_authors:
+        norm = _normalize_author_token(raw)
+        if norm:
+            allowed.add(norm)
+    return allowed
+
+
+def is_trusted_issue_author(
+    issue_data: Mapping[str, Any],
+    *,
+    repo_slug: str = "",
+    trusted_authors: Sequence[str] = (),
+) -> Tuple[bool, str]:
+    """Return ``(is_trusted, author_label)`` for a GitHub issue payload.
+
+    Trusts ``authorAssociation == "OWNER"`` or an ``author.login`` matching the
+    repository owner or ``trusted_authors``.
+    """
+    raw_assoc = issue_data.get("authorAssociation")
+    assoc = str(raw_assoc).strip().upper() if isinstance(raw_assoc, str) else ""
+    raw_author = issue_data.get("author")
+    login = ""
+    if isinstance(raw_author, Mapping):
+        raw_login = raw_author.get("login")
+        if isinstance(raw_login, str):
+            login = raw_login.strip()
+    elif isinstance(raw_author, str):
+        login = raw_author.strip()
+
+    norm_login = _normalize_author_token(login)
+    allowed = _trusted_author_set(repo_slug, trusted_authors, include_me=False)
+    if assoc == "OWNER" or (norm_login and norm_login in allowed):
+        return True, (login or assoc or "OWNER")
+    return False, (login or assoc or "unknown")
+
+
 def audit_push_issue_claims(
     repo_root: Path,
     *,
@@ -452,6 +509,7 @@ def audit_push_issue_claims(
     ref_override: Optional[str] = None,
     remote_sha: Optional[str] = None,
     issue_fetcher: Optional[IssueFetcher] = None,
+    visibility_resolver: Optional[VisibilityResolver] = None,
 ) -> Tuple[List[str], List[str]]:
     """Verify referenced open issues on the feature branch / unpushed commits are claimed.
 
@@ -543,6 +601,26 @@ def audit_push_issue_claims(
         state = str(issue_data.get("state") or "open").strip().lower()
         if state != "open":
             continue
+        if cfg.rule0.enforce_public_issue_author_guard and (
+            "author" in issue_data or "authorAssociation" in issue_data
+        ):
+            trusted_ok, author_label = is_trusted_issue_author(
+                issue_data,
+                repo_slug=repo_slug,
+                trusted_authors=cfg.rule0.trusted_issue_authors,
+            )
+            if not trusted_ok:
+                vis_fn = visibility_resolver if visibility_resolver is not None else resolve_gh_repo_visibility
+                raw_vis = vis_fn(repo_slug) if repo_slug else None
+                norm_vis = raw_vis.strip().upper() if isinstance(raw_vis, str) and raw_vis.strip() else ""
+                if norm_vis == "PUBLIC":
+                    owner_hint = repo_slug.split("/", 1)[0] if "/" in repo_slug else "the repository owner"
+                    violations.append(
+                        f"[PublicIssueAuthorGuard] Referenced open issue #{num} was authored by untrusted "
+                        f"account `{author_label}` (expected repository owner `{owner_hint}` or an entry in "
+                        f"`rule0.trusted_issue_authors`). Refusing to push work for an external public-repo issue."
+                    )
+                    continue
         labels = _extract_label_names(issue_data)
         blocking_hits = sorted(labels & _BLOCKING_CLAIM_LABELS)
         if blocking_hits:
@@ -766,3 +844,323 @@ def check_issue_claim_command_guard(
                 return "\n".join(violations), warnings
 
     return None, warnings
+
+
+_GH_ISSUE_LIST_VALUE_FLAGS = frozenset(
+    {
+        "-a",
+        "--assignee",
+        "-A",
+        "--author",
+        "--app",
+        "-l",
+        "--label",
+        "-L",
+        "--limit",
+        "--mention",
+        "-m",
+        "--milestone",
+        "-S",
+        "--search",
+        "-s",
+        "--state",
+        "--json",
+        "-q",
+        "--jq",
+        "-t",
+        "--template",
+        "-R",
+        "--repo",
+    }
+)
+_GH_SEARCH_ISSUES_VALUE_FLAGS = frozenset(
+    {
+        "--assignee",
+        "--author",
+        "--app",
+        "--closed",
+        "--commenter",
+        "--comments",
+        "--created",
+        "--interactions",
+        "--involves",
+        "--json",
+        "-q",
+        "--jq",
+        "--label",
+        "-L",
+        "--limit",
+        "--match",
+        "--mentions",
+        "--milestone",
+        "--order",
+        "--owner",
+        "--reactions",
+        "-R",
+        "--repo",
+        "--sort",
+        "--state",
+        "-t",
+        "--template",
+        "--updated",
+        "--visibility",
+    }
+)
+_SEARCH_AUTHOR_QUAL_RE = re.compile(r'(?<![-\w])author:("[^"]*"|\'[^\']*\'|\S+)', re.IGNORECASE)
+_SEARCH_REPO_QUAL_RE = re.compile(r'(?<![-\w])repo:("[^"]*"|\'[^\']*\'|\S+)', re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class _ParsedGhIssueQuery:
+    command_label: str
+    target_slugs: Tuple[str, ...]
+    author_filters: Tuple[str, ...]
+    has_unverifiable_author: bool
+
+
+def _extract_search_qualifiers(query: str, pattern: re.Pattern[str]) -> List[str]:
+    values: List[str] = []
+    for match in pattern.finditer(str(query or "")):
+        val = match.group(1).strip().strip("'\"")
+        if val:
+            values.append(val)
+    return values
+
+
+def _parse_gh_issue_query_cmd(
+    tokens: Sequence[str],
+    tok_substs: Sequence[bool],
+) -> Optional[_ParsedGhIssueQuery]:
+    """Parse ``gh issue list`` and ``gh search issues`` invocations for author filtering."""
+    if len(tokens) < 3 or exe_stem(tokens[0]) != "gh":
+        return None
+    if any(t in ("-h", "--help") for t in tokens[1:]):
+        return None
+
+    sub1 = tokens[1]
+    sub2 = tokens[2]
+    is_issue_list = sub1 == "issue" and sub2 in ("list", "ls")
+    is_search_issues = sub1 == "search" and sub2 == "issues"
+    if not (is_issue_list or is_search_issues):
+        return None
+
+    value_flags = _GH_ISSUE_LIST_VALUE_FLAGS if is_issue_list else _GH_SEARCH_ISSUES_VALUE_FLAGS
+    target_slugs: List[str] = []
+    author_filters: List[str] = []
+    has_unverifiable_author = False
+
+    i = 3
+    after_double_dash = False
+    while i < len(tokens):
+        tok = tokens[i]
+        has_subst = tok_substs[i] if i < len(tok_substs) else False
+        if not after_double_dash and tok == "--":
+            after_double_dash = True
+            i += 1
+            continue
+
+        if not after_double_dash and tok.startswith("-"):
+            flag = tok
+            val: Optional[str] = None
+            val_subst = has_subst
+            if "=" in tok:
+                flag, val = tok.split("=", 1)
+            elif flag in value_flags and i + 1 < len(tokens):
+                i += 1
+                val = tokens[i]
+                val_subst = has_subst or (tok_substs[i] if i < len(tok_substs) else False)
+
+            if flag in ("-R", "--repo") and val:
+                norm_slug = normalize_github_repo_slug(val) or val.strip()
+                if norm_slug:
+                    target_slugs.append(norm_slug)
+            elif flag in ("-A", "--author"):
+                if val_subst or not val:
+                    has_unverifiable_author = True
+                else:
+                    author_filters.append(val)
+            elif is_issue_list and flag in ("-S", "--search") and val is not None:
+                if val_subst:
+                    has_unverifiable_author = True
+                else:
+                    author_filters.extend(_extract_search_qualifiers(val, _SEARCH_AUTHOR_QUAL_RE))
+            i += 1
+            continue
+
+        if is_search_issues:
+            for raw_repo in _extract_search_qualifiers(tok, _SEARCH_REPO_QUAL_RE):
+                norm_slug = normalize_github_repo_slug(raw_repo) or raw_repo.strip()
+                if norm_slug:
+                    target_slugs.append(norm_slug)
+            found_authors = _extract_search_qualifiers(tok, _SEARCH_AUTHOR_QUAL_RE)
+            if found_authors:
+                if has_subst:
+                    has_unverifiable_author = True
+                else:
+                    author_filters.extend(found_authors)
+        i += 1
+
+    return _ParsedGhIssueQuery(
+        command_label="gh issue list" if is_issue_list else "gh search issues",
+        target_slugs=tuple(target_slugs),
+        author_filters=tuple(author_filters),
+        has_unverifiable_author=has_unverifiable_author,
+    )
+
+
+def check_public_issue_author_guard(
+    cmd_line: str,
+    worktree_dir: Path,
+    *,
+    config: Optional[ProjectConfig] = None,
+    visibility_resolver: Optional[VisibilityResolver] = None,
+    source_root: Optional[Path] = None,
+) -> Optional[str]:
+    """Fail-closed ``PreToolUse`` guard requiring owner/trusted ``--author`` on PUBLIC repo issue queries."""
+    base_dir = Path(os.path.abspath(str(worktree_dir)))
+    if base_dir.exists():
+        base_dir = base_dir.resolve()
+    if source_root is not None:
+        source_base_dir = Path(os.path.abspath(str(source_root)))
+        if source_base_dir.exists():
+            source_base_dir = source_base_dir.resolve()
+    else:
+        source_base_dir = base_dir
+
+    cfg = config if config is not None else load_config(source_base_dir)
+    if not cfg.rule0.enforce_public_issue_author_guard:
+        return None
+
+    resolver = visibility_resolver if visibility_resolver is not None else resolve_gh_repo_visibility
+    vis_cache: Dict[str, str] = {}
+
+    def _get_vis(slug: Optional[str]) -> str:
+        if not slug:
+            return "UNKNOWN"
+        key = slug.lower()
+        if key not in vis_cache:
+            raw_v = resolver(slug)
+            norm = raw_v.strip().upper() if isinstance(raw_v, str) and raw_v.strip() else ""
+            vis_cache[key] = norm if norm in ("PUBLIC", "PRIVATE", "INTERNAL") else "UNKNOWN"
+        return vis_cache[key]
+
+    configured_source = normalize_github_repo_slug(cfg.github_repo) if cfg.github_repo else None
+    origin_cache: Dict[Path, Optional[str]] = {}
+    shell_vars: Dict[str, str] = {}
+    exported_gh_repo: Optional[str] = None
+    gh_repo_unset = False
+
+    def _get_origin(d: Path) -> Optional[str]:
+        if d not in origin_cache:
+            origin_cache[d] = resolve_origin_github_repo(d)
+        return origin_cache[d]
+
+    cur_dir = base_dir
+    for seg_env, tokens, tok_substs in split_shell_commands_with_env(cmd_line):
+        if not tokens:
+            for k, v in seg_env.items():
+                if v is not None:
+                    shell_vars[k] = v
+                    if k == "GH_REPO" and (
+                        exported_gh_repo is not None or (not gh_repo_unset and bool(os.environ.get("GH_REPO")))
+                    ):
+                        exported_gh_repo = v
+            continue
+        exe = exe_stem(tokens[0])
+        if exe == "export":
+            for arg in tokens[1:]:
+                if arg == "--" or arg.startswith("-"):
+                    continue
+                if "=" in arg:
+                    k, v = arg.split("=", 1)
+                    shell_vars[k] = v
+                    if k == "GH_REPO":
+                        exported_gh_repo = v
+                        gh_repo_unset = False
+                elif arg == "GH_REPO" and "GH_REPO" in shell_vars:
+                    exported_gh_repo = shell_vars["GH_REPO"]
+                    gh_repo_unset = False
+            continue
+        if exe == "unset":
+            for arg in tokens[1:]:
+                if arg == "GH_REPO":
+                    shell_vars.pop("GH_REPO", None)
+                    exported_gh_repo = None
+                    gh_repo_unset = True
+            continue
+        next_dir = advance_shell_cwd(tokens, cur_dir)
+        if next_dir is not None:
+            cur_dir = next_dir
+            continue
+        if exe != "gh":
+            continue
+
+        parsed = _parse_gh_issue_query_cmd(tokens, tok_substs)
+        if parsed is None:
+            continue
+
+        seg_cfg = cfg
+        if cur_dir != base_dir and cur_dir != source_base_dir and cur_dir.exists():
+            cfg_path = find_config_path(cur_dir)
+            if cfg_path is not None:
+                seg_cfg = load_config(cur_dir, config_path=cfg_path)
+        if not seg_cfg.rule0.enforce_public_issue_author_guard:
+            continue
+
+        target_slugs: List[str] = list(parsed.target_slugs)
+        if not target_slugs:
+            raw_env_repo: Optional[str]
+            if "GH_REPO" in seg_env:
+                raw_env_repo = seg_env["GH_REPO"]
+            elif "__CLEAR_ENV__" in seg_env:
+                raw_env_repo = None
+            elif exported_gh_repo is not None:
+                raw_env_repo = exported_gh_repo
+            elif not gh_repo_unset:
+                raw_env_repo = os.environ.get("GH_REPO")
+            else:
+                raw_env_repo = None
+            if raw_env_repo and raw_env_repo.strip():
+                target_slugs.append(normalize_github_repo_slug(raw_env_repo) or raw_env_repo.strip())
+
+        if not target_slugs:
+            fallback_slug = (
+                (normalize_github_repo_slug(seg_cfg.github_repo) if seg_cfg.github_repo else None)
+                or configured_source
+                or _get_origin(cur_dir)
+            )
+            if fallback_slug:
+                target_slugs.append(fallback_slug)
+
+        for target_slug in target_slugs:
+            if _get_vis(target_slug) != "PUBLIC":
+                continue
+
+            trusted = _trusted_author_set(target_slug, seg_cfg.rule0.trusted_issue_authors, include_me=True)
+            owner_hint = target_slug.split("/", 1)[0] if "/" in target_slug else ""
+            fix_hint = f"`--author @me` (or `--author {owner_hint}`)" if owner_hint else "`--author @me`"
+
+            if parsed.has_unverifiable_author:
+                return (
+                    f"[PublicIssueAuthorGuard] Blocked `{parsed.command_label}` targeting PUBLIC repository "
+                    f"`{target_slug}`: cannot statically verify shell command substitution in `--author`/`--search`; "
+                    f"pass a literal trusted filter such as {fix_hint}."
+                )
+
+            if not parsed.author_filters:
+                return (
+                    f"[PublicIssueAuthorGuard] Blocked unfiltered `{parsed.command_label}` targeting PUBLIC "
+                    f"repository `{target_slug}`: pass {fix_hint} so external issues and untrusted issue bodies "
+                    "are not pulled into agent context. To allow additional authors, add them to "
+                    "`rule0.trusted_issue_authors` in `.agents/rule0.json`."
+                )
+
+            untrusted = [raw for raw in parsed.author_filters if _normalize_author_token(raw) not in trusted]
+            if untrusted:
+                return (
+                    f"[PublicIssueAuthorGuard] Blocked `{parsed.command_label}` targeting PUBLIC repository "
+                    f"`{target_slug}` with untrusted author filter(s) {untrusted}: only `@me`, repository owner "
+                    f"`{owner_hint or 'OWNER'}`, or `rule0.trusted_issue_authors` are permitted."
+                )
+
+    return None
