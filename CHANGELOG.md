@@ -2,6 +2,30 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
+## 2.6.0 (2026-12-31)
+
+Minor feature & hardening release graduating recurring pre-main audit catches into mechanical S1 diff checks (`#382`, PR #383), preventing false hook denials on provably read-only inspection shell segments (`#380`, PR #381, PR #384), and adding custom hook-wrapper divergence advice with persisted user acceptance in `.agents/rule0.json` (`#385`, PR #386), plus pre-release cold-audit hardening.
+
+### Added & Hardened
+- **Read-Only Shell Inspection Exemption in `classify_release_cmd` (`rule0/_guard_hooks.py`, `rule0/guard.py`, `spec/contracts/CONTRACT-004-hook-protocols.md`, `tests/test_guard.py` — `#380`, PR #381, PR #384):**
+  - Added `is_read_only_shell_segment()` and `matches_non_readonly_shell_patterns()` so read-only inspection commands (e.g. `rg`, `grep`, `cat`, `head`, `tail`, `git diff`/`log`/`show`) mentioning release script names in arguments no longer trigger false `PreToolUse` mutating-release denials.
+  - Hardened against shell bypasses: rejects command substitutions, output redirections (including unspaced `file>/tmp/out`), `rg --pre`, `git -c`/`--config-env`/`--ext-diff`/`--output`, env-var prefixes (`GIT_EXTERNAL_DIFF=...`, `X=$(...)`, `AWS_PROFILE=...`), and non-allowlisted command runners (`env`, `fd`, `less`, `more`).
+- **Diff-Scoped AST Checks (`rule0/_guard_ast.py`, `rule0/guard.py`, `tests/test_guard.py` — `#382`, PR #383):**
+  - Added `[Diff HttpNoTimeout]` flagging newly added `requests.*` and `urllib.request.urlopen` calls without an explicit `timeout` (accepting 3rd positional `timeout` on `urlopen`).
+  - Added `[Diff NanEquality]` flagging newly added direct `==`/`!=` comparisons against `float("nan")`, `math.nan`, `np.nan`, `numpy.nan`, or `cmath.nan`.
+  - Added `[Diff NonAtomicStateWrite]` flagging newly added direct `write_text`/`write_bytes` calls on state/cache/stamp/checkpoint/manifest/baseline/lockfile/index paths using camelCase-aware word-token matching (ignoring temp-file writes and static web/doc `index.html`/`.md`/`.ts`/`.js` files).
+- **Hook-Wrapper Divergence Advice & Persisted Acceptance (`rule0/_guard_advise.py`, `rule0/_config_models.py`, `rule0/config.py`, `spec/schemas/rule0_config.schema.json`, `spec/capabilities/CAP-001.md`, `tests/test_guard.py` — `#385`, PR #386):**
+  - Added `custom_hook_wrapper_divergence` advisor check in `rule0 guard --advise` detecting local `.agents/hooks.json` Python wrappers that fork `PreToolUse`/`PostToolUse`/`Stop` dispatch instead of delegating to `rule0.guard.handle_hook_payload()` + `Rule0Plugin`.
+  - Added `rule0.accepted_advice` (`Dict[str, str]`, mapping advice key to non-empty rationale) in `.agents/rule0.json` so users can persist intentional acceptances without repeated advisor nags.
+- **Companion Workflow Pin (`enforcement/github-actions/rule0-issue-lifecycle.yml`):**
+  - Bumped `DEFAULT_POWERUSER_REF` from `v0.2.13` to `v0.2.16`.
+
+### Upgrade Notes
+- **New default-ON diff checks (`2.5.0` → `2.6.0`):**
+  1. **`[Diff HttpNoTimeout]`, `[Diff NanEquality]`, and `[Diff NonAtomicStateWrite]`** apply strictly to newly added Python lines in Git diffs (never legacy untouched code). Add explicit timeouts, use `math.isnan()`, write state atomically via temp-file + `os.replace()`, or annotate intentional exceptions with `# rule0-ok: <reason>`.
+  2. **`rule0.accepted_advice`** is strictly opt-in (`{}` by default). Existing `.agents/rule0.json` configs require zero changes.
+- **Recommended upgrade command:** `pip install -U "rule0==2.6.0" && rule0 sync --repo-root . --show-upgrade-notes` (companion trio: `rule0==2.6.0`, `rule0-sdid==0.16.0`, `rule0-poweruser==0.2.16`).
+
 ## 2.5.0 (2026-12-30)
 
 Minor feature & fail-closed default release driven by empirical findings from the 3-arm Rule 0 enforcement ablation study: auto-auditing dirty Git diffs during `rule0 guard --check` (`#374`), auto-enabling `PreToolUse` pre-edit context hooks whenever an SDID `system_graph.json` is present (`#375`), adding `--mutate-diff` to `rule0 verify` (`#376`), and pre-release cold-audit hardening (PR #377, PR #378).
