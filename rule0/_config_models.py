@@ -302,6 +302,7 @@ class Rule0Config:
     domain_probes_doc: str = "docs/agents/DOMAIN_PROBES.md"
     locked_clean_paths: Tuple[str, ...] = ()
     ratchet_caps: Dict[str, int] = field(default_factory=dict)
+    accepted_advice: Dict[str, str] = field(default_factory=dict)
     mutating_release_patterns: Tuple[str, ...] = ()
     full_sweep_patterns: Tuple[str, ...] = ()
     check_subprocess_timeout: bool = False
@@ -577,6 +578,7 @@ KNOWN_RULE0_KEYS = frozenset(
         "domain_probes_doc",
         "locked_clean_paths",
         "ratchet_caps",
+        "accepted_advice",
         "mutating_release_patterns",
         "full_sweep_patterns",
         "check_subprocess_timeout",

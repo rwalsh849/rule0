@@ -1968,6 +1968,74 @@ class TestRule0GuardDualProfile(unittest.TestCase):
             clean_viols = audit_diff_rule0_invariants(root, use_cache=False)
             self.assertEqual(clean_viols, [])
 
+    def test_issue_385_custom_hook_divergence_advice_and_persisted_acceptance(self) -> None:
+        from rule0.config import ConfigError, load_config
+        from rule0.guard import build_adoption_advice
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            (root / ".agents").mkdir()
+            (root / "scripts").mkdir()
+            (root / ".agents" / "hooks.json").write_text(
+                json.dumps(
+                    {
+                        "custom-guard": {
+                            "PreToolUse": [{"matcher": "run_command", "hooks": [{"type": "command", "command": 'python "../scripts/local_hook.py"'}]}],
+                            "Stop": [{"type": "command", "command": 'python "../scripts/local_hook.py"'}],
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (root / "scripts" / "local_hook.py").write_text(
+                "def handle_hook_payload(payload):\n"
+                "    if payload.get('hookEventName') == 'PreToolUse':\n"
+                "        return {'decision': 'allow'}\n"
+                "    if payload.get('hookEventName') == 'Stop':\n"
+                "        return {'decision': 'stop'}\n"
+                "    return {}\n",
+                encoding="utf-8",
+            )
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps({"rule0": {"scan_dirs": ["scripts"]}}),
+                encoding="utf-8",
+            )
+
+            adv = build_adoption_advice(root)
+            rec_ids = [r["id"] for r in adv["recommendations"]]
+            self.assertIn("custom_hook_wrapper_divergence", rec_ids)
+            self.assertEqual(adv["accepted_recommendation_count"], 0)
+
+            # Persisting acceptance in rule0.accepted_advice suppresses repeated nagging
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "rule0": {
+                            "scan_dirs": ["scripts"],
+                            "accepted_advice": {
+                                "custom_hook_wrapper_divergence": "Intentional legacy wrapper until plugin migration"
+                            },
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            adv_acc = build_adoption_advice(root)
+            self.assertNotIn("custom_hook_wrapper_divergence", [r["id"] for r in adv_acc["recommendations"]])
+            acc_ids = {r["id"]: r["accepted_reason"] for r in adv_acc["accepted_recommendations"]}
+            self.assertEqual(
+                acc_ids.get("custom_hook_wrapper_divergence"),
+                "Intentional legacy wrapper until plugin migration",
+            )
+
+            # Empty rationale fails closed
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps({"rule0": {"accepted_advice": {"custom_hook_wrapper_divergence": "   "}}}),
+                encoding="utf-8",
+            )
+            with self.assertRaises(ConfigError):
+                load_config(root)
+
     def test_baseline_report_warns_on_zero_files_scanned_with_unscanned_python_dirs(self) -> None:
         from contextlib import redirect_stdout
         import io

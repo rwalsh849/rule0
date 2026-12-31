@@ -163,6 +163,21 @@ def _parse_source_extensions(raw: Any) -> Tuple[str, ...]:
     return tuple(out)
 
 
+def _parse_accepted_advice(raw: Any) -> Dict[str, str]:
+    mapping = _require_mapping(raw, "rule0.accepted_advice")
+    out: Dict[str, str] = {}
+    for k, v in mapping.items():
+        key = str(k).strip()
+        if not key:
+            raise ConfigError("Keys in 'rule0.accepted_advice' must be non-empty advice IDs")
+        if not isinstance(v, str) or not v.strip():
+            raise ConfigError(
+                f"Config field 'rule0.accepted_advice.{key}' must be a non-empty rationale string, got {v!r}"
+            )
+        out[key] = v.strip()
+    return out
+
+
 def _parse_ratchet_caps(raw: Any) -> Dict[str, int]:
     mapping = _require_mapping(raw, "rule0.ratchet_caps")
     allowed = frozenset(VALID_RATCHET_CATEGORIES)
@@ -479,6 +494,9 @@ def _parse_rule0_section(raw: Mapping[str, Any]) -> Rule0Config:
         ratchet_caps=_parse_ratchet_caps(raw["ratchet_caps"])
         if "ratchet_caps" in raw
         else dict(defaults.ratchet_caps),
+        accepted_advice=_parse_accepted_advice(raw["accepted_advice"])
+        if "accepted_advice" in raw
+        else dict(defaults.accepted_advice),
         mutating_release_patterns=_require_str_tuple(
             raw["mutating_release_patterns"], "rule0.mutating_release_patterns"
         )
