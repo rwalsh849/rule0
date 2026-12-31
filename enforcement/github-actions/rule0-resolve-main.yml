@@ -43,7 +43,7 @@ on:
       rule0_ref:
         description: "Legacy optional rule0 git tag/SHA (retained for workflow_call compatibility)"
         required: false
-        default: "v2.5.0"
+        default: "v2.6.0"
         type: string
       poweruser_path:
         description: "Relative path to an optional rule0-poweruser submodule (set empty '' for pip install mode)"

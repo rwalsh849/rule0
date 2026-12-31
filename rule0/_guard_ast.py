@@ -911,8 +911,14 @@ def scan_python_file(
             if http_label is not None:
                 has_kwargs_unpack = any(k.arg is None for k in node.keywords)
                 timeout_kw = next((k for k in node.keywords if k.arg == "timeout"), None)
-                missing_timeout = timeout_kw is None or (
-                    isinstance(timeout_kw.value, ast.Constant) and timeout_kw.value.value is None
+                has_positional_timeout = (
+                    http_label == "urllib.request.urlopen"
+                    and len(node.args) >= 3
+                    and not (isinstance(node.args[2], ast.Constant) and node.args[2].value is None)
+                )
+                missing_timeout = not has_positional_timeout and (
+                    timeout_kw is None
+                    or (isinstance(timeout_kw.value, ast.Constant) and timeout_kw.value.value is None)
                 )
                 if not has_kwargs_unpack and missing_timeout and not has_rule0_ok(lines, node.lineno):
                     http_timeouts.append({"file": rel_posix, "line": node.lineno, "call": http_label})
@@ -993,6 +999,9 @@ _STATE_WRITE_KEYWORDS: Tuple[str, ...] = (
     "index",
 )
 _TEMP_PATH_HINTS: Tuple[str, ...] = ("tmp", "temp")
+_STATIC_DOC_OR_WEB_EXTS: Tuple[str, ...] = (".html", ".htm", ".md", ".markdown", ".ts", ".tsx", ".js", ".jsx", ".css")
+_CAMEL_BOUNDARY_RE = re.compile(r"([a-z0-9])([A-Z])")
+_WORD_TOKEN_RE = re.compile(r"[a-z0-9]+")
 
 
 def _collect_http_timeout_aliases(tree: ast.AST) -> Tuple[Set[str], Set[str], Set[str]]:
@@ -1077,23 +1086,31 @@ def _match_non_atomic_state_write(node: ast.Call) -> Optional[str]:
     if not (isinstance(node.func, ast.Attribute) and node.func.attr in ("write_text", "write_bytes")):
         return None
     recv = node.func.value
-    tokens: List[str] = []
+    raw_parts: List[str] = []
+    str_literals: List[str] = []
     for sub in ast.walk(recv):
         if isinstance(sub, ast.Name):
-            tokens.append(sub.id.lower())
+            raw_parts.append(sub.id)
         elif isinstance(sub, ast.Attribute):
-            tokens.append(sub.attr.lower())
+            raw_parts.append(sub.attr)
         elif isinstance(sub, ast.Constant) and isinstance(sub.value, str):
-            tokens.append(sub.value.lower())
-    joined = " ".join(tokens)
-    if any(t in joined for t in _TEMP_PATH_HINTS):
+            raw_parts.append(sub.value)
+            str_literals.append(sub.value.lower())
+    word_tokens: Set[str] = set()
+    for part in raw_parts:
+        normalized = _CAMEL_BOUNDARY_RE.sub(r"\1_\2", part).lower()
+        word_tokens.update(_WORD_TOKEN_RE.findall(normalized))
+    if any(t in word_tokens for t in _TEMP_PATH_HINTS):
         return None
-    if any(kw in joined for kw in _STATE_WRITE_KEYWORDS):
-        try:
-            return ast.unparse(recv)
-        except (AttributeError, ValueError):
-            return joined[:40]
-    return None
+    matched_kws = [kw for kw in _STATE_WRITE_KEYWORDS if kw in word_tokens]
+    if not matched_kws:
+        return None
+    if matched_kws == ["index"] and any(lit.endswith(_STATIC_DOC_OR_WEB_EXTS) for lit in str_literals):
+        return None
+    try:
+        return ast.unparse(recv)
+    except (AttributeError, ValueError):
+        return " ".join(raw_parts)[:40]
 
 
 def _is_enum_class(cls_node: ast.ClassDef) -> bool:
