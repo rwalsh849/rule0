@@ -2,6 +2,19 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
+## 2.6.1 (2026-12-31)
+
+Drop-in patch release eliminating incremental multi-turn hook feedback when edits introduce `>10` violations or both structural and diff violations (PR #388).
+
+### Fixed
+- **Full-Batch Hook Violation Reporting (`rule0/guard.py`, `tests/test_guard.py` — PR #388):**
+  - Raised the hook violation display limit in `PreToolUse` and `Stop` from `10` to `100` (`_HOOK_MAX_VIOLATIONS = 100`) and added an explicit `... (+N more; run 'rule0 guard --repo-root . --check --no-cache' to see all)` overflow footer instead of silent truncation.
+  - Combined structural (`[Rule 0 AST Gate]`) and diff (`[Rule 0 Diff AST Gate]`) violations into a single hook response so agents see all findings in one pass.
+
+### Upgrade Notes
+- **Drop-in patch release (`2.6.0` → `2.6.1`):** Zero breaking CLI, config, or Python public API changes.
+- **Recommended upgrade command:** `pip install -U "rule0==2.6.1" && rule0 sync --repo-root . --show-upgrade-notes` (companion trio: `rule0==2.6.1`, `rule0-sdid==0.16.0`, `rule0-poweruser==0.2.16`).
+
 ## 2.6.0 (2026-12-31)
 
 Minor feature & hardening release graduating recurring pre-main audit catches into mechanical S1 diff checks (`#382`, PR #383), preventing false hook denials on provably read-only inspection shell segments (`#380`, PR #381, PR #384), and adding custom hook-wrapper divergence advice with persisted user acceptance in `.agents/rule0.json` (`#385`, PR #386), plus pre-release cold-audit hardening.
