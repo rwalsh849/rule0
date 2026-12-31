@@ -817,6 +817,21 @@ def audit_diff_rule0_invariants(
                     violations.append(
                         f"[Diff SubprocessNoTimeout] {rel}:{item['line']} `{item.get('call', 'subprocess.run')}()` must specify an explicit finite `timeout=`"
                     )
+        for item in res.get("http_timeouts", ()):
+            if _is_touched(int(item["line"])):
+                violations.append(
+                    f"[Diff HttpNoTimeout] {rel}:{item['line']} `{item.get('call', 'urlopen')}()` must specify an explicit finite `timeout=`"
+                )
+        for item in res.get("nan_equalities", ()):
+            if _is_touched(int(item["line"])):
+                violations.append(
+                    f"[Diff NanEquality] {rel}:{item['line']} direct equality comparison against NaN is always False/True — use `math.isnan()` or `math.isfinite()`"
+                )
+        for item in res.get("non_atomic_state_writes", ()):
+            if _is_touched(int(item["line"])):
+                violations.append(
+                    f"[Diff NonAtomicStateWrite] {rel}:{item['line']} direct `.{item['method']}()` on state/cache target `{item['target']}` — write to a sibling temp file and `os.replace()` atomically (or annotate `# rule0-ok:`)"
+                )
         if r0.check_unsafe_path_strip:
             for item in res.get("unsafe_path_strips", ()):
                 if _is_touched(int(item["line"])):
