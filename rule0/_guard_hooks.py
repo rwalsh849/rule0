@@ -801,16 +801,19 @@ def matches_non_readonly_shell_patterns(
     if not segments:
         return any(re.search(pat, cmd_line, re.IGNORECASE) for pat in patterns)
     cur_dir = cmd_worktree if cmd_worktree is not None else Path.cwd()
-    for _seg_env, tokens, tok_substs in segments:
+    for seg_env, tokens, tok_substs in segments:
+        env_prefix = " ".join(f"{k}={v}" for k, v in seg_env.items()) if seg_env else ""
         if not tokens:
+            if env_prefix and any(re.search(pat, env_prefix, re.IGNORECASE) for pat in patterns):
+                return True
             continue
         next_dir = advance_shell_cwd(tokens, cur_dir)
-        if next_dir is not None:
+        if next_dir is not None and not env_prefix and not any(tok_substs):
             cur_dir = next_dir
             continue
-        if is_read_only_shell_segment(tokens, cur_dir, has_subst=any(tok_substs)):
+        if not env_prefix and is_read_only_shell_segment(tokens, cur_dir, has_subst=any(tok_substs)):
             continue
-        seg_text = " ".join(tokens)
+        seg_text = f"{env_prefix} {' '.join(tokens)}".strip() if env_prefix else " ".join(tokens)
         if any(re.search(pat, seg_text, re.IGNORECASE) for pat in patterns):
             return True
     return False

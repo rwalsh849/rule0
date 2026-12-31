@@ -1887,8 +1887,8 @@ class TestRule0GuardDualProfile(unittest.TestCase):
             root = Path(td).resolve()
             cfg = ProjectConfig(
                 rule0=Rule0Config(
-                    mutating_release_patterns=(r"\brelease_tool\b", r"\bvalidate-release\b"),
-                    full_sweep_patterns=(r"\brelease_tool\b", r"\bvalidate-release\b"),
+                    mutating_release_patterns=(r"\brelease_tool\b", r"\bvalidate-release\b", r"AWS_PROFILE=prod"),
+                    full_sweep_patterns=(r"\brelease_tool\b", r"\bvalidate-release\b", r"AWS_PROFILE=prod"),
                 )
             )
             for readonly_cmd in (
@@ -1920,6 +1920,11 @@ class TestRule0GuardDualProfile(unittest.TestCase):
                 "git -c diff.external=sh diff scripts/release_tool.py",
                 "find . -name release_tool.py -exec rm {} +",
                 "git diff --output=/tmp/d.patch scripts/release_tool.py",
+                "X=$(release_tool)",
+                "X=$(release_tool) rg foo bar.py",
+                "AWS_PROFILE=prod ./scripts/push.sh",
+                "GIT_EXTERNAL_DIFF=release_tool git diff",
+                "cd $(release_tool)",
             ):
                 is_mut, force_full, _ = classify_release_cmd(mutating_cmd, root, root, config=cfg)
                 self.assertTrue(is_mut, mutating_cmd)
@@ -1937,21 +1942,48 @@ class TestRule0GuardDualProfile(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=str(root), capture_output=True, check=True)
             subprocess.run(["git", "commit", "-m", "init"], cwd=str(root), capture_output=True, check=True)
 
-            # Bad additions should all trigger diff AST violations
+            # Bad additions should all trigger diff AST violations (including template_state / attempt_state)
             target.write_text(
                 "import math\n"
                 "import urllib.request\n"
                 "from pathlib import Path\n"
-                "def bad(x: float, cache_path: Path) -> bool:\n"
+                "def bad(x: float, cache_path: Path, template_state: Path, attempt_state: Path) -> bool:\n"
                 "    urllib.request.urlopen('https://example.com')\n"
                 "    cache_path.write_text('{}', encoding='utf-8')\n"
+                "    template_state.write_text('{}', encoding='utf-8')\n"
+                "    attempt_state.write_text('{}', encoding='utf-8')\n"
                 "    return x == float('nan') or x != math.nan\n",
                 encoding="utf-8",
             )
             viols = audit_diff_rule0_invariants(root, use_cache=False)
             self.assertTrue(any("[Diff HttpNoTimeout]" in v for v in viols), viols)
-            self.assertTrue(any("[Diff NonAtomicStateWrite]" in v for v in viols), viols)
+            non_atomic_viols = [v for v in viols if "[Diff NonAtomicStateWrite]" in v]
+            self.assertEqual(len(non_atomic_viols), 3, non_atomic_viols)
             self.assertTrue(any("[Diff NanEquality]" in v for v in viols), viols)
+
+            # Clean equivalents (positional timeout, non-state words like timestamp/statement/index.html, tmp write, math.isnan)
+            target.write_text(
+                "import math\n"
+                "import urllib.request\n"
+                "from pathlib import Path\n"
+                "def good(x: float, out_dir: Path, statement_path: Path, timestamp: str) -> bool:\n"
+                "    urllib.request.urlopen('https://example.com', None, 10)\n"
+                "    (out_dir / f'report_{timestamp}.md').write_text('ok', encoding='utf-8')\n"
+                "    statement_path.write_text('ok', encoding='utf-8')\n"
+                "    (out_dir / 'index.html').write_text('<html/>', encoding='utf-8')\n"
+                "    (out_dir / 'state.tmp').write_text('{}', encoding='utf-8')\n"
+                "    return math.isnan(x)\n",
+                encoding="utf-8",
+            )
+            clean_viols = audit_diff_rule0_invariants(root, use_cache=False)
+            self.assertFalse(
+                any(
+                    tag in v
+                    for v in clean_viols
+                    for tag in ("[Diff HttpNoTimeout]", "[Diff NonAtomicStateWrite]", "[Diff NanEquality]")
+                ),
+                clean_viols,
+            )
 
             # Clean equivalents (explicit timeout=, temp file write, math.isnan) should pass cleanly
             target.write_text(

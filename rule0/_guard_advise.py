@@ -1136,6 +1136,8 @@ def _audit_custom_hook_wrapper_divergence(root: Path) -> List[Dict[str, Any]]:
                 continue
             for entry in entries:
                 hook_objs = entry.get("hooks", [entry]) if isinstance(entry, Mapping) else []
+                if not isinstance(hook_objs, list):
+                    continue
                 for hook_obj in hook_objs:
                     if not isinstance(hook_obj, Mapping):
                         continue
