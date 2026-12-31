@@ -301,6 +301,64 @@ class TestMutationControlsAndValidation(unittest.TestCase):
                 audit_diff_mutations(root, base_ref="main", max_mutants=3, runner_fn=failing_baseline_runner)
             self.assertEqual(len(fail_calls), 1)
 
+            # Pytest-style multi-line output ending in a summary count MUST preserve failing node ID & traceback (#379)
+            pytest_output = "\n".join(
+                [
+                    "F....",
+                    "=================================== FAILURES ===================================",
+                    "___________________________ test_sensor_calibration ____________________________",
+                    "",
+                    "    def test_sensor_calibration():",
+                    ">       assert calibrate(0) == 42",
+                    "E       AssertionError: assert 0 == 42",
+                    "",
+                    "tests/test_sensor.py:18: AssertionError",
+                    "=========================== short test summary info ============================",
+                    "FAILED tests/test_sensor.py::test_sensor_calibration - AssertionError: assert 0 == 42",
+                    "1 failed, 4 passed in 0.59s",
+                ]
+            )
+
+            def pytest_failing_runner(
+                cmd: Sequence[str],
+                cwd: Path,
+                env: Mapping[str, str],
+                timeout_s: float,
+            ) -> subprocess.CompletedProcess[str]:
+                return subprocess.CompletedProcess(list(cmd), 1, stdout=pytest_output, stderr="")
+
+            with self.assertRaises(ValueError) as cm_pytest:
+                audit_diff_mutations(root, base_ref="main", max_mutants=3, runner_fn=pytest_failing_runner)
+            msg_pytest = str(cm_pytest.exception)
+            self.assertIn("FAILED tests/test_sensor.py::test_sensor_calibration", msg_pytest)
+            self.assertIn("AssertionError: assert 0 == 42", msg_pytest)
+            self.assertIn("1 failed, 4 passed in 0.59s", msg_pytest)
+
+            # Long output pushing FAILED header above tail window MUST still preserve header & stay bounded (#379)
+            long_output = "\n".join(
+                [
+                    "FAILED tests/test_early.py::test_early_boom - RuntimeError: early boom",
+                    *[f"noise line {idx}: {'x' * 80}" for idx in range(60)],
+                    "AssertionError: final detail",
+                    "1 failed in 2.10s",
+                ]
+            )
+
+            def long_failing_runner(
+                cmd: Sequence[str],
+                cwd: Path,
+                env: Mapping[str, str],
+                timeout_s: float,
+            ) -> subprocess.CompletedProcess[str]:
+                return subprocess.CompletedProcess(list(cmd), 1, stdout=long_output, stderr="")
+
+            with self.assertRaises(ValueError) as cm_long:
+                audit_diff_mutations(root, base_ref="main", max_mutants=3, runner_fn=long_failing_runner)
+            msg_long = str(cm_long.exception)
+            self.assertIn("FAILED tests/test_early.py::test_early_boom", msg_long)
+            self.assertIn("AssertionError: final detail", msg_long)
+            self.assertLessEqual(len(msg_long), 2400)
+
     def test_cli_fails_closed_on_missing_base_ref_and_invalid_numeric_bounds(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td).resolve()
