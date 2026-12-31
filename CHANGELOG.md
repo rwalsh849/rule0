@@ -2,6 +2,26 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
+## 2.5.0 (2026-12-30)
+
+Minor feature & fail-closed default release driven by empirical findings from the 3-arm Rule 0 enforcement ablation study: auto-auditing dirty Git diffs during `rule0 guard --check` (`#374`), auto-enabling `PreToolUse` pre-edit context hooks whenever an SDID `system_graph.json` is present (`#375`), adding `--mutate-diff` to `rule0 verify` (`#376`), and pre-release cold-audit hardening (PR #377, PR #378).
+
+### Added & Hardened
+- **Default Diff Audit on Dirty Git Trees (`rule0/guard.py`, `tests/test_default_diff_preedit_and_verify_mutate.py` — `#374`, PR #377, PR #378):**
+  - `rule0 guard --check` now automatically audits working-tree and untracked diffs against `HEAD` (or staged index with `--staged`) whenever run inside a dirty Git repository, closing the gap where agents stopped on structural-only green output while leaving diff violations (`[Diff MagicNumber]`, etc.).
+  - Added `--no-check-diff` opt-out flag (mutually exclusive with `--check-diff`, exit code `2`), canonical `build_canonical_git_diff_cmd` staged diff lookup, explicit stderr warnings on git status failures/timeouts, and single-event friction telemetry recording per `--check` invocation.
+- **Automatic `PreToolUse` Pre-Edit Context Hook for SDID Repos (`rule0/_guard_assets.py`, `rule0/_cli_harnesses.py` — `#375`, PR #377, PR #378):**
+  - Updated `is_pre_edit_context_enforced(config, repo_root=...)` so `spec.enforce_pre_edit_context: null` defaults to active whenever `workflow_mode == "spec_first"` **or** a repo-confined `<spec_dir>/architecture/system_graph.json` exists (rejecting absolute paths, `..` traversals, and symlinks), wiring `PreToolUse` pre-edit matchers automatically in `rule0 init` / `rule0 sync` for Claude and Antigravity.
+- **Diff-Scoped Mutation Testing in `rule0 verify` (`rule0/cli.py`, `rule0/_cli_verify.py` — `#376`, PR #377, PR #378):**
+  - Added `--mutate-diff`, `--min-mutation-score`, `--max-mutants`, and `--mutation-test-cmd` to `rule0 verify`, surfacing `mut=K/N` / `mut-fail(K/N)` in the 1-line summary and `tests.mutation` in `--json`, and failing closed on `--staged --mutate-diff` or modifier flags passed without `--mutate-diff`.
+
+### Upgrade Notes
+- **New default-ON behaviors (`2.4.1` → `2.5.0`):**
+  1. **`rule0 guard --check` on dirty Git trees** now runs diff checks automatically (including untracked files). Pass `--no-check-diff` for structural-only sweeps.
+  2. **`PreToolUse` pre-edit context hooks** now default ON during `rule0 init` / `rule0 sync` for any repository with `<spec_dir>/architecture/system_graph.json` (matching companion `rule0-sdid >= 0.16.0`). Set `"spec": {"enforce_pre_edit_context": false}` in `.agents/rule0.json` to explicitly opt out.
+  3. **`rule0 verify --mutate-diff`** is opt-in and combines structural, diff, spec, test-audit, and AST diff-mutation checks in one command.
+- **Recommended upgrade command:** `pip install -U "rule0==2.5.0" && rule0 sync --repo-root . --show-upgrade-notes` (companion trio: `rule0==2.5.0`, `rule0-sdid==0.16.0`, `rule0-poweruser==0.2.15`).
+
 ## 2.4.1 (2026-12-29)
 
 Drop-in patch release fixing Antigravity skill discovery and `ssc` (Session Shutdown Check) rule wiring (`#371`, PR #372).

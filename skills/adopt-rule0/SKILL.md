@@ -14,8 +14,8 @@ Run this modular workflow when attaching `rule0` to a new repository or an exist
 Unless the user explicitly asks for Level 2 (`spec/` + `DOMAIN_PROBES.md`) or Level 3 (`queue` + `train`), execute **only** this 4-command Level-1 fast path in-process:
 
 ```bash
-# 1. Install rule0 from PyPI (or attach .rule0 submodule at v2.4.1) & materialize Level-1 config, hooks, and harness rules:
-pip install "rule0==2.4.1"
+# 1. Install rule0 from PyPI (or attach .rule0 submodule at v2.5.0) & materialize Level-1 config, hooks, and harness rules:
+pip install "rule0==2.5.0"
 rule0 init --repo-root . --level 1 --harness auto
 
 # 2. Inspect brownfield baseline (rule0 init already writes suggested locked_clean_paths & ratchet_caps):
@@ -36,8 +36,8 @@ rule0 verify --repo-root . --no-cache
 Confirm which level applies (**default to Level 1** if the user did not specify):
 
 - **Level 1 — Code Guard & Hooks:** `rule0/guard.py` (`--check-diff` / `--check` / optional `extra_check_commands`), Git hooks/CI, Dev-Governance Air-Gap, and compact root `AGENTS.md`. Do **not** generate `spec/`, `docs/agents/DOMAIN_PROBES.md`, `queue.area_labels`, `queue.seam_files`, or `train` settings.
-- **Level 2 — + Proactive Audits, Review Pack & Optional `sdid`:** Adds `rule0 review-pack`, `docs/agents/DOMAIN_PROBES.md`, and `looking-for-trouble`. For Twin-Loop SDID living specs (`spec/`), governed `EVAL-*` contracts, or empirical experiment ledgers, install the companion [`rwalsh849/rule0-sdid`](https://github.com/rwalsh849/rule0-sdid) package (`pip install "rule0[sdid]==2.4.1"` or `pip install rule0-sdid` or `.sdid` submodule with `rule0.plugin_modules: [".sdid/sdid/rule0_plugin.py"]`).
-- **Level 3 — + Multi-Worker Queue, Train & Subagent Optimization (companion `rule0-poweruser`):** Install [`rwalsh849/rule0-poweruser`](https://github.com/rwalsh849/rule0-poweruser) (`pip install "rule0[poweruser]==2.4.1"` or `pip install "git+https://github.com/rwalsh849/rule0-poweruser.git@v0.1.0"`) and configure `queue` (`github`, `local`, or `custom` tracker), `queue.area_labels`, `queue.seam_files`, `train`, and `worktree` settings for parallel or remote workers.
+- **Level 2 — + Proactive Audits, Review Pack & Optional `sdid`:** Adds `rule0 review-pack`, `docs/agents/DOMAIN_PROBES.md`, and `looking-for-trouble`. For Twin-Loop SDID living specs (`spec/`), governed `EVAL-*` contracts, or empirical experiment ledgers, install the companion [`rwalsh849/rule0-sdid`](https://github.com/rwalsh849/rule0-sdid) package (`pip install "rule0[sdid]==2.5.0"` or `pip install rule0-sdid` or `.sdid` submodule with `rule0.plugin_modules: [".sdid/sdid/rule0_plugin.py"]`).
+- **Level 3 — + Multi-Worker Queue, Train & Subagent Optimization (companion `rule0-poweruser`):** Install [`rwalsh849/rule0-poweruser`](https://github.com/rwalsh849/rule0-poweruser) (`pip install "rule0[poweruser]==2.5.0"` or `pip install "git+https://github.com/rwalsh849/rule0-poweruser.git@v0.1.0"`) and configure `queue` (`github`, `local`, or `custom` tracker), `queue.area_labels`, `queue.seam_files`, `train`, and `worktree` settings for parallel or remote workers.
 
 ---
 
@@ -92,7 +92,7 @@ python3 .rule0/rule0/guard.py --repo-root . --list-data-swallowers <scan_dirs>
 
 ## Step 4 — Wire Enforcement & Dev-Governance Air-Gap
 
-1. Install portable Git hooks (`sh .rule0/enforcement/git-hooks/install_hooks.sh` — refuses to clobber an existing `core.hooksPath` without `--force`) and wire CI via `uses: rwalsh849/rule0/.github/workflows/rule0-ci.yml@v2.4.1` (or copy `.rule0/enforcement/github-actions/rule0-ci.yml` into your own `.github/workflows/`; ensure `submodules: recursive` on `actions/checkout`).
+1. Install portable Git hooks (`sh .rule0/enforcement/git-hooks/install_hooks.sh` — refuses to clobber an existing `core.hooksPath` without `--force`) and wire CI via `uses: rwalsh849/rule0/.github/workflows/rule0-ci.yml@v2.5.0` (or copy `.rule0/enforcement/github-actions/rule0-ci.yml` into your own `.github/workflows/`; ensure `submodules: recursive` on `actions/checkout`).
    - *(Antigravity `2.43.0+`)* Confirm the repository is **Trusted** (`Settings -> Projects`, no `This project is in Restricted Mode` banner) and clear any **`Needs review`** plugin-sync badge so `.agents/hooks.json` is not silently paused; prefer global `plugins.json` registration alongside Git hooks for `<appDataDir>`-managed worktree coverage.
 2. Add `.rule0/`, `.agents/`, and `docs/agents/` to `.dockerignore` (set `check_dockerignore_airgap: true` when a `Dockerfile` exists) and any deploy archive exclusion list (verify via `--check-bundle <archive_or_dir>`).
 3. Enable automatic remote/local branch hygiene so merged PR branches do not accumulate and slow `git fetch` or IDE Git views: run `gh repo edit --delete-branch-on-merge` (deletes merged PR head branches on GitHub while preserving PR history and `refs/pull/<N>/*`) and `git config --global fetch.prune true` (prunes stale local `refs/remotes/origin/*` refs on fetch).
