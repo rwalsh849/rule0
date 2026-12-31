@@ -1239,7 +1239,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _has_dirty_git_diff(repo_root: Path, *, staged: bool = False) -> bool:
-    """Return True when ``repo_root`` is inside a Git repo with a valid HEAD and dirty changes."""
+    """Return True when ``repo_root`` is inside a Git repo with a valid HEAD and dirty/untracked changes."""
     try:
         head_proc = subprocess.run(
             ["git", "-C", str(repo_root), "rev-parse", "--verify", "HEAD^{commit}"],
@@ -1253,17 +1253,27 @@ def _has_dirty_git_diff(repo_root: Path, *, staged: bool = False) -> bool:
         diff_cmd = (
             build_canonical_git_diff_cmd(repo_root, ["--cached", "--name-only"])
             if staged
-            else ["git", "-C", str(repo_root), "status", "--porcelain", "--untracked-files=no"]
+            else ["git", "-C", str(repo_root), "status", "--porcelain", "--untracked-files=normal"]
         )
         diff_proc = subprocess.run(
             diff_cmd,
             capture_output=True,
             text=True,
             check=False,
-            timeout=5.0,
+            timeout=15.0,
         )
-        return diff_proc.returncode == 0 and bool((diff_proc.stdout or "").strip())
-    except (OSError, subprocess.SubprocessError):
+        if diff_proc.returncode != 0:
+            sys.stderr.write(
+                f"WARNING: unable to inspect dirty Git status in {repo_root} (exit={diff_proc.returncode}); "
+                "run --check-diff explicitly to audit working-tree diffs.\n"
+            )
+            return False
+        return bool((diff_proc.stdout or "").strip())
+    except (OSError, subprocess.SubprocessError) as exc:
+        sys.stderr.write(
+            f"WARNING: unable to inspect dirty Git status in {repo_root} ({exc}); "
+            "run --check-diff explicitly to audit working-tree diffs.\n"
+        )
         return False
 
 
@@ -1332,6 +1342,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     cfg = load_config(root, config_path=Path(args.config) if args.config else None)
     exit_code = 0
 
+    auto_check_diff = (
+        bool(args.check)
+        and not bool(args.check_diff)
+        and not bool(args.no_check_diff)
+        and _has_dirty_git_diff(root, staged=bool(args.staged))
+    )
+    check_violations: List[str] = []
+
     if args.check:
         drift_warning = check_materialized_asset_version_drift(root)
         if drift_warning:
@@ -1340,7 +1358,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         violations = audit_repo_rule0_invariants(
             root, config=cfg, use_cache=not args.no_cache, cache_hit_out=check_cache_hit
         )
-        record_friction_event(root, source=infer_friction_source(), tool="guard", outcome="fail" if violations else "pass", messages=violations, config=cfg)
+        check_violations = list(violations)
+        if not auto_check_diff:
+            record_friction_event(root, source=infer_friction_source(), tool="guard", outcome="fail" if violations else "pass", messages=violations, config=cfg)
         if violations:
             for v in violations:
                 print(f"VIOLATION: {v}")
@@ -1354,12 +1374,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     record_guard_pass_cache(root, cfg, tree_sha=staged_tree_sha, check_mode="check")
             print(f"OK: 0 Rule 0 structural violations in {root}")
 
-    auto_check_diff = (
-        bool(args.check)
-        and not bool(args.check_diff)
-        and not bool(args.no_check_diff)
-        and _has_dirty_git_diff(root, staged=bool(args.staged))
-    )
     if args.check_diff or auto_check_diff:
         if args.staged and args.base_ref:
             print("ERROR: --staged and --base-ref are mutually exclusive.", file=sys.stderr)
@@ -1377,7 +1391,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             use_cache=not args.no_cache,
             cache_hit_out=diff_cache_hit,
         )
-        record_friction_event(root, source=infer_friction_source(), tool="guard", outcome="fail" if diff_violations else "pass", messages=diff_violations, config=cfg)
+        combined_msgs = [*check_violations, *diff_violations] if auto_check_diff else diff_violations
+        record_friction_event(root, source=infer_friction_source(), tool="guard", outcome="fail" if combined_msgs else "pass", messages=combined_msgs, config=cfg)
         if diff_violations:
             for v in diff_violations:
                 print(f"DIFF VIOLATION: {v}")

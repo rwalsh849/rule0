@@ -513,7 +513,7 @@ def run_verify(
     tests_run_count = test_failures_count = test_errors_count = test_skipped_count = 0
     suite_elapsed_s = 0.0
 
-    if not existing_test_dirs and not diff_test_dirs and not has_junit:
+    if not existing_test_dirs and not diff_test_dirs and not has_junit and not (mutate_diff and mutation_test_cmd):
         if with_tests or mutate_diff:
             tests_applicable = True
             flag_label = "--with-tests/--mutate-diff" if (with_tests and mutate_diff) else ("--with-tests" if with_tests else "--mutate-diff")
@@ -671,8 +671,11 @@ def run_verify(
             tests_status = "static-ok" if not test_violations else f"static-fail({len(test_violations)})"
 
         if mutate_diff:
-            mut_base = resolved_base_ref or ("HEAD" if diff_mode == "staged" else None)
-            if not mut_base:
+            if diff_mode == "staged":
+                mutation_violations.append(
+                    "[TestMutationError] --mutate-diff cannot be combined with --staged (mutates working-tree files against a Git base ref)"
+                )
+            elif not resolved_base_ref:
                 mutation_violations.append(
                     "[TestMutationError] --mutate-diff requested, but no Git base ref could be resolved"
                 )
@@ -681,7 +684,7 @@ def run_verify(
                 try:
                     mutation_report = test_audit.audit_diff_mutations(
                         root,
-                        base_ref=mut_base,
+                        base_ref=resolved_base_ref,
                         config=cfg,
                         test_dirs=existing_test_dirs or None,
                         mutation_test_cmd=mutation_test_cmd,
