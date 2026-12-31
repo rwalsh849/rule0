@@ -610,6 +610,10 @@ def _run_verify(args: argparse.Namespace) -> int:
             base_ref=args.base_ref,
             staged=bool(args.staged),
             with_tests=bool(args.with_tests),
+            mutate_diff=bool(args.mutate_diff),
+            min_mutation_score=args.min_mutation_score,
+            max_mutants=args.max_mutants,
+            mutation_test_cmd=args.mutation_test_cmd,
             use_cache=not bool(args.no_cache),
             capture_test_output=not bool(args.verbose),
         )
@@ -1022,6 +1026,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     verify_parser.add_argument("--staged", action="store_true", help="Audit staged index diff (`git diff --cached`) instead of working-tree diff")
     verify_parser.add_argument("--with-tests", action="store_true", help="Also run timed `unittest` / JUnit suites and enforce configured timing budgets")
+    verify_parser.add_argument("--mutate-diff", action="store_true", help="Run diff-scoped AST micro-mutation testing on changed strict_src_dirs lines")
+    verify_parser.add_argument("--min-mutation-score", type=float, default=None, help="Fail --mutate-diff when kill ratio is strictly below threshold (0.0..1.0)")
+    verify_parser.add_argument("--max-mutants", type=int, default=None, help="Maximum diff-scoped mutants to evaluate with --mutate-diff")
+    verify_parser.add_argument("--mutation-test-cmd", type=str, default=None, help="Explicit test command for --mutate-diff")
     verify_parser.add_argument("--quiet", action="store_true", help="Concise 1-line green output (`VERIFY [OK]: ...`) and violation-only failure lines")
     verify_parser.add_argument("--verbose", action="store_true", help="Include Top-N slowest test breakdown on `--with-tests` runs without suppressing test stdout")
     verify_parser.add_argument("--no-cache", action="store_true", help="Bypass `rule0_ast_cache.json` for a cold structural AST sweep")

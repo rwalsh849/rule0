@@ -557,12 +557,24 @@ _PRE_EDIT_PATH_ARG_KEYS: Tuple[str, ...] = (
 )
 
 
-def is_pre_edit_context_enforced(config: ProjectConfig) -> bool:
-    """Return True when `PreToolUse` `--context-for` enforcement is active for `config`."""
+def is_pre_edit_context_enforced(config: ProjectConfig, *, repo_root: Optional[Path] = None) -> bool:
+    """Return True when `PreToolUse` `--context-for` enforcement is active for `config`.
+
+    Defaults to active when `spec.workflow_mode == 'spec_first'` or when `repo_root` contains
+    an SDID `architecture/system_graph.json`, unless `spec.enforce_pre_edit_context` is set
+    explicitly (`True`/`False`).
+    """
     explicit = config.spec.enforce_pre_edit_context
     if explicit is not None:
         return bool(explicit)
-    return config.spec.workflow_mode == "spec_first"
+    if config.spec.workflow_mode == "spec_first":
+        return True
+    if repo_root is not None:
+        spec_rel = str(getattr(config.spec, "spec_dir", "spec") or "spec").strip() or "spec"
+        graph_path = Path(repo_root).resolve() / spec_rel / "architecture" / "system_graph.json"
+        if graph_path.is_file():
+            return True
+    return False
 
 
 _WORKFLOW_VERSION_EXEMPT_MARKER = "rule0-version-exempt"
