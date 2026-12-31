@@ -2068,6 +2068,71 @@ class TestRule0GuardDualProfile(unittest.TestCase):
             with self.assertRaises(ConfigError):
                 load_config(root)
 
+    def test_hook_reports_more_than_ten_violations_and_combines_structural_and_diff(self) -> None:
+        from rule0.guard import _format_hook_violation_list
+
+        # 1. Helper shows up to 100 items in full and explicitly reports overflow count
+        many = [f"[Diff MagicNumber] src/a.py:{idx} bare numeric literal `{idx + 10}`" for idx in range(1, 36)]
+        rendered_35 = _format_hook_violation_list(many)
+        self.assertIn("src/a.py:35", rendered_35)
+        self.assertNotIn("more;", rendered_35)
+
+        overflow = [f"[Diff MagicNumber] src/a.py:{idx}" for idx in range(1, 116)]
+        rendered_115 = _format_hook_violation_list(overflow)
+        self.assertIn("src/a.py:100", rendered_115)
+        self.assertNotIn("src/a.py:101", rendered_115)
+        self.assertIn("(+15 more; run 'rule0 guard --repo-root . --check --no-cache' to see all)", rendered_115)
+
+        # 2. Stop hook reports BOTH structural and >10 diff violations in a single turn
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            (root / ".agents").mkdir()
+            (root / "src").mkdir()
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "rule0": {
+                            "scan_dirs": ["src"],
+                            "strict_src_dirs": ["src"],
+                            "watch_paths": ["src"],
+                            "check_broad_except": True,
+                            "check_magic_numbers_in_diff": True,
+                            "friction_telemetry": False,
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            target = root / "src" / "watchdog.py"
+            target.write_text("VALUE = 1\n", encoding="utf-8")
+            subprocess.run(["git", "init", "-b", "main"], cwd=str(root), capture_output=True, check=True)
+            subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=str(root), capture_output=True, check=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=str(root), capture_output=True, check=True)
+            subprocess.run(["git", "add", "."], cwd=str(root), capture_output=True, check=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=str(root), capture_output=True, check=True)
+
+            # Add 1 structural violation (broad except) + 15 diff magic numbers in one edit
+            magic_lines = "\n".join(f"    x_{i} = {100 + i}" for i in range(1, 16))
+            target.write_text(
+                "def run():\n"
+                f"{magic_lines}\n"
+                "    try:\n"
+                "        return x_1\n"
+                "    except Exception:\n"
+                "        return 0\n",
+                encoding="utf-8",
+            )
+            decision = handle_hook_payload(
+                {"hookEventName": "Stop", "fullyIdle": True, "terminationReason": "NO_TOOL_CALL"},
+                repo_root=root,
+            )
+            self.assertEqual(decision["decision"], "continue")
+            reason = decision["reason"]
+            self.assertIn("[Rule 0 AST Gate]", reason)
+            self.assertIn("[Rule 0 Diff AST Gate]", reason)
+            # All 15 magic numbers (including #15, well past the old [:10] cap) appear in one pass
+            self.assertIn("`115`", reason)
+
     def test_baseline_report_warns_on_zero_files_scanned_with_unscanned_python_dirs(self) -> None:
         from contextlib import redirect_stdout
         import io
