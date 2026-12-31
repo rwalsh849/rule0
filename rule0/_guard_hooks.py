@@ -705,12 +705,9 @@ _READ_ONLY_INSPECT_EXES: frozenset[str] = frozenset(
         "fgrep",
         "ag",
         "ack",
-        "fd",
         "cat",
         "head",
         "tail",
-        "less",
-        "more",
         "wc",
         "ls",
         "stat",
@@ -730,7 +727,6 @@ _READ_ONLY_INSPECT_EXES: frozenset[str] = frozenset(
         "dirname",
         "basename",
         "pwd",
-        "env",
         "printenv",
     }
 )
@@ -755,12 +751,11 @@ _READ_ONLY_GIT_SUBCMDS: frozenset[str] = frozenset(
     }
 )
 _SAFE_NULL_OR_FD_REDIR_RE = re.compile(r"^(?:[0-9]*>&[0-9]+|[0-9]*>>?/dev/null|&>>?/dev/null)$")
-_OUTPUT_REDIR_TOKEN_RE = re.compile(r"^(?:[0-9]+|&)?>>?")
 
 
 def _segment_has_mutating_redirection(tokens: Sequence[str]) -> bool:
     for idx, tok in enumerate(tokens):
-        if not _OUTPUT_REDIR_TOKEN_RE.match(tok):
+        if ">" not in tok:
             continue
         if _SAFE_NULL_OR_FD_REDIR_RE.match(tok):
             continue
@@ -781,8 +776,12 @@ def is_read_only_shell_segment(
         return False
     exe = exe_stem(tokens[0])
     if exe in _READ_ONLY_INSPECT_EXES:
+        if exe == "rg" and any(t == "--pre" or t.startswith("--pre=") for t in tokens[1:]):
+            return False
         return True
     if exe == "git":
+        if any(t == "-c" or t.startswith(("-c", "--config-env", "--ext-diff")) for t in tokens[1:]):
+            return False
         _seg_dir, subcmd, sub_args = parse_git_prefix(tokens, cur_dir)
         if subcmd in _READ_ONLY_GIT_SUBCMDS:
             return not any(arg == "--output" or arg.startswith("--output=") for arg in sub_args)
