@@ -211,6 +211,16 @@
       "status": "accepted"
     },
     {
+      "anti_spec": "Never add naive regex/diff CI-sabotage checks (flagging continue-on-error: true, allow_failure: true, or '|| true' in workflow YAML) to rule0 core without empirical evidence of real CI-bypass incidents, because intentional advisory workflow steps and defensive shell plumbing produce near-100% false positives",
+      "decision_id": "DEC-013",
+      "status": "accepted"
+    },
+    {
+      "anti_spec": "Never add speculative polyglot suppression, test-skip, or test-env-branching regex diff checks (@ts-ignore, eslint-disable, //nolint, #[allow(...)], .skip/xit/t.Skip()/#[ignore]/@Disabled, NODE_ENV==='test', PYTEST_CURRENT_TEST) to rule0 core without recurring multi-repo incidents, because legitimate FFI/linter annotations and test-isolation safety guards dominate real repositories",
+      "decision_id": "DEC-013",
+      "status": "accepted"
+    },
+    {
       "anti_spec": "Never allow a PR diff under --check-diff to silently delete test_* functions, add skip decorators/calls, or downgrade exact assertions to weak truthiness/non-None checks without failing closed or carrying an explicit '# rule0-ok: <reason>' rationale",
       "decision_id": "DEC-013",
       "status": "accepted"
@@ -1685,7 +1695,9 @@
       "anti_specs": [
         "Never accept a zero-assertion smoke test as valid static test coverage unless explicitly annotated with '# rule0-ok: <reason>'",
         "Never allow a PR diff under --check-diff to silently delete test_* functions, add skip decorators/calls, or downgrade exact assertions to weak truthiness/non-None checks without failing closed or carrying an explicit '# rule0-ok: <reason>' rationale",
-        "Never introduce pytest, astroid, coverage, or any third-party runtime dependency into rule0/test_audit.py"
+        "Never introduce pytest, astroid, coverage, or any third-party runtime dependency into rule0/test_audit.py",
+        "Never add naive regex/diff CI-sabotage checks (flagging continue-on-error: true, allow_failure: true, or '|| true' in workflow YAML) to rule0 core without empirical evidence of real CI-bypass incidents, because intentional advisory workflow steps and defensive shell plumbing produce near-100% false positives",
+        "Never add speculative polyglot suppression, test-skip, or test-env-branching regex diff checks (@ts-ignore, eslint-disable, //nolint, #[allow(...)], .skip/xit/t.Skip()/#[ignore]/@Disabled, NODE_ENV==='test', PYTEST_CURRENT_TEST) to rule0 core without recurring multi-repo incidents, because legitimate FFI/linter annotations and test-isolation safety guards dominate real repositories"
       ],
       "capabilities": [
         "CAP-002"
@@ -1708,7 +1720,8 @@
       "path": "spec/decisions/DEC-013.md",
       "reopen_triggers": [
         "Custom domain-specific test DSLs or fluent matcher libraries (beyond assert statements, unittest self.assert*/self.fail*, pytest.raises, and assert_*/check_*/verify_* helpers) produce >5% false positives under [TestNoAssertion] without a configurable assertion-helper allowlist",
-        "Whole-module integration wrappers invoked indirectly through framework registries cause [TestMockTautology] false positives when strict_src_dirs call targets are resolved purely statically"
+        "Whole-module integration wrappers invoked indirectly through framework registries cause [TestMockTautology] false positives when strict_src_dirs call targets are resolved purely statically",
+        "Recurring real PR incidents (>=2 consumer repositories) where agents sabotage required CI gates (continue-on-error: true / allow_failure / || true on test steps) or smuggle polyglot test skips, linter suppressions, or test-env return-value hacks past existing linters and AST checks"
       ],
       "source_issues": [
         "148"
