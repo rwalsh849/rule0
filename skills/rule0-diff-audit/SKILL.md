@@ -57,6 +57,7 @@ Classify every finding and act immediately without asking `"should I fix or log 
 ### Parallel CI & Warm-Worker Fix Loop (Multi-Agent Execution)
 - **Run PR CI in parallel with Cold Audit:** Dispatch or let PR CI run immediately when the PR opens (concurrently with the cold-context reviewer) so CI test failures and Cold-Audit `FIX_NOW` items merge into a **single** fix round instead of two serial cycles.
 - **Reuse the warm implementing worker:** Keep the implementing subagent idle until Cold Audit + PR CI complete, then route `FIX_NOW` items and any CI failure back to that **same `conversationId`** via `send_message` instead of spawning a brand-new cold-start Fix Worker (preserves warm prompt cache and avoids cold workers breaking tests the original author understood).
+- **Mode B `P1`-Oscillation Circuit-Breaker (`#401`):** Track blocking `P0`/`P1` counts across consecutive cold-audit rounds (`rule0 review-pack --check-cold-audit-oscillation <c1,c2,...>`). Whenever counts **rebound upward** without dropping below the pre-rebound minimum or **fail to strictly decrease across 2 consecutive transitions** (e.g., `5 -> 6`, `4 -> 3 -> 4`, `3 -> 3 -> 3`), **halt local patching immediately** and step back to a simpler structural design pattern (e.g., Trusted Choke-Point / Gateway + narrow AST ban, immutable value object, or table-driven FSM) before running another audit round.
 
 ## Step 3 — Stamp the Audited Diff Hash
 

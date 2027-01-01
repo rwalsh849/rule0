@@ -77,6 +77,11 @@ DEFAULT_FORBIDDEN_RUNTIME_PREFIXES: Tuple[str, ...] = (
 
 DEFAULT_MAGIC_NUMBER_EXEMPT_LITERALS: Tuple[int | float, ...] = (-1, 0, 1, 2, 100)
 
+DEFAULT_GUARD_MODULE_GLOBS: Tuple[str, ...] = (
+    "scripts/rule0_*checks*.py",
+    "scripts/*_guard*.py",
+)
+
 VALID_RATCHET_CATEGORIES: Tuple[str, ...] = (
     "broad_except",
     "silent_swallower",
@@ -86,6 +91,7 @@ VALID_RATCHET_CATEGORIES: Tuple[str, ...] = (
     "runtime_airgap",
     "subprocess_timeout",
     "unsafe_path_strip",
+    "function_complexity",
 )
 
 DEFAULT_MODULE_COVERAGE_IGNORE_GLOBS: Tuple[str, ...] = ("**/__init__.py",)
@@ -309,6 +315,11 @@ class Rule0Config:
     full_sweep_patterns: Tuple[str, ...] = ()
     check_subprocess_timeout: bool = False
     max_module_lines: Optional[int] = None
+    max_function_lines: Optional[int] = None
+    max_cyclomatic_complexity: Optional[int] = None
+    guard_module_globs: Tuple[str, ...] = DEFAULT_GUARD_MODULE_GLOBS
+    guard_max_function_lines: Optional[int] = None
+    guard_max_cyclomatic_complexity: Optional[int] = None
     friction_telemetry: bool = False
     friction_thrash_threshold: int = 5
     friction_thrash_window_minutes: int = 15
@@ -587,6 +598,11 @@ KNOWN_RULE0_KEYS = frozenset(
         "full_sweep_patterns",
         "check_subprocess_timeout",
         "max_module_lines",
+        "max_function_lines",
+        "max_cyclomatic_complexity",
+        "guard_module_globs",
+        "guard_max_function_lines",
+        "guard_max_cyclomatic_complexity",
         "friction_telemetry",
         "friction_thrash_threshold",
         "friction_thrash_window_minutes",

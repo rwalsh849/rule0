@@ -82,4 +82,9 @@ Install `rule0` via `pip install "rule0==2.7.1"` (or attach
 
 Built-in AST enforcement (`guard.py`, `test_audit.py`) defaults to **Python** (pure stdlib), while Git/harness hooks, `review_pack.py`, `scorecard.py`, `rule0-test-audit --junit-xml`, and `rule0.extra_check_commands` (`tsc`/`eslint`/`golangci-lint`/`clippy`) already work across any language. Teams wanting native AST/CLI enforcement in another language (TypeScript, Rust, Go, etc.) can build plugins or a clean-room port directly from `rule0`'s own dogfooded spec ([`spec/SPEC_INDEX.md`](../spec/SPEC_INDEX.md), [`spec/decisions/DEC-005.md`](../spec/decisions/DEC-005.md), [`spec/decisions/DEC-008.md`](../spec/decisions/DEC-008.md)).
 
+### Per-Function Complexity Ceilings (Python Core + Rust Clippy Parity)
+
+- **Python (`rule0` core, opt-in):** Configure `rule0.max_function_lines`, `rule0.max_cyclomatic_complexity`, and stricter ceilings for custom AST guards via `rule0.guard_module_globs` + `rule0.guard_max_function_lines` / `rule0.guard_max_cyclomatic_complexity` (brownfield-ratchetable under `rule0.ratchet_caps.function_complexity`).
+- **Rust (native `clippy.toml` parity):** Rather than adding a Rust AST parser to `rule0` core, configure `too-many-lines-threshold` and `cognitive-complexity-threshold` in `clippy.toml` and run `["cargo", "clippy", "--all-targets", "--", "-D", "clippy::too_many_lines", "-D", "clippy::cognitive_complexity"]` via `rule0.extra_check_commands`.
+
 *(In Antigravity, the optional `Stop` hook is a single-bounce nudge to avoid infinite loops — portable Git hooks and CI remain the airtight gates.)*

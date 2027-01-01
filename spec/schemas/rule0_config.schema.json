@@ -107,7 +107,8 @@
             "hardcoded_path": { "type": "integer", "minimum": 0 },
             "runtime_airgap": { "type": "integer", "minimum": 0 },
             "subprocess_timeout": { "type": "integer", "minimum": 0 },
-            "unsafe_path_strip": { "type": "integer", "minimum": 0 }
+            "unsafe_path_strip": { "type": "integer", "minimum": 0 },
+            "function_complexity": { "type": "integer", "minimum": 0 }
           },
           "default": {}
         },
@@ -115,6 +116,36 @@
         "full_sweep_patterns": { "type": "array", "items": { "type": "string" }, "default": [] },
         "check_subprocess_timeout": { "type": "boolean", "default": false },
         "max_module_lines": { "type": ["integer", "null"], "minimum": 50, "default": null },
+        "max_function_lines": {
+          "type": ["integer", "null"],
+          "minimum": 10,
+          "default": null,
+          "description": "Opt-in per-function/method inclusive line budget for Python files in strict_src_dirs (ratchetable via ratchet_caps.function_complexity, #400)."
+        },
+        "max_cyclomatic_complexity": {
+          "type": ["integer", "null"],
+          "minimum": 2,
+          "default": null,
+          "description": "Opt-in McCabe cyclomatic-complexity ceiling for Python functions/methods in strict_src_dirs (ratchetable via ratchet_caps.function_complexity, #400)."
+        },
+        "guard_module_globs": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": ["scripts/rule0_*checks*.py", "scripts/*_guard*.py"],
+          "description": "POSIX globs identifying custom AST guard/check modules eligible for stricter guard_max_function_lines / guard_max_cyclomatic_complexity ceilings (#400)."
+        },
+        "guard_max_function_lines": {
+          "type": ["integer", "null"],
+          "minimum": 10,
+          "default": null,
+          "description": "Opt-in stricter per-function line budget for modules matching guard_module_globs (#400)."
+        },
+        "guard_max_cyclomatic_complexity": {
+          "type": ["integer", "null"],
+          "minimum": 2,
+          "default": null,
+          "description": "Opt-in stricter McCabe cyclomatic-complexity ceiling for modules matching guard_module_globs (#400)."
+        },
         "friction_telemetry": { "type": "boolean", "default": false },
         "friction_thrash_threshold": { "type": "integer", "minimum": 1, "default": 5 },
         "friction_thrash_window_minutes": { "type": "integer", "minimum": 1, "default": 15 },

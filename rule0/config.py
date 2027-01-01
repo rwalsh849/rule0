@@ -324,6 +324,20 @@ def _parse_rule0_section(raw: Mapping[str, Any]) -> Rule0Config:
     max_mod_lines: Optional[int] = None
     if raw.get("max_module_lines") is not None:
         max_mod_lines = _require_int(raw["max_module_lines"], "rule0.max_module_lines", minimum=50)
+    max_fn_lines: Optional[int] = None
+    if raw.get("max_function_lines") is not None:
+        max_fn_lines = _require_int(raw["max_function_lines"], "rule0.max_function_lines", minimum=10)
+    max_cc: Optional[int] = None
+    if raw.get("max_cyclomatic_complexity") is not None:
+        max_cc = _require_int(raw["max_cyclomatic_complexity"], "rule0.max_cyclomatic_complexity", minimum=2)
+    guard_max_fn_lines: Optional[int] = None
+    if raw.get("guard_max_function_lines") is not None:
+        guard_max_fn_lines = _require_int(raw["guard_max_function_lines"], "rule0.guard_max_function_lines", minimum=10)
+    guard_max_cc: Optional[int] = None
+    if raw.get("guard_max_cyclomatic_complexity") is not None:
+        guard_max_cc = _require_int(
+            raw["guard_max_cyclomatic_complexity"], "rule0.guard_max_cyclomatic_complexity", minimum=2
+        )
     cold_audit_scope = (
         _require_str(raw["cold_audit_scope"], "rule0.cold_audit_scope")
         if "cold_audit_scope" in raw
@@ -517,6 +531,13 @@ def _parse_rule0_section(raw: Mapping[str, Any]) -> Rule0Config:
         if "check_subprocess_timeout" in raw
         else defaults.check_subprocess_timeout,
         max_module_lines=max_mod_lines,
+        max_function_lines=max_fn_lines,
+        max_cyclomatic_complexity=max_cc,
+        guard_module_globs=_require_str_tuple(raw["guard_module_globs"], "rule0.guard_module_globs")
+        if "guard_module_globs" in raw
+        else defaults.guard_module_globs,
+        guard_max_function_lines=guard_max_fn_lines,
+        guard_max_cyclomatic_complexity=guard_max_cc,
         friction_telemetry=_require_bool(raw["friction_telemetry"], "rule0.friction_telemetry")
         if "friction_telemetry" in raw
         else defaults.friction_telemetry,
