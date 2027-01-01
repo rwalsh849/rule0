@@ -78,9 +78,69 @@ Install `rule0` via `pip install "rule0==2.7.1"` (or attach
 | Run a pre-close audit (`ssc`) or tear down a worktree (`ctw`) | [`skills/session-shutdown-check/SKILL.md`](../skills/session-shutdown-check/SKILL.md) / [`rwalsh849/rule0-poweruser`](https://github.com/rwalsh849/rule0-poweruser) (`close-the-worktree`) |
 | Prepare an audience-calibrated technical deck or visuals | [`skills/presentation-prep/SKILL.md`](../skills/presentation-prep/SKILL.md) |
 
-## Language Scope & Clean-Room Polyglot Ports
+## Two-Layer PR Review Gating (`$0` Deterministic Floor → Tier-2 Semantic Review)
 
-Built-in AST enforcement (`guard.py`, `test_audit.py`) defaults to **Python** (pure stdlib), while Git/harness hooks, `review_pack.py`, `scorecard.py`, `rule0-test-audit --junit-xml`, and `rule0.extra_check_commands` (`tsc`/`eslint`/`golangci-lint`/`clippy`) already work across any language. Teams wanting native AST/CLI enforcement in another language (TypeScript, Rust, Go, etc.) can build plugins or a clean-room port directly from `rule0`'s own dogfooded spec ([`spec/SPEC_INDEX.md`](../spec/SPEC_INDEX.md), [`spec/decisions/DEC-005.md`](../spec/decisions/DEC-005.md), [`spec/decisions/DEC-008.md`](../spec/decisions/DEC-008.md)).
+`rule0 review-pack` runs deterministically in `0s` for `$0` on every PR and classifies each change into **Tier 0** (fast-track), **Tier 1** (contract/spec delta), or **Tier 2** (core/security/CI/exemption/test-weakening hotspot). `enforcement/github-actions/rule0-review-pack.yml` exports `risk_tier` (`"0"`, `"1"`, or `"2"`) and `receipt_sha256` under `workflow_call.outputs`, letting you gate expensive LLM/semantic security reviewers strictly on **Tier 2** PRs:
+
+```yaml
+name: Two-Layer PR Review
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+  pull-requests: read
+jobs:
+  review-pack:
+    uses: ./.github/workflows/rule0-review-pack.yml
+    with:
+      rule0_path: ""
+      rule0_ref: "v2.7.1"
+
+  semantic-security-review:
+    needs: review-pack
+    if: needs.review-pack.outputs.risk_tier == '2'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run semantic security / architecture reviewer on Tier 2 PRs only
+        env:
+          RECEIPT_SHA256: ${{ needs.review-pack.outputs.receipt_sha256 }}
+        run: echo "Tier 2 PR detected (receipt=${RECEIPT_SHA256}); invoke semantic reviewer here"
+```
+
+## Language Scope & `Rule0Plugin` Language Packs
+
+**Deep Python AST + test-audit + diff micro-mutation out of the box; polyglot enforcement via `extra_check_commands`, `layer_gravity`, and `Rule0Plugin`.**
+
+| Capability | Python (Day 1 Core) | JS / TS / Go / Rust / Java |
+| :--- | :--- | :--- |
+| **AST anti-swallower, timeouts, NaN, complexity, `DEC-013`/`DEC-014` test/mutation** | Native pure-stdlib `ast` (`guard.py`, `test_audit.py`) | Opt-in Java guard (`check_java_guard`), native linters via `rule0.extra_check_commands`, or a `Rule0Plugin` language pack |
+| **Multi-stack `layer_gravity` & dev-governance air-gap** | Native | Native (Python, JS/TS, Rust, Java lexing + `--check-bundle` / `.dockerignore`) |
+| **Git/harness hooks, `review-pack`, `scorecard`, JUnit `test-audit`** | Native | Native (`--junit-xml` from Vitest, Jest, Go, Cargo, Gradle/Maven) |
+
+### Authoring an External Language Pack (`Rule0Plugin`)
+
+To add deep AST checks for non-Python stacks (e.g., `rule0-ts`, `rule0-rust`) without adding third-party parsers to `rule0` core, implement `Rule0Plugin` (`rule0/plugins.py`) and register it via `[project.entry-points."rule0.plugins"]` (or repo-confined `rule0.plugin_modules`):
+
+```python
+from pathlib import Path
+from typing import Any, List
+from rule0.plugins import Rule0Plugin
+
+class RustLangPackPlugin(Rule0Plugin):
+    name = "rule0-rust"
+
+    def on_check(self, repo_root: Path, config: Any, *, use_cache: bool = True) -> List[str]:
+        return []  # Run repo-scoped Rust/clippy structural invariants
+
+    def on_check_diff(self, repo_root: Path, config: Any, **kwargs: Any) -> List[str]:
+        return []  # Run diff-scoped Rust checks
+
+def create_plugin() -> Rule0Plugin:
+    return RustLangPackPlugin()
+```
+
+Teams wanting a full clean-room port can also build directly from `rule0`'s dogfooded spec ([`spec/SPEC_INDEX.md`](../spec/SPEC_INDEX.md), [`spec/decisions/DEC-005.md`](../spec/decisions/DEC-005.md), [`spec/decisions/DEC-008.md`](../spec/decisions/DEC-008.md)).
 
 ### Per-Function Complexity Ceilings (Python Core + Rust Clippy Parity)
 
