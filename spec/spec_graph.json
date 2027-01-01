@@ -549,6 +549,7 @@
         "375",
         "38",
         "39",
+        "397",
         "4",
         "400",
         "44"
@@ -566,7 +567,8 @@
         "tests/test_complexity_and_oscillation.py::TestFunctionComplexityGuardDualProfile::test_cache_invalidation_async_compound_nesting_and_decorator_diff",
         "tests/test_complexity_and_oscillation.py::TestFunctionComplexityGuardDualProfile::test_cyclomatic_complexity_excludes_nested_defs_and_counts_match_cases",
         "tests/test_complexity_and_oscillation.py::TestFunctionComplexityGuardDualProfile::test_profile_a_guard_module_stricter_ceiling_and_rule0_ok_exemption",
-        "tests/test_complexity_and_oscillation.py::TestFunctionComplexityGuardDualProfile::test_profile_b_monorepo_ratchet_locked_clean_paths_and_diff_check"
+        "tests/test_complexity_and_oscillation.py::TestFunctionComplexityGuardDualProfile::test_profile_b_monorepo_ratchet_locked_clean_paths_and_diff_check",
+        "tests/test_zero_config_and_tier2_outputs.py::TestZeroConfigOnboardingWedge::test_profile_a_and_b_zero_config_diff_and_verify_without_manifest"
       ]
     },
     {
@@ -652,6 +654,7 @@
         "323",
         "325",
         "328",
+        "399",
         "401"
       ],
       "source_prs": [],
@@ -673,7 +676,8 @@
         "tests/test_review_pack.py::TestReviewPackRoutingAndSchema::test_profile_a_tier0_fast_track_and_exact_schema_conformance",
         "tests/test_review_pack.py::TestReviewPackRoutingAndSchema::test_profile_a_tier1_spec_delta_and_public_api_lineage",
         "tests/test_review_pack.py::TestReviewPackVerificationAndTamperRejection::test_verify_receipt_ignores_untracked_skip_dirs_across_profile_a_and_profile_b",
-        "tests/test_review_pack.py::TestReviewPackVerificationAndTamperRejection::test_verify_receipt_passes_for_json_and_markdown_outputs"
+        "tests/test_review_pack.py::TestReviewPackVerificationAndTamperRejection::test_verify_receipt_passes_for_json_and_markdown_outputs",
+        "tests/test_zero_config_and_tier2_outputs.py::TestReviewPackWorkflowOutputs::test_workflow_declares_and_extracts_risk_tier_and_receipt_sha256"
       ]
     }
   ],
@@ -685,7 +689,7 @@
     "spec/contracts/CONTRACT-005-sdid-frontmatter-and-defrag.md"
   ],
   "coverage": {
-    "issue_count": 67,
+    "issue_count": 69,
     "issues": {
       "124": {
         "capabilities": [
@@ -1109,6 +1113,18 @@
         ],
         "decisions": []
       },
+      "397": {
+        "capabilities": [
+          "CAP-002"
+        ],
+        "decisions": []
+      },
+      "399": {
+        "capabilities": [
+          "CAP-009"
+        ],
+        "decisions": []
+      },
       "4": {
         "capabilities": [
           "CAP-001",
@@ -1304,6 +1320,8 @@
       "385",
       "39",
       "390",
+      "397",
+      "399",
       "4",
       "400",
       "401",

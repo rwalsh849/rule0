@@ -357,6 +357,11 @@ def resolve_verify_diff_target(
                 default_cand = cand
                 break
 
+    if default_cand is None and head_sha:
+        rc_porc, out_porc, _ = run_git(repo_root, ["status", "--porcelain"])
+        if rc_porc == 0 and out_porc.strip():
+            default_cand = "HEAD"
+
     # Prefer configured rolling integration branch (`origin/<queue.integration_branch>` or local)
     # when HEAD is on or branched from an active train ahead of the default branch.
     int_branch = str(getattr(cfg.queue, "integration_branch", "") or "").strip()

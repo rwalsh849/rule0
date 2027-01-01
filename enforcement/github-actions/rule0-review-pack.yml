@@ -71,6 +71,13 @@ on:
         required: false
         default: '"ubuntu-latest"'
         type: string
+    outputs:
+      risk_tier:
+        description: "Deterministic PR risk tier emitted by rule0 review-pack ('0', '1', or '2')"
+        value: ${{ jobs.review-pack.outputs.risk_tier }}
+      receipt_sha256:
+        description: "Canonical SHA-256 digest of the commit-bound PR review receipt"
+        value: ${{ jobs.review-pack.outputs.receipt_sha256 }}
 
 permissions:
   contents: read
@@ -80,6 +87,9 @@ jobs:
   review-pack:
     if: github.event_name == 'pull_request' || github.event_name == 'workflow_call'
     runs-on: ${{ fromJSON(inputs.runs_on_json || '"ubuntu-latest"') }}
+    outputs:
+      risk_tier: ${{ steps.review-pack.outputs.risk_tier }}
+      receipt_sha256: ${{ steps.review-pack.outputs.receipt_sha256 }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -93,6 +103,7 @@ jobs:
           python-version: ${{ inputs.python_version || '3.12' }}
 
       - name: Assemble & verify commit-bound PR review receipt (DEC-012)
+        id: review-pack
         env:
           GH_TOKEN: ${{ github.token }}
           RULE0_DIR: ${{ inputs.rule0_path }}
@@ -316,6 +327,70 @@ jobs:
             fi
           fi
 
+          OUTPUT_RC=0
+          if [ -n "${GITHUB_OUTPUT:-}" ]; then
+            if [ -s "$LIVE_RECEIPT" ]; then
+              LIVE_RECEIPT="$LIVE_RECEIPT" python3 - <<'PY' >> "$GITHUB_OUTPUT" || OUTPUT_RC=$?
+          import json
+          import os
+          import re
+          import sys
+          from pathlib import Path
+
+          BEGIN = "<!-- rule0-review-receipt:begin -->"
+          END = "<!-- rule0-review-receipt:end -->"
+
+          def _reject_non_finite(const_str: str) -> None:
+              raise ValueError(f"Non-finite JSON constant forbidden: {const_str!r}")
+
+          try:
+              text = (
+                  Path(os.environ["LIVE_RECEIPT"])
+                  .read_text(encoding="utf-8-sig")
+                  .replace("\r\n", "\n")
+                  .replace("\r", "\n")
+              )
+          except (OSError, UnicodeDecodeError) as exc:
+              print(f"[ReviewPackOutputError] Failed reading live receipt: {exc}", file=sys.stderr)
+              raise SystemExit(1)
+
+          mb = re.search(rf"^[ \t]*{re.escape(BEGIN)}[ \t]*$", text, flags=re.MULTILINE)
+          me = re.search(rf"^[ \t]*{re.escape(END)}[ \t]*$", text[mb.end():], flags=re.MULTILINE) if mb else None
+          if not mb or not me:
+              print("[ReviewPackOutputError] Live receipt is missing canonical receipt markers", file=sys.stderr)
+              raise SystemExit(1)
+
+          lines = text[mb.end():mb.end() + me.start()].strip().splitlines()
+          if lines and lines[0].strip().startswith("```"):
+              lines = lines[1:]
+          if lines and lines[-1].strip() == "```":
+              lines = lines[:-1]
+          try:
+              payload = json.loads("\n".join(lines).strip(), parse_constant=_reject_non_finite)
+          except (ValueError, json.JSONDecodeError) as exc:
+              print(f"[ReviewPackOutputError] Invalid canonical receipt JSON: {exc}", file=sys.stderr)
+              raise SystemExit(1)
+
+          if not isinstance(payload, dict):
+              print("[ReviewPackOutputError] Canonical receipt payload must be a JSON object", file=sys.stderr)
+              raise SystemExit(1)
+          tier = payload.get("risk_tier")
+          digest = payload.get("receipt_sha256")
+          if not (isinstance(tier, int) and not isinstance(tier, bool) and tier in (0, 1, 2)):
+              print(f"[ReviewPackOutputError] Invalid risk_tier in receipt: {tier!r}", file=sys.stderr)
+              raise SystemExit(1)
+          if not (isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)):
+              print(f"[ReviewPackOutputError] Invalid receipt_sha256 in receipt: {digest!r}", file=sys.stderr)
+              raise SystemExit(1)
+          print(f"risk_tier={tier}")
+          print(f"receipt_sha256={digest}")
+          PY
+            elif [ "$REVIEW_RC" -eq 0 ]; then
+              echo "[ReviewPackOutputError] Live receipt file is missing or empty while REVIEW_RC=0" >&2
+              OUTPUT_RC=1
+            fi
+          fi
+
           VERIFY_RC=0
           if [ -n "${PR_NUMBER:-}" ] && [ "${VERIFY_PR_BODY_RECEIPT:-true}" = "true" ] && [ "$HAS_PR_BODY_RECEIPT" = "true" ]; then
             VERIFY_STDERR="$RUNNER_TEMP/verify_pr_receipt.stderr"
@@ -367,6 +442,6 @@ jobs:
             fi
           fi
 
-          if [ "$REVIEW_RC" -ne 0 ] || [ "$VERIFY_RC" -ne 0 ]; then
+          if [ "$REVIEW_RC" -ne 0 ] || [ "$VERIFY_RC" -ne 0 ] || [ "$OUTPUT_RC" -ne 0 ]; then
             exit 1
           fi

@@ -2,18 +2,34 @@
 
 > **Stop yelling at your LLM.** Turn recurring agent failure modes into zero-dependency, fail-closed mechanical checks instead of louder prose.
 
-Pure Python `>= 3.12` stdlib (`dependencies = []`, `0s` startup) mechanical guardrails for AI coding agents — AST/diff/test/hook enforcement, commit-bound PR review receipts (`review-pack`), engineering scorecards (`scorecard`), and an extensible `Rule0Plugin` seam. Harness-agnostic across **Antigravity, Claude Code, Codex, Devin, Cursor, Windsurf, Copilot, and plain CLI**.
+Pure Python `>= 3.12` stdlib (`dependencies = []`, `0s` startup, `$0`) mechanical guardrails for AI coding agents. **Deep Python AST + test-audit + diff micro-mutation out of the box; polyglot enforcement via `extra_check_commands`, `layer_gravity`, and `Rule0Plugin`.** Harness-agnostic across **Antigravity, Claude Code, Codex, Devin, Cursor, Windsurf, Copilot, and plain CLI**.
 
-## 60-Second Level-1 Quickstart
+## Try in 30 Seconds (Zero Config)
+
+Catch swallowed exceptions, silent fallbacks, hollow/weakened tests, and unverified diffs in `0s` with no LLM and no `.agents/rule0.json` required:
 
 ```bash
-pip install "rule0==2.7.1"
-rule0 init --repo-root . --level 1 --harness auto   # .agents/rule0.json, Git hooks, brownfield ratchets & harness adapters
-rule0 verify --repo-root .                          # 1-line check: VERIFY [OK]: guard=0, diff=0, tests=static-ok
-# Or run ephemerally with uvx: uvx --from "rule0==2.7.1" rule0 verify --repo-root .
+uvx --from "rule0==2.7.1" rule0 verify --repo-root .
+uvx --from "rule0==2.7.1" rule0 test-audit --repo-root . --check-diff --base-ref main
 ```
 
-Works standalone or underneath **OpenSpec, GitHub Spec Kit, BMAD, or `sdid`**. Start at Level 1 and adopt higher layers only when they pay for themselves; see [Extended Reference](https://github.com/rwalsh849/rule0/blob/v2.7.1/docs/REFERENCE.md) for submodule (`.rule0`) setup, one-prompt brownfield onboarding, polyglot hooks, and Day-2 workflows.
+Or drop a 10-line zero-config PR diff check into `.github/workflows/rule0-diff.yml`:
+
+```yaml
+name: Rule 0 PR Diff Check
+on: [pull_request]
+jobs:
+  diff-guard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-python@v7
+        with: { python-version: "3.12" }
+      - run: pip install "rule0==2.7.1" && rule0 guard --check-diff --base-ref "origin/${GITHUB_BASE_REF}" && rule0 test-audit --check-diff --base-ref "origin/${GITHUB_BASE_REF}"
+```
+
+Ready to persist Git hooks and brownfield ratchets? Run `pip install "rule0==2.7.1" && rule0 init --repo-root . --level 1 --harness auto`. See [Extended Reference](https://github.com/rwalsh849/rule0/blob/v2.7.1/docs/REFERENCE.md) for submodule (`.rule0`) setup, two-layer `$0` → Tier-2 semantic review gating, polyglot `Rule0Plugin` language packs, and Day-2 workflows.
 
 ## Companion Ecosystem
 

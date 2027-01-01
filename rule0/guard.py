@@ -708,14 +708,18 @@ def audit_diff_rule0_invariants(
                         cache_hit_out["check_mode"] = diff_check_mode
                     return []
         added_map = _collect_diff_added_python_lines(root, base_ref=base_ref, resolved_base=eff_base)
+        zero_config_diff = cfg.config_path is None and not any((root / d).exists() for d in r0.scan_dirs)
         untracked_globs: List[str] = []
-        for d in r0.scan_dirs:
-            norm = d.rstrip("/")
-            if norm.endswith(".py") or (root / norm).is_file():
-                untracked_globs.append(norm)
-            else:
-                untracked_globs.append(f"{norm}/*.py")
-                untracked_globs.append(f"{norm}/**/*.py")
+        if zero_config_diff:
+            untracked_globs = ["*.py", "**/*.py"]
+        else:
+            for d in r0.scan_dirs:
+                norm = d.rstrip("/")
+                if norm.endswith(".py") or (root / norm).is_file():
+                    untracked_globs.append(norm)
+                else:
+                    untracked_globs.append(f"{norm}/*.py")
+                    untracked_globs.append(f"{norm}/**/*.py")
         st = subprocess.run(
             ["git", "-C", str(root), "-c", "core.quotepath=false", "ls-files", "--others", "--exclude-standard", "--", *untracked_globs],
             capture_output=True,
@@ -731,18 +735,44 @@ def audit_diff_rule0_invariants(
             for ln in st.stdout.splitlines()
             if ln.strip() and not (set(Path(ln.strip()).parts) & skip_dirs)
         }
+    if staged:
+        zero_config_diff = cfg.config_path is None and not any((root / d).exists() for d in r0.scan_dirs)
     touched_files = sorted(set(added_map.keys()) | untracked)
 
     violations: List[str] = []
+    root_resolved = root.resolve()
+    skip_dirs_all = set(r0.skip_dirs)
+    test_dirs_cfg = tuple(cfg.test_audit.test_dirs)
+    test_dir_names = set(test_dirs_cfg) | {"tests", "test", "__tests__"}
     for rel in touched_files:
-        fp = (root / rel).resolve()
+        raw_fp = root_resolved / rel
+        fp = raw_fp.resolve()
         if fp.suffix != ".py":
             continue
-        if not staged and not fp.is_file():
-            continue
-        if not is_under_any_dir(fp, root, r0.scan_dirs):
-            continue
-        in_strict_src = is_under_any_dir(fp, root, r0.strict_src_dirs)
+        if not staged:
+            if raw_fp.is_symlink() or not fp.is_file():
+                continue
+        if zero_config_diff:
+            if not fp.is_relative_to(root_resolved):
+                continue
+            rel_resolved_parts = fp.relative_to(root_resolved).parts
+            if (set(Path(rel).parts) & skip_dirs_all) or (set(rel_resolved_parts) & skip_dirs_all):
+                continue
+            fname = Path(rel).name
+            if (
+                is_under_any_dir(fp, root_resolved, test_dirs_cfg)
+                or (set(Path(rel).parts[:-1]) & test_dir_names)
+                or (set(rel_resolved_parts[:-1]) & test_dir_names)
+                or fname == "conftest.py"
+                or fname.startswith("test_")
+                or fname.endswith("_test.py")
+            ):
+                continue
+            in_strict_src = True
+        else:
+            if not is_under_any_dir(fp, root, r0.scan_dirs):
+                continue
+            in_strict_src = is_under_any_dir(fp, root, r0.strict_src_dirs)
         added_lns = added_map.get(rel)
         source_override: Optional[str] = None
         if staged:
