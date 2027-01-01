@@ -100,6 +100,15 @@ _GH_ISSUE_NOT_FOUND_PATTERNS: Tuple[str, ...] = (
     "issue not found",
 )
 
+_GH_ISSUE_VIEW_JSON_FIELDS = "state,labels,title,url,author"
+_GH_ISSUE_OR_PR_URL_RE = re.compile(
+    r"^https?://([A-Za-z0-9.-]+)/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/(?:issues|pull)/\d+(?:[/?#].*)?$",
+    re.IGNORECASE,
+)
+_GH_HOSTNAME_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$")
+_GH_HOST_SLUG_URL_RE = re.compile(r"^https?://([A-Za-z0-9.-]+)/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(?:[/?#].*)?$", re.IGNORECASE)
+_GH_THREE_PART_SLUG_RE = re.compile(r"^([A-Za-z0-9.-]+\.[A-Za-z0-9.-]+)/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)$")
+
 DEFAULT_GH_QUERY_TIMEOUT_S = 8.0
 
 
@@ -362,12 +371,119 @@ def collect_unpushed_commit_messages(
     return [chunk.strip() for chunk in proc.stdout.split("\x1e") if chunk.strip()]
 
 
+def _extract_host_and_slug_from_issue_url(url: Any) -> Tuple[Optional[str], Optional[str]]:
+    if not isinstance(url, str):
+        return None, None
+    match = _GH_ISSUE_OR_PR_URL_RE.match(url.strip())
+    if not match:
+        return None, None
+    host = match.group(1).strip().lower()
+    slug = normalize_github_repo_slug(match.group(2))
+    if not slug or not _GH_HOSTNAME_RE.match(host):
+        return None, None
+    return host, slug
+
+
+def _extract_repo_slug_from_issue_url(url: Any) -> Optional[str]:
+    _host, slug = _extract_host_and_slug_from_issue_url(url)
+    return slug
+
+
+def _extract_host_and_slug_from_repo_spec(repo_spec: Any) -> Tuple[Optional[str], Optional[str]]:
+    if not isinstance(repo_spec, str):
+        return None, None
+    clean = repo_spec.strip()
+    if not clean:
+        return None, None
+    m_url = _GH_HOST_SLUG_URL_RE.match(clean)
+    if m_url:
+        host = m_url.group(1).strip().lower()
+        slug = normalize_github_repo_slug(m_url.group(2))
+        if slug and _GH_HOSTNAME_RE.match(host):
+            return host, slug
+    m_three = _GH_THREE_PART_SLUG_RE.match(clean)
+    if m_three:
+        host = m_three.group(1).strip().lower()
+        slug = normalize_github_repo_slug(m_three.group(2))
+        if slug and _GH_HOSTNAME_RE.match(host):
+            return host, slug
+    return None, normalize_github_repo_slug(clean)
+
+
+def _normalize_github_issue_payload(payload: Mapping[str, Any]) -> Dict[str, Any]:
+    """Normalize GitHub GraphQL (`gh issue view`) and REST (`gh api`) issue payloads."""
+    out: Dict[str, Any] = dict(payload)
+    if out.get("author") is None and "user" in out:
+        out["author"] = out["user"]
+    raw_assoc = out.get("authorAssociation")
+    if (not isinstance(raw_assoc, str) or not raw_assoc.strip()) and "author_association" in out:
+        out["authorAssociation"] = out["author_association"]
+    if "html_url" in out and _extract_repo_slug_from_issue_url(out.get("url")) is None:
+        out["url"] = out["html_url"]
+    return out
+
+
+def _fetch_issue_author_association_via_gh_api(
+    issue_number: int,
+    repo_slug: str,
+    *,
+    hostname: Optional[str] = None,
+    timeout_s: float = DEFAULT_GH_QUERY_TIMEOUT_S,
+    cwd: Optional[str] = None,
+) -> Optional[str]:
+    """Best-effort read-only REST lookup for `author_association` (absent from `gh issue view --json`)."""
+    if isinstance(issue_number, bool) or not isinstance(issue_number, int) or issue_number <= 0:
+        return None
+    norm_slug = normalize_github_repo_slug(repo_slug)
+    if not norm_slug:
+        return None
+    cmd = ["gh", "api"]
+    clean_host = hostname.strip().lower() if isinstance(hostname, str) and hostname.strip() else ""
+    if clean_host and clean_host != "github.com":
+        if not _GH_HOSTNAME_RE.match(clean_host):
+            return None
+        cmd.extend(["--hostname", clean_host])
+    cmd.append(f"repos/{norm_slug}/issues/{issue_number}")
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=cwd,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=timeout_s,
+            env=_non_interactive_env(),
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    if proc.returncode != 0 or not proc.stdout:
+        return None
+    try:
+        api_payload = json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(
+            f"[IssueClaimGate] Malformed JSON from `gh api repos/{norm_slug}/issues/{issue_number}`: {exc}"
+        ) from exc
+    if not isinstance(api_payload, dict):
+        raise RuntimeError(
+            f"[IssueClaimGate] Unexpected non-object JSON from `gh api repos/{norm_slug}/issues/{issue_number}`."
+        )
+    raw_assoc = api_payload.get("author_association")
+    if not isinstance(raw_assoc, str) or not raw_assoc.strip():
+        raw_assoc = api_payload.get("authorAssociation")
+    return raw_assoc.strip() if isinstance(raw_assoc, str) and raw_assoc.strip() else None
+
+
 def fetch_github_issue_via_gh(
     issue_number: int,
     repo_slug: str = "",
     *,
     timeout_s: float = DEFAULT_GH_QUERY_TIMEOUT_S,
     cwd: Optional[Path] = None,
+    include_author_association: bool = True,
 ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
     """Query issue state and labels via `gh issue view`, degrading to an explicit warning offline."""
     if shutil.which("gh") is None:
@@ -376,7 +492,7 @@ def fetch_github_issue_via_gh(
             f"[IssueClaimGate] `gh` CLI is not available; skipping online issue claim verification "
             f"for #{issue_number} (air-gapped/offline host).",
         )
-    cmd = ["gh", "issue", "view", str(issue_number), "--json", "state,labels,title,url,author,authorAssociation"]
+    cmd = ["gh", "issue", "view", str(issue_number), "--json", _GH_ISSUE_VIEW_JSON_FIELDS]
     clean_slug = str(repo_slug or "").strip()
     if clean_slug:
         cmd.extend(["-R", clean_slug])
@@ -425,13 +541,37 @@ def fetch_github_issue_via_gh(
         raise RuntimeError(f"[IssueClaimGate] `gh issue view {issue_number}` failed: {detail or proc.returncode}")
 
     try:
-        payload = json.loads(proc.stdout)
+        raw_payload = json.loads(proc.stdout)
     except json.JSONDecodeError as exc:
         raise RuntimeError(f"[IssueClaimGate] Malformed JSON from `gh issue view {issue_number}`: {exc}") from exc
-    if not isinstance(payload, dict):
+    if not isinstance(raw_payload, dict):
         raise RuntimeError(
             f"[IssueClaimGate] Unexpected non-object JSON from `gh issue view {issue_number}`."
         )
+    payload = _normalize_github_issue_payload(raw_payload)
+    if (
+        include_author_association
+        and str(payload.get("state") or "").strip().lower() == "open"
+        and not (isinstance(payload.get("authorAssociation"), str) and payload["authorAssociation"].strip())
+    ):
+        spec_host, spec_slug = _extract_host_and_slug_from_repo_spec(clean_slug)
+        url_host, url_slug = _extract_host_and_slug_from_issue_url(payload.get("url"))
+        resolved_host = spec_host or url_host
+        resolved_slug = (
+            spec_slug
+            or url_slug
+            or (resolve_origin_github_repo(Path(run_cwd)) if run_cwd else None)
+        )
+        if resolved_slug:
+            assoc = _fetch_issue_author_association_via_gh_api(
+                issue_number,
+                resolved_slug,
+                hostname=resolved_host,
+                timeout_s=timeout_s,
+                cwd=run_cwd,
+            )
+            if assoc:
+                payload["authorAssociation"] = assoc
     return payload, None
 
 
@@ -479,12 +619,17 @@ def is_trusted_issue_author(
 ) -> Tuple[bool, str]:
     """Return ``(is_trusted, author_label)`` for a GitHub issue payload.
 
-    Trusts ``authorAssociation == "OWNER"`` or an ``author.login`` matching the
-    repository owner or ``trusted_authors``.
+    Trusts ``authorAssociation`` / ``author_association == "OWNER"`` or an
+    ``author.login`` / ``user.login`` matching the repository owner or
+    ``trusted_authors``.
     """
     raw_assoc = issue_data.get("authorAssociation")
+    if not isinstance(raw_assoc, str) or not raw_assoc.strip():
+        raw_assoc = issue_data.get("author_association")
     assoc = str(raw_assoc).strip().upper() if isinstance(raw_assoc, str) else ""
     raw_author = issue_data.get("author")
+    if raw_author is None:
+        raw_author = issue_data.get("user")
     login = ""
     if isinstance(raw_author, Mapping):
         raw_login = raw_author.get("login")
@@ -589,7 +734,12 @@ def audit_push_issue_claims(
             if issue_fetcher is not None:
                 issue_data, offline_warn = issue_fetcher(num, repo_slug)
             else:
-                issue_data, offline_warn = fetch_github_issue_via_gh(num, repo_slug, cwd=root)
+                issue_data, offline_warn = fetch_github_issue_via_gh(
+                    num,
+                    repo_slug,
+                    cwd=root,
+                    include_author_association=cfg.rule0.enforce_public_issue_author_guard,
+                )
         except RuntimeError as exc:
             violations.append(str(exc))
             continue
@@ -601,20 +751,26 @@ def audit_push_issue_claims(
         state = str(issue_data.get("state") or "open").strip().lower()
         if state != "open":
             continue
-        if cfg.rule0.enforce_public_issue_author_guard and (
-            "author" in issue_data or "authorAssociation" in issue_data
+        if cfg.rule0.enforce_public_issue_author_guard and any(
+            key in issue_data for key in ("author", "user", "authorAssociation", "author_association")
         ):
+            issue_repo_slug = (
+                repo_slug
+                or _extract_repo_slug_from_issue_url(issue_data.get("url"))
+                or _extract_repo_slug_from_issue_url(issue_data.get("html_url"))
+                or ""
+            )
             trusted_ok, author_label = is_trusted_issue_author(
                 issue_data,
-                repo_slug=repo_slug,
+                repo_slug=issue_repo_slug,
                 trusted_authors=cfg.rule0.trusted_issue_authors,
             )
             if not trusted_ok:
                 vis_fn = visibility_resolver if visibility_resolver is not None else resolve_gh_repo_visibility
-                raw_vis = vis_fn(repo_slug) if repo_slug else None
+                raw_vis = vis_fn(issue_repo_slug) if issue_repo_slug else None
                 norm_vis = raw_vis.strip().upper() if isinstance(raw_vis, str) and raw_vis.strip() else ""
                 if norm_vis == "PUBLIC":
-                    owner_hint = repo_slug.split("/", 1)[0] if "/" in repo_slug else "the repository owner"
+                    owner_hint = issue_repo_slug.split("/", 1)[0] if "/" in issue_repo_slug else "the repository owner"
                     violations.append(
                         f"[PublicIssueAuthorGuard] Referenced open issue #{num} was authored by untrusted "
                         f"account `{author_label}` (expected repository owner `{owner_hint}` or an entry in "

@@ -1779,6 +1779,228 @@ class PublicIssueAuthorGuardTests(unittest.TestCase):
             )
             self.assertEqual(viols_owner, [])
 
+    def test_fetch_github_issue_avoids_invalid_gh_json_field_and_normalizes_rest_association(self) -> None:
+        # 1. `is_trusted_issue_author` normalizes REST (`user`, `author_association`) & GraphQL (`author`, `authorAssociation`)
+        self.assertEqual(
+            is_trusted_issue_author(
+                {"user": {"login": "alice"}, "author_association": "OWNER"},
+                repo_slug="acme-org/pub-repo",
+            ),
+            (True, "alice"),
+        )
+        self.assertEqual(
+            is_trusted_issue_author(
+                {"user": {"login": "stranger"}, "author_association": "NONE"},
+                repo_slug="acme-org/pub-repo",
+            ),
+            (False, "stranger"),
+        )
+        self.assertEqual(
+            is_trusted_issue_author(
+                {"author": None},
+                repo_slug="acme-org/pub-repo",
+            ),
+            (False, "unknown"),
+        )
+
+        # 2. `fetch_github_issue_via_gh` never requests invalid `authorAssociation` from `gh issue view`
+        #    and enriches OPEN issues via `gh api repos/{slug}/issues/{num}` (with slug from arg or URL)
+        seen_cmds: List[List[str]] = []
+
+        def _fake_run(cmd: Sequence[str], *_a: Any, **_kw: Any) -> subprocess.CompletedProcess[str]:
+            cmd_list = [str(c) for c in cmd]
+            seen_cmds.append(cmd_list)
+            if cmd_list[:3] == ["gh", "issue", "view"]:
+                json_idx = cmd_list.index("--json") + 1
+                fields = {f.strip() for f in cmd_list[json_idx].split(",") if f.strip()}
+                # Real gh 2.107.0 rejects `authorAssociation` on `gh issue view --json`
+                self.assertNotIn("authorAssociation", fields)
+                self.assertEqual(fields, {"state", "labels", "title", "url", "author"})
+                issue_num = cmd_list[3]
+                state = "OPEN" if issue_num in ("42", "43", "45", "46", "47", "48") else "CLOSED"
+                url_host = "ghe.corp.internal" if issue_num == "48" else "github.com"
+                return subprocess.CompletedProcess(
+                    args=cmd_list,
+                    returncode=0,
+                    stdout=json.dumps(
+                        {
+                            "state": state,
+                            "labels": [{"name": "in-progress:local"}],
+                            "title": f"Issue {issue_num}",
+                            "url": f"https://{url_host}/acme-org/pub-repo/issues/{issue_num}",
+                            "author": {"login": "alice"},
+                        }
+                    ),
+                    stderr="",
+                )
+            if cmd_list[:2] == ["gh", "api"]:
+                endpoint = cmd_list[-1]
+                if endpoint == "repos/acme-org/pub-repo/issues/42":
+                    self.assertNotIn("--hostname", cmd_list)
+                    return subprocess.CompletedProcess(
+                        args=cmd_list,
+                        returncode=0,
+                        stdout=json.dumps(
+                            {
+                                "state": "open",
+                                "user": {"login": "alice"},
+                                "author_association": "OWNER",
+                            }
+                        ),
+                        stderr="",
+                    )
+                if endpoint == "repos/acme-org/pub-repo/issues/43":
+                    return subprocess.CompletedProcess(
+                        args=cmd_list,
+                        returncode=1,
+                        stdout="",
+                        stderr="gh: Not Found (HTTP 404)",
+                    )
+                if endpoint == "repos/acme-org/pub-repo/issues/45":
+                    return subprocess.CompletedProcess(
+                        args=cmd_list,
+                        returncode=0,
+                        stdout="{not-valid-json",
+                        stderr="",
+                    )
+                if endpoint == "repos/acme-org/pub-repo/issues/46":
+                    raise subprocess.TimeoutExpired(cmd=cmd_list, timeout=8.0)
+                if endpoint == "repos/acme-org/pub-repo/issues/47":
+                    return subprocess.CompletedProcess(
+                        args=cmd_list,
+                        returncode=0,
+                        stdout="[]",
+                        stderr="",
+                    )
+                if endpoint == "repos/acme-org/pub-repo/issues/48":
+                    self.assertIn("--hostname", cmd_list)
+                    self.assertEqual(cmd_list[cmd_list.index("--hostname") + 1], "ghe.corp.internal")
+                    return subprocess.CompletedProcess(
+                        args=cmd_list,
+                        returncode=0,
+                        stdout=json.dumps({"author_association": "OWNER"}),
+                        stderr="",
+                    )
+            raise AssertionError(f"Unexpected command: {cmd_list}")
+
+        with (
+            patch("rule0._guard_issue_claim.shutil.which", return_value="/usr/bin/gh"),
+            patch("rule0._guard_issue_claim.subprocess.run", side_effect=_fake_run),
+        ):
+            # OPEN issue with empty repo_slug extracts slug from URL and enriches authorAssociation
+            payload_open, warn_open = fetch_github_issue_via_gh(42, "")
+            self.assertIsNone(warn_open)
+            self.assertIsNotNone(payload_open)
+            self.assertEqual((payload_open or {}).get("authorAssociation"), "OWNER")
+            self.assertEqual(
+                is_trusted_issue_author(payload_open or {}, repo_slug="acme-org/pub-repo"),
+                (True, "alice"),
+            )
+
+            # OPEN issue where `gh api` fails degrades cleanly without crashing and fails closed for non-owner
+            payload_degraded, warn_degraded = fetch_github_issue_via_gh(43, "acme-org/pub-repo")
+            self.assertIsNone(warn_degraded)
+            self.assertIsNotNone(payload_degraded)
+            self.assertNotIn("authorAssociation", payload_degraded or {})
+            self.assertEqual(
+                is_trusted_issue_author(payload_degraded or {}, repo_slug="acme-org/pub-repo"),
+                (False, "alice"),
+            )
+
+            # CLOSED issue skips the extra `gh api` enrichment call
+            count_before_closed = len(seen_cmds)
+            payload_closed, warn_closed = fetch_github_issue_via_gh(44, "acme-org/pub-repo")
+            self.assertIsNone(warn_closed)
+            self.assertEqual((payload_closed or {}).get("state"), "CLOSED")
+            self.assertEqual(len(seen_cmds) - count_before_closed, 1)
+
+            # Malformed JSON and non-object JSON from `gh api` fail closed with RuntimeError
+            with self.assertRaises(RuntimeError) as cm_bad_api:
+                fetch_github_issue_via_gh(45, "acme-org/pub-repo")
+            self.assertIn("Malformed JSON", str(cm_bad_api.exception))
+
+            with self.assertRaises(RuntimeError) as cm_non_obj:
+                fetch_github_issue_via_gh(47, "acme-org/pub-repo")
+            self.assertIn("non-object JSON", str(cm_non_obj.exception))
+
+            # Timeout on `gh api` enrichment degrades safely and still fails closed for untrusted non-owner
+            payload_to, warn_to = fetch_github_issue_via_gh(46, "acme-org/pub-repo")
+            self.assertIsNone(warn_to)
+            self.assertNotIn("authorAssociation", payload_to or {})
+            self.assertEqual(
+                is_trusted_issue_author(payload_to or {}, repo_slug="acme-org/pub-repo"),
+                (False, "alice"),
+            )
+
+            # GHES repo spec passes `--hostname` to `gh api` instead of leaking to api.github.com
+            payload_ghe, warn_ghe = fetch_github_issue_via_gh(48, "ghe.corp.internal/acme-org/pub-repo")
+            self.assertIsNone(warn_ghe)
+            self.assertEqual((payload_ghe or {}).get("authorAssociation"), "OWNER")
+
+            # `include_author_association=False` skips the extra `gh api` call for OPEN issues
+            count_before_no_enrich = len(seen_cmds)
+            payload_no_enrich, warn_no_enrich = fetch_github_issue_via_gh(
+                42,
+                "acme-org/pub-repo",
+                include_author_association=False,
+            )
+            self.assertIsNone(warn_no_enrich)
+            self.assertNotIn("authorAssociation", payload_no_enrich or {})
+            self.assertEqual(len(seen_cmds) - count_before_no_enrich, 1)
+
+        # 3. `audit_push_issue_claims` with empty repo_slug recovers slug from issue URL/html_url
+        #    so `[PublicIssueAuthorGuard]` still fails closed on untrusted PUBLIC-repo issues
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            _init_git_repo(root, branch="main")
+            (root / ".agents").mkdir()
+            (root / ".agents" / "rule0.json").write_text(
+                json.dumps(
+                    {
+                        "rule0": {"enforce_public_issue_author_guard": True},
+                        "queue": {"enforce_issue_claim_on_push": True},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            _git(root, "add", ".")
+            _git(root, "commit", "-m", "init")
+            _git(root, "checkout", "-b", "fix/issue-77-url-slug")
+            cfg = load_config(root)
+
+            def _fetch_rest_url_only(_num: int, _slug: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+                return (
+                    {
+                        "state": "open",
+                        "url": "https://api.github.com/repos/owner/pub-repo/issues/77",
+                        "html_url": "https://github.com/owner/pub-repo/issues/77",
+                        "labels": [{"name": "in-progress:local"}],
+                        "author": None,
+                        "user": {"login": "stranger"},
+                        "authorAssociation": "",
+                        "author_association": "NONE",
+                    },
+                    None,
+                )
+
+            seen_vis_slugs: List[str] = []
+
+            def _vis_spy(slug: str) -> str:
+                seen_vis_slugs.append(slug)
+                return "PUBLIC"
+
+            viols_url, warns_url = audit_push_issue_claims(
+                root,
+                config=cfg,
+                issue_fetcher=_fetch_rest_url_only,
+                visibility_resolver=_vis_spy,
+            )
+            self.assertEqual(warns_url, [])
+            self.assertEqual(seen_vis_slugs, ["owner/pub-repo"])
+            self.assertEqual(len(viols_url), 1)
+            self.assertIn("[PublicIssueAuthorGuard]", viols_url[0])
+            self.assertIn("stranger", viols_url[0])
+
 
 if __name__ == "__main__":
     unittest.main()

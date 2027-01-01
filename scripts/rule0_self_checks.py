@@ -1418,6 +1418,19 @@ _COMPANION_POWERUSER_PARSERS: Dict[str, str] = {
 }
 _INLINE_POWERUSER_CMD_RE = re.compile(r"`(poweruser\s+[a-z0-9_-]+(?:\s+[^`]+)?)`")
 _FENCED_POWERUSER_CMD_RE = re.compile(r"^\s*(poweruser\s+[a-z0-9_-]+(?:\s+.+)?)$")
+_SLASH_SUBCMD_RE = re.compile(r"^[a-z0-9_-]+(?:/[a-z0-9_-]+)+$")
+
+
+def _extract_subparser_choices(parser: Any) -> Optional[set[str]]:
+    for action in getattr(parser, "_actions", ()):
+        choices = getattr(action, "choices", None)
+        if (
+            isinstance(choices, dict)
+            and choices
+            and all(callable(getattr(val, "parse_args", None)) for val in choices.values())
+        ):
+            return set(choices.keys())
+    return None
 
 
 def _check_companion_cli_invocations(root: Path, violations: List[str]) -> None:
@@ -1464,16 +1477,33 @@ def _check_companion_cli_invocations(root: Path, violations: List[str]) -> None:
         parser = _get_parser(subcmd)
         if parser is None:
             return
-        err_buf = io.StringIO()
-        try:
-            with redirect_stderr(err_buf):
-                parser.parse_args(args)
-        except SystemExit as exc:
-            if exc.code not in (0, None):
-                detail = (err_buf.getvalue().strip().splitlines() or [f"exit {exc.code}"])[-1]
+        subparser_choices = _extract_subparser_choices(parser)
+        if args and subparser_choices and _SLASH_SUBCMD_RE.fullmatch(args[0]):
+            parts = args[0].split("/")
+            invalid_parts = [p for p in parts if p not in subparser_choices]
+            if invalid_parts:
                 violations.append(
-                    f"[SelfCheckCompanionCli] {rel}:L{lineno} `{raw_cmd}` failed `poweruser {subcmd}` parser: {detail}"
+                    f"[SelfCheckCompanionCli] {rel}:L{lineno} `{raw_cmd}` references unknown "
+                    f"`poweruser {subcmd}` subcommand(s) {invalid_parts}"
                 )
+                return
+            if len(args) == 1:
+                return
+            arg_variants = [[part, *args[1:]] for part in parts]
+        else:
+            arg_variants = [args]
+        for variant in arg_variants:
+            err_buf = io.StringIO()
+            try:
+                with redirect_stderr(err_buf):
+                    parser.parse_args(variant)
+            except SystemExit as exc:
+                if exc.code not in (0, None):
+                    detail = (err_buf.getvalue().strip().splitlines() or [f"exit {exc.code}"])[-1]
+                    violations.append(
+                        f"[SelfCheckCompanionCli] {rel}:L{lineno} `{raw_cmd}` failed `poweruser {subcmd}` parser: {detail}"
+                    )
+                    return
 
     for subdir in ("skills", "standards", "adapters"):
         base = root / subdir

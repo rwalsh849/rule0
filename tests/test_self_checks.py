@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from rule0.guard import audit_repo_rule0_invariants
 from tests._sdid_test_helper import require_sdid
@@ -950,6 +951,54 @@ class TestRule0SelfChecks(unittest.TestCase):
                 encoding="utf-8",
             )
             self.assertEqual(self.self_checks.audit_repo(root, None), [])
+
+            # Slash-delimited subcommand shorthand: valid choices pass, invalid choices & bad flags fail closed
+            import argparse
+            from types import SimpleNamespace
+
+            fake_queue_parser = argparse.ArgumentParser(prog="poweruser queue")
+            sub = fake_queue_parser.add_subparsers(dest="command", required=True)
+            p_list = sub.add_parser("list")
+            p_list.add_argument("--state", default="open")
+            p_claim = sub.add_parser("claim")
+            p_claim.add_argument("issue")
+            fake_mod = SimpleNamespace(build_parser=lambda: fake_queue_parser)
+            real_import = self.self_checks.importlib.import_module
+
+            def _fake_import(name: str, package: str | None = None) -> object:
+                if name == "poweruser.queue":
+                    return fake_mod
+                return real_import(name, package)
+
+            with patch.object(self.self_checks.importlib, "import_module", side_effect=_fake_import):
+                # Valid slash shorthand `list/claim` passes even though `claim` requires positional `issue`
+                skill_md.write_text(
+                    "# Queue\n\n- Use `poweruser queue list/claim` and `poweruser queue list --state open`\n",
+                    encoding="utf-8",
+                )
+                self.assertEqual(self.self_checks.audit_repo(root, None), [])
+
+                # Invalid subcommand inside slash shorthand (`next`) fails closed
+                skill_md.write_text(
+                    "# Queue\n\n- Use `poweruser queue list/next/claim`\n",
+                    encoding="utf-8",
+                )
+                viols_bad_sub = self.self_checks.audit_repo(root, None)
+                self.assertTrue(
+                    any("[SelfCheckCompanionCli]" in v and "next" in v for v in viols_bad_sub),
+                    viols_bad_sub,
+                )
+
+                # Bad flag trailing valid slash shorthand still fails closed
+                skill_md.write_text(
+                    "# Queue\n\n- Use `poweruser queue list/claim --nonexistent-flag`\n",
+                    encoding="utf-8",
+                )
+                viols_bad_flag = self.self_checks.audit_repo(root, None)
+                self.assertTrue(
+                    any("[SelfCheckCompanionCli]" in v and "--nonexistent-flag" in v for v in viols_bad_flag),
+                    viols_bad_flag,
+                )
 
 
 if __name__ == "__main__":

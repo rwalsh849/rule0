@@ -2,6 +2,24 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
+## 2.7.1 (2026-12-31)
+
+Drop-in patch release fixing `gh 2.107.0` compatibility in `[IssueClaimGate]` (`fetch_github_issue_via_gh`), fixing the `[SelfCheckCompanionCli]` parser failure on `standards/GITHUB_WORKFLOW.md` when `rule0-poweruser` is installed, and clarifying in `README.md` how `rule0` + `rule0-sdid` complement off-the-shelf linters.
+
+### Fixed & Added
+- **`gh` CLI Compatibility in `[IssueClaimGate]` (`rule0/_guard_issue_claim.py`, `tests/test_issue_lifecycle.py`):**
+  - Removed the invalid `authorAssociation` field from `gh issue view --json` (which fails on `gh 2.107.0` with `Unknown JSON field: "authorAssociation"`), querying only supported GraphQL fields (`state,labels,title,url,author`).
+  - Added best-effort read-only `gh api repos/{owner}/{repo}/issues/{number}` enrichment for open issues to populate `authorAssociation` from REST `author_association` (resolving repo slug from explicit arg, issue URL, or git origin), and normalized REST (`user`, `author_association`, `html_url`) and GraphQL (`author`, `authorAssociation`, `url`) keys in `is_trusted_issue_author()` and `audit_push_issue_claims()` while continuing to fail closed for untrusted external public-repo authors.
+- **Companion CLI Self-Check & Workflow Doc Parity (`standards/GITHUB_WORKFLOW.md`, `scripts/rule0_self_checks.py`, `tests/test_self_checks.py`):**
+  - Replaced the nonexistent `poweruser queue list/next/claim` shorthand in `standards/GITHUB_WORKFLOW.md` with concrete valid invocations (`poweruser queue list` and `poweruser queue claim <issue>`).
+  - Updated `_check_companion_cli_invocations()` to validate slash-delimited subcommand tokens against argparse subparser choices so valid shorthands (`poweruser queue list/claim`) pass while unknown subcommands or invalid trailing flags fail closed.
+- **Documentation (`README.md`):**
+  - Added `## Why Not Just Ruff, Bandit, or Mutmut?` explaining the four gaps (`spec`-coupled checks, diff-scoped brownfield ratchets, PR-speed diff mutation + commit-bound receipts, and the Defect-to-Defense closed loop) that `rule0` + `rule0-sdid` close alongside point linters.
+
+### Upgrade Notes
+- **Drop-in patch release (`2.7.0` → `2.7.1`):** Zero breaking CLI, config, or Python public API changes. Recommended immediately for any host running `gh >= 2.107.0` with `queue.enforce_issue_claim_on_push` enabled.
+- **Recommended upgrade command:** `pip install -U "rule0==2.7.1" && rule0 sync --repo-root . --show-upgrade-notes` (companion trio: `rule0==2.7.1`, `rule0-sdid==0.17.0`, `rule0-poweruser==0.3.0`).
+
 ## 2.7.0 (2026-12-31)
 
 Minor security & diagnostics release adding a default-on fail-closed **Public-Repo Issue Author Trust Guard** (`#390`, PR #391) and preserving failing test names and bounded tracebacks when unmutated mutation-audit baseline tests fail (`#379`, PR #392).
