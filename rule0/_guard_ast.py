@@ -9,7 +9,7 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 import re
-from typing import Any, Dict, Iterator, List, Optional, Sequence, Set
+from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Set, Tuple
 
 from rule0.config import ProjectConfig
 
@@ -964,6 +964,28 @@ def scan_python_file(
             exempt_literals=r0.magic_number_exempt_literals,
         )
 
+    is_guard_mod = matches_any_posix_glob(rel_posix, r0.guard_module_globs)
+    eff_max_fn_lines = (
+        r0.guard_max_function_lines
+        if (is_guard_mod and r0.guard_max_function_lines is not None)
+        else (r0.max_function_lines if (in_strict_src or is_guard_mod) else None)
+    )
+    eff_max_cc = (
+        r0.guard_max_cyclomatic_complexity
+        if (is_guard_mod and r0.guard_max_cyclomatic_complexity is not None)
+        else (r0.max_cyclomatic_complexity if (in_strict_src or is_guard_mod) else None)
+    )
+    function_complexity: List[Dict[str, Any]] = []
+    if eff_max_fn_lines is not None or eff_max_cc is not None:
+        function_complexity = scan_function_complexity(
+            tree,
+            lines=lines,
+            rel_posix=rel_posix,
+            max_lines=eff_max_fn_lines,
+            max_complexity=eff_max_cc,
+            is_guard_module=is_guard_mod,
+        )
+
     return {
         "broad": broad,
         "data_swallow": data_swallow,
@@ -979,6 +1001,7 @@ def scan_python_file(
         "unsafe_path_strips": unsafe_path_strips,
         "magic_numbers": magic_numbers,
         "unguarded_env_casts": unguarded_env_casts,
+        "function_complexity": function_complexity,
     }
 
 
@@ -1325,3 +1348,153 @@ def _scan_magic_numbers_and_env_casts(
                 )
 
     return magic_numbers, unguarded_env_casts
+
+
+def _posix_glob_to_regex(pattern: str) -> re.Pattern[str]:
+    norm = pattern.replace("\\", "/").strip()
+    while norm.startswith("./"):
+        norm = norm[2:]
+    out: List[str] = ["^"]
+    i = 0
+    n = len(norm)
+    while i < n:
+        if norm[i : i + 3] == "**/":
+            out.append("(?:.*/)?")
+            i += 3
+        elif norm[i : i + 2] == "**":
+            out.append(".*")
+            i += 2
+        elif norm[i] == "*":
+            out.append("[^/]*")
+            i += 1
+        elif norm[i] == "?":
+            out.append("[^/]")
+            i += 1
+        else:
+            out.append(re.escape(norm[i]))
+            i += 1
+    out.append("$")
+    return re.compile("".join(out))
+
+
+def matches_any_posix_glob(rel_posix: str, patterns: Sequence[str]) -> bool:
+    norm = rel_posix.replace("\\", "/").strip()
+    while norm.startswith("./"):
+        norm = norm[2:]
+    for pat in patterns:
+        p = pat.replace("\\", "/").strip()
+        while p.startswith("./"):
+            p = p[2:]
+        if not p:
+            continue
+        if _posix_glob_to_regex(p).match(norm):
+            return True
+    return False
+
+
+def _is_wildcard_match_case(case: Any) -> bool:
+    if getattr(case, "guard", None) is not None:
+        return False
+    pat = getattr(case, "pattern", None)
+    return isinstance(pat, getattr(ast, "MatchAs", ())) and getattr(pat, "pattern", None) is None
+
+
+def compute_function_cyclomatic_complexity(fn_node: ast.FunctionDef | ast.AsyncFunctionDef) -> int:
+    """Compute McCabe cyclomatic complexity for a Python function without double-counting nested defs."""
+    complexity = 1
+    for node in _walk_no_nested_defs(fn_node.body):
+        if isinstance(node, (ast.If, ast.For, ast.AsyncFor, ast.While, ast.ExceptHandler, ast.IfExp)):
+            complexity += 1
+        elif isinstance(node, ast.BoolOp):
+            complexity += max(0, len(node.values) - 1)
+        elif isinstance(node, ast.comprehension):
+            complexity += len(node.ifs)
+        elif hasattr(ast, "Match") and isinstance(node, ast.Match):
+            for case in node.cases:
+                if not _is_wildcard_match_case(case):
+                    complexity += 1
+    return complexity
+
+
+def compute_function_lines(fn_node: ast.FunctionDef | ast.AsyncFunctionDef) -> int:
+    """Compute inclusive source line span of a Python function definition."""
+    end_ln = getattr(fn_node, "end_lineno", None) or fn_node.lineno
+    return max(1, int(end_ln) - int(fn_node.lineno) + 1)
+
+
+def scan_function_complexity(
+    tree: ast.AST,
+    *,
+    lines: Sequence[str],
+    rel_posix: str,
+    max_lines: Optional[int],
+    max_complexity: Optional[int],
+    is_guard_module: bool = False,
+) -> List[Dict[str, Any]]:
+    """Scan Python functions/methods for per-function LOC and cyclomatic-complexity ceilings (#400)."""
+    if _is_test_relpath(rel_posix):
+        return []
+    if max_lines is None and max_complexity is None:
+        return []
+
+    findings: List[Dict[str, Any]] = []
+
+    def _visit_node(node: ast.AST, scope: Tuple[str, ...]) -> None:
+        if isinstance(node, ast.ClassDef):
+            next_scope = (*scope, node.name)
+            for child in node.body:
+                _visit_node(child, next_scope)
+            return
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            qual = ".".join((*scope, node.name))
+            fn_lines = compute_function_lines(node)
+            fn_cc = compute_function_cyclomatic_complexity(node)
+            over_lines = max_lines is not None and fn_lines > max_lines
+            over_cc = max_complexity is not None and fn_cc > max_complexity
+            if over_lines or over_cc:
+                dec_lines = [int(getattr(d, "lineno", node.lineno)) for d in node.decorator_list]
+                if not has_rule0_ok(lines, node.lineno, dec_lines):
+                    span_start = min(dec_lines, default=int(node.lineno))
+                    findings.append(
+                        {
+                            "file": rel_posix,
+                            "line": int(node.lineno),
+                            "span_start": span_start,
+                            "end_line": int(getattr(node, "end_lineno", None) or node.lineno),
+                            "func": qual,
+                            "lines": fn_lines,
+                            "max_lines": max_lines,
+                            "complexity": fn_cc,
+                            "max_complexity": max_complexity,
+                            "is_guard_module": bool(is_guard_module),
+                        }
+                    )
+            next_scope = (*scope, node.name, "<locals>")
+            for child in node.body:
+                _visit_node(child, next_scope)
+            return
+        for child in ast.iter_child_nodes(node):
+            _visit_node(child, scope)
+
+    _visit_node(tree, ())
+    return findings
+
+
+def format_function_complexity_violation(item: Mapping[str, Any], *, prefix: str = "[FunctionComplexity]") -> str:
+    """Format a deterministic per-function LOC/complexity violation message."""
+    breaches: List[str] = []
+    max_lines = item.get("max_lines")
+    fn_lines = int(item.get("lines", 0))
+    if isinstance(max_lines, int) and fn_lines > max_lines:
+        breaches.append(f"{fn_lines} lines > {max_lines}")
+    max_cc = item.get("max_complexity")
+    fn_cc = int(item.get("complexity", 0))
+    if isinstance(max_cc, int) and fn_cc > max_cc:
+        breaches.append(f"cyclomatic={fn_cc} > {max_cc}")
+    detail = ", ".join(breaches) if breaches else f"{fn_lines} lines, cyclomatic={fn_cc}"
+    hint = (
+        "prefer a Trusted Choke-Point / Gateway helper + narrow AST ban over bespoke CFG complexity"
+        if item.get("is_guard_module")
+        else "decompose into cohesive helpers or a simpler structural pattern"
+    )
+    return f"{prefix} {item['file']}:{item['line']} `{item['func']}()` exceeds complexity ceiling ({detail}; {hint})"

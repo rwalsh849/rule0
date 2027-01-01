@@ -59,7 +59,7 @@ from rule0._guard_assets import (
     save_turn_baseline,
     transcript_is_read_only,
 )
-from rule0._guard_ast import RULE0_OK_RE, scan_python_file
+from rule0._guard_ast import RULE0_OK_RE, format_function_complexity_violation, scan_python_file
 from rule0._guard_context import (
     DEFAULT_MAX_SESSION_TRANSCRIPT_BYTES,
     evaluate_preinvocation_context_advisory,
@@ -841,6 +841,11 @@ def audit_diff_rule0_invariants(
                     violations.append(
                         f"[Diff UnsafePathLstrip] {rel}:{item['line']} `.lstrip({item['chars']!r})` strips character sets and corrupts dot-directories; use `.removeprefix('./')` or `PurePosixPath`"
                     )
+        for item in res.get("function_complexity", ()):
+            start_ln = int(item.get("span_start") or item["line"])
+            end_ln = int(item.get("end_line") or item["line"])
+            if any(_is_touched(ln) for ln in range(start_ln, end_ln + 1)):
+                violations.append(format_function_complexity_violation(item, prefix="[Diff FunctionComplexity]"))
 
     if is_java_guard_enabled(cfg):
         violations.extend(audit_diff_java_guard(root, cfg, resolved_base=eff_base, staged=staged))

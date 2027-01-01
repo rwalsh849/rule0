@@ -40,8 +40,10 @@ from rule0._guard_test_mutation import DEFAULT_MAX_MUTANTS
 from rule0._review_cold_audit import (
     build_cold_audit_attestation,
     evaluate_cold_audit_gate,
+    evaluate_cold_audit_oscillation,
     load_cold_audit_attestation_file,
     normalize_base_ref_branch,
+    parse_round_counts_arg,
     validate_cold_audit_attestation,
 )
 from rule0._review_pillars import (
@@ -84,6 +86,7 @@ __all__ = [
     "compute_receipt_sha256",
     "compute_risk_tier",
     "evaluate_cold_audit_gate",
+    "evaluate_cold_audit_oscillation",
     "extract_receipt_payload_from_text",
     "main",
     "render_review_receipt_markdown",
@@ -1217,6 +1220,19 @@ def build_parser() -> argparse.ArgumentParser:
         default="",
         help="With --record-cold-audit, short summary note from the zero-context auditor",
     )
+    parser.add_argument(
+        "--check-cold-audit-oscillation",
+        type=str,
+        default=None,
+        metavar="COUNTS",
+        help="Evaluate comma-separated Mode B cold-audit blocking P1 counts (e.g. '5,6,6') and exit 1 if the oscillation circuit-breaker triggers (#401)",
+    )
+    parser.add_argument(
+        "--max-stalled-rounds",
+        type=int,
+        default=2,
+        help="With --check-cold-audit-oscillation, consecutive non-decreasing transitions before triggering circuit-breaker (default: 2)",
+    )
     return parser
 
 
@@ -1249,6 +1265,29 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parser.parse_args(argv)
     emit_json = bool(args.json or args.format == "json")
     root = Path(args.repo_root).resolve()
+
+    if args.check_cold_audit_oscillation is not None:
+        try:
+            round_counts = parse_round_counts_arg(args.check_cold_audit_oscillation)
+            osc = evaluate_cold_audit_oscillation(
+                round_counts,
+                max_stalled_transitions=args.max_stalled_rounds,
+            )
+        except ValueError as exc:
+            if emit_json:
+                print(json.dumps({"ok": False, "error": str(exc)}, indent=2, allow_nan=False))
+            else:
+                print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
+        if emit_json:
+            print(json.dumps({"ok": not osc["triggered"], **osc}, indent=2, sort_keys=True, allow_nan=False))
+        else:
+            tag = "CIRCUIT-BREAKER TRIGGERED" if osc["triggered"] else osc["status"]
+            seq = " -> ".join(str(x) for x in osc["rounds"])
+            reasons_txt = f" ({', '.join(osc['reasons'])})" if osc["reasons"] else ""
+            print(f"[ColdAuditOscillation] {tag}: rounds=[{seq}]{reasons_txt}")
+            print(f"  Recommendation: {osc['recommendation']}")
+        return 1 if osc["triggered"] else 0
 
     if args.record_cold_audit is not None:
         try:

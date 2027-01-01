@@ -470,3 +470,180 @@ def evaluate_cold_audit_gate(
         "status": "MISSING_ATTESTATION",
         "violations": violations,
     }
+
+
+def parse_round_counts_arg(raw: str) -> List[int]:
+    """Parse a comma- or whitespace-separated list of ASCII non-negative integer cold-audit round counts (#401)."""
+    text = str(raw or "").strip()
+    if not text:
+        raise ValueError("Round P1 counts must not be empty (expected e.g. '5,6,6')")
+    if "," in text:
+        raw_tokens = text.split(",")
+        tokens: List[str] = []
+        for part in raw_tokens:
+            cleaned = part.strip()
+            if not cleaned:
+                raise ValueError(f"Round P1 counts contains empty comma-separated entry in {raw!r}")
+            tokens.append(cleaned)
+    else:
+        tokens = text.split()
+    if not tokens:
+        raise ValueError("Round P1 counts must contain at least one integer")
+    counts: List[int] = []
+    for tok in tokens:
+        if not (tok.isascii() and tok.isdigit()):
+            raise ValueError(f"Round P1 count must be an ASCII non-negative integer, got {tok!r}")
+        counts.append(int(tok))
+    return counts
+
+
+def evaluate_cold_audit_oscillation(
+    round_p1_counts: Sequence[int],
+    *,
+    max_stalled_transitions: int = 2,
+    trigger_on_rebound: bool = True,
+) -> Dict[str, Any]:
+    """Detect Mode B cold-audit P1 oscillation or stall and trigger an architectural step-back (#401).
+
+    Evaluates an ordered trajectory of blocking finding counts (e.g. `P0 + P1` or `P1` per round):
+      - Final count `== 0` -> `CONVERGED` (`triggered=False`)
+      - Single round `> 0` -> `INITIAL` (`triggered=False`)
+      - Triggers `CIRCUIT_BREAKER_TRIGGERED` when either:
+          * trailing non-decreasing transitions (`counts[i] >= counts[i - 1]`) >= `max_stalled_transitions`, or
+          * `trigger_on_rebound` is True, an active upward rebound occurred (`counts[i] > counts[i - 1]` with
+            `counts[i - 1] > 0`), and the current count has not beaten the pre-rebound minimum (`counts[-1] >= min(counts[:-1])`).
+      - Strictly decreasing below prior minimum after an earlier rebound -> `RECOVERING` (`triggered=False`).
+      - Strictly decreasing without prior rebounds -> `CONVERGING` (`triggered=False`).
+    """
+    if isinstance(max_stalled_transitions, bool) or not isinstance(max_stalled_transitions, int) or max_stalled_transitions < 1:
+        raise ValueError(f"max_stalled_transitions must be an integer >= 1, got {max_stalled_transitions!r}")
+    if not isinstance(trigger_on_rebound, bool):
+        raise ValueError(f"trigger_on_rebound must be a boolean, got {type(trigger_on_rebound).__name__}")
+
+    rounds: List[int] = []
+    for idx, val in enumerate(round_p1_counts):
+        if isinstance(val, bool) or not isinstance(val, int) or val < 0:
+            raise ValueError(f"round_p1_counts[{idx}] must be an integer >= 0, got {val!r}")
+        rounds.append(val)
+
+    if not rounds:
+        return {
+            "schema_version": "1.0",
+            "rounds": [],
+            "round_count": 0,
+            "status": "INITIAL",
+            "triggered": False,
+            "reasons": [],
+            "trailing_non_decreasing": 0,
+            "historical_rebounds": [],
+            "min_p1_seen": None,
+            "current_p1": None,
+            "recommendation": "No cold-audit rounds recorded yet.",
+        }
+
+    current_p1 = rounds[-1]
+    min_p1_seen = min(rounds)
+    historical_rebounds = [
+        i + 1 for i in range(1, len(rounds)) if rounds[i] > rounds[i - 1]
+    ]
+
+    if current_p1 == 0:
+        return {
+            "schema_version": "1.0",
+            "rounds": rounds,
+            "round_count": len(rounds),
+            "status": "CONVERGED",
+            "triggered": False,
+            "reasons": [],
+            "trailing_non_decreasing": 0,
+            "historical_rebounds": historical_rebounds,
+            "min_p1_seen": min_p1_seen,
+            "current_p1": 0,
+            "recommendation": "Blocking findings converged to 0.",
+        }
+
+    if len(rounds) == 1:
+        return {
+            "schema_version": "1.0",
+            "rounds": rounds,
+            "round_count": 1,
+            "status": "INITIAL",
+            "triggered": False,
+            "reasons": [],
+            "trailing_non_decreasing": 0,
+            "historical_rebounds": [],
+            "min_p1_seen": min_p1_seen,
+            "current_p1": current_p1,
+            "recommendation": "Initial cold-audit round recorded; apply targeted fixes and re-audit.",
+        }
+
+    trailing_non_decreasing = 0
+    for i in range(len(rounds) - 1, 0, -1):
+        if rounds[i] >= rounds[i - 1]:
+            trailing_non_decreasing += 1
+        else:
+            break
+
+    reasons: List[str] = []
+    if trailing_non_decreasing >= max_stalled_transitions:
+        reasons.append(
+            f"non_decreasing_stall:{trailing_non_decreasing}_consecutive_transitions_without_improvement"
+        )
+    if trigger_on_rebound and historical_rebounds:
+        last_rebound_idx = historical_rebounds[-1] - 1
+        pre_rebound_floor = min(rounds[:last_rebound_idx])
+        if current_p1 >= pre_rebound_floor:
+            if rounds[-1] > rounds[-2]:
+                reasons.append(f"upward_rebound:round_{len(rounds)}_{rounds[-2]}->{rounds[-1]}")
+            else:
+                reasons.append(
+                    f"post_rebound_plateau:current_{current_p1}_not_below_pre_rebound_floor_{pre_rebound_floor}"
+                )
+
+    if reasons:
+        return {
+            "schema_version": "1.0",
+            "rounds": rounds,
+            "round_count": len(rounds),
+            "status": "CIRCUIT_BREAKER_TRIGGERED",
+            "triggered": True,
+            "reasons": reasons,
+            "trailing_non_decreasing": trailing_non_decreasing,
+            "historical_rebounds": historical_rebounds,
+            "min_p1_seen": min_p1_seen,
+            "current_p1": current_p1,
+            "recommendation": (
+                "PAUSE local patching: Mode B P1 counts stalled or rebounded. Step back to a simpler "
+                "structural design pattern (e.g., Trusted Choke-Point / Gateway + narrow AST ban, "
+                "immutable value object, or table-driven FSM) before running another audit round."
+            ),
+        }
+
+    if historical_rebounds:
+        return {
+            "schema_version": "1.0",
+            "rounds": rounds,
+            "round_count": len(rounds),
+            "status": "RECOVERING",
+            "triggered": False,
+            "reasons": [],
+            "trailing_non_decreasing": trailing_non_decreasing,
+            "historical_rebounds": historical_rebounds,
+            "min_p1_seen": min_p1_seen,
+            "current_p1": current_p1,
+            "recommendation": "Blocking findings dropped strictly below the pre-rebound floor; continue converging to 0.",
+        }
+
+    return {
+        "schema_version": "1.0",
+        "rounds": rounds,
+        "round_count": len(rounds),
+        "status": "CONVERGING",
+        "triggered": False,
+        "reasons": [],
+        "trailing_non_decreasing": trailing_non_decreasing,
+        "historical_rebounds": [],
+        "min_p1_seen": min_p1_seen,
+        "current_p1": current_p1,
+        "recommendation": "Blocking findings are converging; continue targeted fixes until 0.",
+    }

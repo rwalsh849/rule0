@@ -25,13 +25,14 @@ from rule0._guard_ast import (
     COMBINED_BARE_RULE0_OK_RE,
     COMBINED_LINTER_RULE0_OK_RE,
     DIRECTIVE_RULE0_OK_RE,
+    format_function_complexity_violation,
     scan_python_file,
 )
 from rule0._guard_java import collect_java_category_findings, is_java_guard_enabled, is_java_test_file
 from rule0.config import DEFAULT_SKIP_DIRS, VALID_RATCHET_CATEGORIES, ProjectConfig, load_config
 from rule0.plugins import PluginLoadError, run_plugin_advise
 
-_AST_CACHE_VERSION = 7
+_AST_CACHE_VERSION = 8
 _AUX_SCAN_DIRS: frozenset[str] = frozenset({"tests", "test", "docs", "doc", "examples", "benchmarks"})
 _BASELINE_INFRA_SKIP_DIRS: frozenset[str] = frozenset(
     {".git", "__pycache__", "node_modules", ".venv", "venv", ".local_env", ".pytest_cache", ".mypy_cache", ".next", "build", "dist"}
@@ -158,6 +159,18 @@ def _guard_cache_key(cfg: ProjectConfig) -> str:
         h.update(cfg_mod_path.read_bytes())
     if cfg.config_path and cfg.config_path.is_file():
         h.update(cfg.config_path.read_bytes())
+    r0 = cfg.rule0
+    complexity_sig = json.dumps(
+        [
+            r0.max_function_lines,
+            r0.max_cyclomatic_complexity,
+            list(r0.guard_module_globs),
+            r0.guard_max_function_lines,
+            r0.guard_max_cyclomatic_complexity,
+        ],
+        separators=(",", ":"),
+    ).encode("utf-8")
+    h.update(complexity_sig)
     return h.hexdigest()
 
 
@@ -236,6 +249,7 @@ def collect_ast_category_findings(
         "runtime_airgap": [],
         "subprocess_timeout": [],
         "unsafe_path_strip": [],
+        "function_complexity": [],
     }
 
     cache_enabled = bool(use_cache and r0.use_ast_cache)
@@ -340,6 +354,10 @@ def collect_ast_category_findings(
                         f"[UnsafePathLstrip] {item['file']}:{item['line']} `.{method_name}({item['chars']!r})` strips character sets and corrupts dot-directories; use `.removeprefix('./')` or `PurePosixPath`",
                     )
                 )
+        for item in res.get("function_complexity", ()):
+            by_category["function_complexity"].append(
+                (rel, format_function_complexity_violation(item, prefix="[FunctionComplexity]"))
+            )
 
     if cache_enabled and (not cache_loaded or next_cache != cached_files):
         _save_ast_cache(cache_path, cache_key, next_cache)
