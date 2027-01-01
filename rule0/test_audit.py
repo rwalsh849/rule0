@@ -23,6 +23,7 @@ import math
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import tempfile
 import time
@@ -905,6 +906,15 @@ def _execute_cli_audit(
         raise ValueError("--mutate-diff requires --base-ref <ref>")
 
     eff_test_dirs = tuple(args.test_dir) if args.test_dir else tcfg.test_dirs
+    zero_config_no_test_dirs = False
+    if cfg.config_path is None and not args.test_dir and not any(_resolve_maybe_rel(root, d).is_dir() for d in eff_test_dirs):
+        discovered_test_dirs = _discover_zero_config_test_dirs(root, cfg.rule0.skip_dirs)
+        if discovered_test_dirs:
+            eff_test_dirs = discovered_test_dirs
+        elif args.check_diff and not (args.run_unittest or args.check_static or args.mutate_diff or args.affected_by_diff):
+            has_base_tests = _any_test_dir_in_base_ref(root, str(args.base_ref).strip(), eff_test_dirs)
+            if not has_base_tests:
+                zero_config_no_test_dirs = True
     eff_pattern = args.pattern if args.pattern is not None else tcfg.unittest_pattern
     eff_max_total = args.max_total_s if args.max_total_s is not None else tcfg.max_total_seconds
     eff_max_test = args.max_test_s if args.max_test_s is not None else tcfg.max_test_seconds
@@ -1036,18 +1046,37 @@ def _execute_cli_audit(
     diff_violations: List[str] = []
     diff_report: Optional[Dict[str, Any]] = None
     if args.check_diff:
-        diff_report = audit_test_diff(
-            root,
-            base_ref=str(args.base_ref).strip(),
-            test_dirs=eff_test_dirs,
-            skip_dirs=cfg.rule0.skip_dirs,
-            strict_src_dirs=cfg.rule0.strict_src_dirs,
-            scan_dirs=cfg.rule0.scan_dirs,
-            allow_test_deletion=bool(args.allow_test_deletion),
-        )
-        diff_violations = list(diff_report["violations"])
-        if args.fail_on_diff and diff_violations:
-            exit_code = 1
+        if zero_config_no_test_dirs:
+            diff_report = {
+                "ok": True,
+                "base_ref": str(args.base_ref).strip(),
+                "merge_base": "",
+                "files_audited": 0,
+                "violations": [],
+                "assertion_weakened_violations": [],
+                "hotspots": {
+                    "added_rule0_ok_exemptions": [],
+                    "skipped_tests": [],
+                    "deleted_tests": [],
+                    "mock_targets": [],
+                    "assertion_deltas": [],
+                    "attention_hotspots": [],
+                },
+            }
+            diff_violations = []
+        else:
+            diff_report = audit_test_diff(
+                root,
+                base_ref=str(args.base_ref).strip(),
+                test_dirs=eff_test_dirs,
+                skip_dirs=cfg.rule0.skip_dirs,
+                strict_src_dirs=cfg.rule0.strict_src_dirs,
+                scan_dirs=cfg.rule0.scan_dirs,
+                allow_test_deletion=bool(args.allow_test_deletion),
+            )
+            diff_violations = list(diff_report["violations"])
+            if args.fail_on_diff and diff_violations:
+                exit_code = 1
 
     mutation_violations: List[str] = []
     mutation_report: Optional[Dict[str, Any]] = None
@@ -1190,6 +1219,42 @@ def _execute_cli_audit(
         )
 
     return exit_code
+
+
+def _discover_zero_config_test_dirs(root: Path, skip_dirs: Sequence[str]) -> Tuple[str, ...]:
+    """Auto-discover nested Python test directories (e.g. `backend/tests`, `test`) when no config exists (#397)."""
+    skip = set(skip_dirs) | {".git", "__pycache__", ".venv", "venv", "node_modules", "build", "dist"}
+    found: List[str] = []
+    root_resolved = root.resolve()
+    for dirpath, dirnames, filenames in os.walk(root_resolved, followlinks=False):
+        cur = Path(dirpath)
+        rel_parts = cur.relative_to(root_resolved).parts
+        if len(rel_parts) >= 3:
+            dirnames[:] = []
+        else:
+            dirnames[:] = sorted(d for d in dirnames if d not in skip and not (cur / d).is_symlink())
+        if rel_parts and rel_parts[-1] in ("tests", "test", "__tests__"):
+            has_py = any(fn.endswith(".py") for fn in filenames) or any(
+                fp.suffix == ".py" for fp in cur.rglob("*.py")
+            )
+            if has_py:
+                found.append(cur.relative_to(root_resolved).as_posix())
+                dirnames[:] = []
+    return tuple(sorted(found))
+
+
+def _any_test_dir_in_base_ref(root: Path, base_ref: str, test_dirs: Sequence[str]) -> bool:
+    for td in test_dirs:
+        proc = subprocess.run(
+            ["git", "-C", str(root), "ls-tree", "-r", "--name-only", base_ref, "--", td],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10.0,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            return True
+    return False
 
 
 if __name__ == "__main__":

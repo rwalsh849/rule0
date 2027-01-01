@@ -708,7 +708,7 @@ def audit_diff_rule0_invariants(
                         cache_hit_out["check_mode"] = diff_check_mode
                     return []
         added_map = _collect_diff_added_python_lines(root, base_ref=base_ref, resolved_base=eff_base)
-        zero_config_diff = cfg.config_path is None and not any((root / d).exists() for d in r0.scan_dirs)
+        zero_config_diff = cfg.config_path is None and not any((root / d).exists() for d in r0.strict_src_dirs)
         untracked_globs: List[str] = []
         if zero_config_diff:
             untracked_globs = ["*.py", "**/*.py"]
@@ -736,7 +736,7 @@ def audit_diff_rule0_invariants(
             if ln.strip() and not (set(Path(ln.strip()).parts) & skip_dirs)
         }
     if staged:
-        zero_config_diff = cfg.config_path is None and not any((root / d).exists() for d in r0.scan_dirs)
+        zero_config_diff = cfg.config_path is None and not any((root / d).exists() for d in r0.strict_src_dirs)
     touched_files = sorted(set(added_map.keys()) | untracked)
 
     violations: List[str] = []

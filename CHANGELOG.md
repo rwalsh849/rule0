@@ -2,6 +2,30 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
+## 2.8.0 (2026-12-31)
+
+Minor feature release introducing opt-in Python per-function complexity ceilings, a Mode B cold-audit `P1`-oscillation circuit-breaker, `risk_tier`/`receipt_sha256` reusable workflow outputs for two-layer Tier-2 semantic review gating, a zero-config single-command + 10-line GitHub Action onboarding wedge, and explicit Python-deep core scoping (`#396`–`#401`, PR #402, PR #403), hardened via Pre-Release Tier-2 Zero-Context Cold Audit.
+
+### Added & Hardened
+- **Opt-In Python Per-Function LOC & Cyclomatic-Complexity Guard (`rule0/_guard_ast.py`, `rule0/_guard_advise.py`, `rule0/guard.py`, `rule0/config.py`, `docs/REFERENCE.md` — `#400`, PR #402):**
+  - Added opt-in typed config fields `rule0.max_function_lines`, `rule0.max_cyclomatic_complexity`, `rule0.guard_module_globs`, `rule0.guard_max_function_lines`, and `rule0.guard_max_cyclomatic_complexity` (`None` = disabled by default for upgrade safety).
+  - Pure-stdlib `ast` McCabe cyclomatic-complexity and line-span scanner integrated with `--check`, `--check-diff`, `# rule0-ok:` (including decorator lines), `locked_clean_paths`, `ratchet_caps.function_complexity`, and AST cache invalidation (`_AST_CACHE_VERSION = 8`).
+  - Documented native Rust `clippy.toml` (`too-many-lines-threshold`, `cognitive-complexity-threshold`) parity via `extra_check_commands`.
+- **Mode B Cold-Audit `P1`-Oscillation Circuit-Breaker (`rule0/_review_cold_audit.py`, `rule0/review_pack.py`, `skills/rule0-diff-audit/SKILL.md` — `#401`, PR #402):**
+  - Added `evaluate_cold_audit_oscillation()` and `rule0 review-pack --check-cold-audit-oscillation <COUNTS> [--max-stalled-rounds N]` to detect upward rebounds or stalled non-decreasing blocking-finding trajectories and trigger an architectural step-back before further local patching.
+- **Two-Layer Tier-2 Semantic Review Gating Outputs (`enforcement/github-actions/rule0-review-pack.yml`, `docs/REFERENCE.md`, `HARNESS_INTEGRATION.md` — `#399`, PR #403):**
+  - Exported `risk_tier` (`"0"`, `"1"`, or `"2"`) and `receipt_sha256` from `enforcement/github-actions/rule0-review-pack.yml` via `on.workflow_call.outputs` and `jobs.review-pack.outputs` with fail-closed BOM/CR/non-finite-safe parsing into `$GITHUB_OUTPUT`, and documented gating downstream LLM security reviewers strictly on `needs.review-pack.outputs.risk_tier == '2'`.
+- **Zero-Config Onboarding Wedge (`rule0/guard.py`, `rule0/_cli_verify.py`, `rule0/test_audit.py`, `README.md` — `#397`, PR #403):**
+  - Enabled automatic zero-config diff scanning on repositories lacking `.agents/rule0.json` and `src/` (including `<pkg>/` + `scripts/` and monorepo `backend/` layouts, with symlink containment and nested `tests/`/`conftest.py` exclusion), `HEAD` diff fallback for single-branch dirty repos in `rule0 verify`, and automatic nested test-directory discovery (`backend/tests/`, `test/`) in `rule0 test-audit --check-diff`.
+  - Replaced the README quickstart with a 30-second zero-config `uvx` wedge and 10-line PR diff GitHub Action.
+- **Python-Deep Core Scope & `DEC-013` Anti-Specs (`README.md`, `docs/REFERENCE.md`, `spec/decisions/DEC-013.md` — `#396`, `#398`, PR #403):**
+  - Clarified upfront that `rule0` core delivers deep pure-stdlib Python AST + test-audit + diff micro-mutation while externalizing non-Python depth via `extra_check_commands`, `layer_gravity`, and `Rule0Plugin` language packs.
+
+### Upgrade Notes
+- **Drop-in minor release (`2.7.1` → `2.8.0`):** Zero breaking CLI, config, or workflow changes for existing repositories with `.agents/rule0.json`. All new per-function complexity budgets default to `null` (disabled until opted in).
+- **Reusable workflow consumers:** Existing callers of `enforcement/github-actions/rule0-review-pack.yml` continue working unchanged and can now consume `needs.review-pack.outputs.risk_tier` and `needs.review-pack.outputs.receipt_sha256` after bumping `rule0_ref` to `v2.8.0`.
+- **Recommended upgrade command:** `pip install -U "rule0==2.8.0" && rule0 sync --repo-root . --show-upgrade-notes` (companion trio: `rule0==2.8.0`, `rule0-sdid==0.18.0`, `rule0-poweruser==0.3.0`).
+
 ## 2.7.1 (2026-12-31)
 
 Drop-in patch release fixing `gh 2.107.0` compatibility in `[IssueClaimGate]` (`fetch_github_issue_via_gh`), fixing the `[SelfCheckCompanionCli]` parser failure on `standards/GITHUB_WORKFLOW.md` when `rule0-poweruser` is installed, and clarifying in `README.md` how `rule0` + `rule0-sdid` complement off-the-shelf linters.

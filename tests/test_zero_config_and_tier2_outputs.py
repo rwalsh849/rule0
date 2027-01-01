@@ -78,7 +78,10 @@ class TestZeroConfigOnboardingWedge(unittest.TestCase):
             (outside / "ext.py").write_text("def bad():\n    try:\n        return 1\n    except Exception:\n        return 0\n", encoding="utf-8")
             _init_git(root)
             (root / "backend/tests").mkdir(parents=True)
+            (root / "scripts").mkdir(parents=True)
+            (root / "scripts/deploy.sh").write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
             (root / "backend/api.py").write_text("def ping():\n    return 'ok'\n", encoding="utf-8")
+            (root / "backend/tests/test_api.py").write_text("def test_ping():\n    assert 1 == 1\n", encoding="utf-8")
             _commit_all(root, "initial")
 
             # Nested test helpers & conftest.py must NOT be misclassified as strict_src
@@ -88,13 +91,33 @@ class TestZeroConfigOnboardingWedge(unittest.TestCase):
             (root / "backend/link_ext.py").symlink_to(outside / "ext.py")
             self.assertEqual(audit_diff_rule0_invariants(root, base_ref="main", use_cache=False), [])
 
-            # Real production file caught in both unstaged and staged zero-config mode
+            # Even with top-level `scripts/` present (no `src/`), zero-config diff STILL audits `backend/api.py`
             (root / "backend/api.py").write_text("def ping(mode='auto'):\n    return mode\n", encoding="utf-8")
             diff_viols = audit_diff_rule0_invariants(root, base_ref="main", use_cache=False)
             self.assertTrue(any("[Diff AutoDefault]" in v and "backend/api.py" in v for v in diff_viols), diff_viols)
             subprocess.run(["git", "-C", str(root), "add", "backend/api.py"], check=True, capture_output=True, timeout=15.0)
             staged_viols = audit_diff_rule0_invariants(root, staged=True, use_cache=False)
             self.assertTrue(any("[Diff AutoDefault]" in v and "backend/api.py" in v for v in staged_viols), staged_viols)
+
+            # Zero-config `test-audit --check-diff` auto-discovers `backend/tests/` and catches weakened assertions
+            (root / "backend/tests/test_api.py").write_text("def test_ping():\n    pass\n", encoding="utf-8")
+            ta_b = io.StringIO()
+            with contextlib.redirect_stdout(ta_b):
+                rc_b = _run_test_audit_main(["--repo-root", str(root), "--check-diff", "--base-ref", "main"])
+            self.assertEqual(rc_b, 1, ta_b.getvalue())
+            self.assertIn("backend/tests/test_api.py", ta_b.getvalue())
+
+        # Zero-config repo with NO test directories at all does not crash on `test-audit --check-diff`
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _init_git(root)
+            (root / "app.py").write_text("def x():\n    return 1\n", encoding="utf-8")
+            _commit_all(root, "initial")
+            (root / "app.py").write_text("def x():\n    return 2\n", encoding="utf-8")
+            ta_empty = io.StringIO()
+            with contextlib.redirect_stdout(ta_empty):
+                rc_empty = _run_test_audit_main(["--repo-root", str(root), "--check-diff", "--base-ref", "main"])
+            self.assertEqual(rc_empty, 0, ta_empty.getvalue())
 
         # Unborn HEAD (0 commits) with dirty files still runs cleanly without crashing on HEAD
         with tempfile.TemporaryDirectory() as tmp:
