@@ -298,6 +298,7 @@ def _parse_catch_clauses(code_text: str) -> List[Dict[str, Any]]:
         if close_brace is None:
             continue
         param_decl = code_text[open_paren + 1 : close_paren]
+        normalized_param = re.sub(r"\s+", " ", param_decl).strip()
         body = code_text[open_brace + 1 : close_brace]
         line_start_off = code_text.rfind("\n", 0, m.start()) + 1
         clauses.append(
@@ -308,7 +309,7 @@ def _parse_catch_clauses(code_text: str) -> List[Dict[str, Any]]:
                 "col": m.start() - line_start_off,
                 "open_brace_line": _line_of(code_text, open_brace),
                 "end_line": _line_of(code_text, close_brace),
-                "header": f"catch ({re.sub(r'\\s+', ' ', param_decl).strip()})",
+                "header": f"catch ({normalized_param})",
                 "types": _parse_catch_types(param_decl),
                 "body": body,
             }

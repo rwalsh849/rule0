@@ -3653,6 +3653,79 @@ class TestRule0GuardDualProfile(unittest.TestCase):
         finally:
             unregister_builtin_plugin_factory("stub_advise_294")
 
+    def test_dual_profile_hardcoded_path_ignores_url_routes_and_keeps_os_paths_395(self) -> None:
+        from rule0._guard_ast import is_hardcoded_local_path_literal
+
+        # Positive OS paths MUST be flagged
+        for real_path in (
+            "/Users/alice/data.bin",
+            "/home/runner/work/project",
+            "file:///Users/alice/cache.db",
+            r"C:\Users\alice\file.txt",
+            r"c:\data\out.csv",
+            "--output=/home/dev/out",
+        ):
+            self.assertTrue(is_hardcoded_local_path_literal(real_path), real_path)
+
+        # Lowercase URL path routes, bare prefixes, and HTTP(S) URLs MUST NOT false-positive
+        for safe_literal in (
+            "/users/",
+            "/users/username/repos/my-repo/pull-requests/1",
+            "/USERS/admin/profile",
+            "/home/",
+            "/Home/Index",
+            "https://bitbucket.example.com/users/alice/repos/demo/pull-requests/1",
+            "https://example.com/Users/alice/profile",
+            "http://localhost:8080/home/dashboard",
+        ):
+            self.assertFalse(is_hardcoded_local_path_literal(safe_literal), safe_literal)
+
+        # Dual-profile (Profile A: src/, Profile B: backend/) structural + diff audit parity
+        for profile_name, src_dir in (("profile-a", "src"), ("profile-b", "backend")):
+            with tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                _init_git_repo(root)
+                (root / ".agents").mkdir()
+                (root / src_dir).mkdir()
+                (root / ".agents" / "rule0.json").write_text(
+                    json.dumps(
+                        {
+                            "schema_version": "1.0",
+                            "repo_name": profile_name,
+                            "rule0": {
+                                "scan_dirs": [src_dir],
+                                "strict_src_dirs": [src_dir],
+                                "check_runtime_airgap": False,
+                            },
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                (root / src_dir / "provider.py").write_text("def parse(url: str) -> str:\n    return url\n", encoding="utf-8")
+                subprocess.run(["git", "-C", str(root), "add", "."], check=True, timeout=15)
+                subprocess.run(["git", "-C", str(root), "commit", "-q", "-m", "base"], check=True, timeout=15)
+
+                # Adding URL routing literals produces 0 structural and 0 diff violations
+                (root / src_dir / "provider.py").write_text(
+                    "def parse(url: str) -> str:\n"
+                    "    if '/users/' in url:\n"
+                    "        return url.split('/users/')[1]\n"
+                    "    return 'https://example.com/home/index'\n",
+                    encoding="utf-8",
+                )
+                self.assertEqual(audit_repo_rule0_invariants(root, use_cache=False), [])
+                self.assertEqual(audit_diff_rule0_invariants(root, base_ref="HEAD", use_cache=False), [])
+
+                # Adding a real local macOS path still triggers both structural and diff checks
+                (root / src_dir / "provider.py").write_text(
+                    "LOCAL_CACHE = '/Users/alice/cache.bin'\n",
+                    encoding="utf-8",
+                )
+                struct_viols = audit_repo_rule0_invariants(root, use_cache=False)
+                diff_viols = audit_diff_rule0_invariants(root, base_ref="HEAD", use_cache=False)
+                self.assertTrue(any("[HardcodedPath]" in v for v in struct_viols), struct_viols)
+                self.assertTrue(any("[Diff HardcodedPath]" in v for v in diff_viols), diff_viols)
+
 
 if __name__ == "__main__":
     unittest.main()
