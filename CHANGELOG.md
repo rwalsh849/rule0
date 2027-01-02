@@ -2,6 +2,24 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
+## 2.10.0 (2027-01-02)
+
+Minor feature & hardening release introducing the **Failure-Inversion Cold-Audit Brief generator** (`rule0 review-pack --cold-audit-brief`), an opt-in **Signal Handler `BaseException` AST guard** (`rule0.check_signal_handler_base_exception`), Presumption-of-Guilt cold-audit skill upgrades, Python 3.11 syntax hygiene + `HardcodedPath` URL-route precision, and local AST schema-parity self-checks (PR #409, PR #410, PR #411), verified via Pre-Release Tier-2 Zero-Context Cold Audit (`P0=0, P1=0`).
+
+### Added & Hardened
+- **Presumption-of-Guilt Failure-Inversion Cold Audit Protocol & `--cold-audit-brief` (`rule0/_review_cold_audit.py`, `rule0/review_pack.py`, `standards/LOOKING_FOR_TROUBLE.md`, `skills/looking-for-trouble/SKILL.md`, `skills/rule0-diff-audit/SKILL.md`, `rule0/guard.py`, `tests/test_cold_audit_brief_and_signal_guard.py` — PR #410):**
+  - Added pure-stdlib `build_cold_audit_brief()` / `render_cold_audit_brief_markdown()` and CLI flag `rule0 review-pack --cold-audit-brief [--base-ref <ref>] [--allow-dirty] [--json] [--output <path>]` generating diff-tailored adversarial attack hypotheses, 2-Hop Boundary Pull targets, and Proof-of-Breakage / Disproved-Hypotheses output contracts across 8 risk surfaces.
+  - Upgraded `looking-for-trouble` and `rule0-diff-audit` skills and `LOOKING_FOR_TROUBLE.md` from passive checklist scanning to Presumption-of-Guilt Failure Inversion + Disproved-Hypotheses verification.
+- **Opt-In Signal Handler `BaseException` AST Guard (`rule0/_guard_ast.py`, `rule0/_guard_advise.py`, `rule0/guard.py`, `rule0/_config_models.py`, `rule0/config.py`, `spec/schemas/rule0_config.schema.json`, `tests/test_cold_audit_brief_and_signal_guard.py` — PR #410):**
+  - Added opt-in `rule0.check_signal_handler_base_exception` (`bool`, default `false`) and `ratchet_caps.signal_handler_base_exception` flagging `signal.signal(...)` handlers raising `Exception` subclasses (swallowable by callee/forked-worker `except Exception:` blocks) instead of `BaseException`, with LEGB scoping, transitive/multiple inheritance resolution, multiline diff-span detection, `--advise` discovery (`signal_handler_base_exception_guard`), and AST cache invalidation (`_AST_CACHE_VERSION = 9`).
+- **Python 3.11 Syntax Hygiene, `HardcodedPath` URL-Route Precision & Local AST Schema Parity (`rule0/_guard_ast.py`, `rule0/_guard_java.py`, `scripts/rule0_self_checks.py` — `#395`, `#407`, PR #409, PR #411):**
+  - Refined `HardcodedPath` matching (`is_hardcoded_local_path_literal`) so case-sensitive OS home prefixes (`/Users/<name>`, `/home/<name>`) no longer false-positive on lowercase URL routes (`/users/...`, `/home/`, `https://...`), and removed Python 3.12-only f-string backslash syntax in `rule0/_guard_java.py`.
+  - Switched `scripts/rule0_self_checks.py` schema-parity checks to inspect local `rule0/_config_models.py` strictly via AST (eliminating stale site-packages shadowing).
+
+### Upgrade Notes
+- **Drop-in minor release (`2.9.0` → `2.10.0`):** Zero breaking CLI, config, schema, or workflow changes for existing repositories. `rule0.check_signal_handler_base_exception` defaults to `false` (opt in via `.agents/rule0.json` once `rule0 guard --advise` reports 0 debt or set `ratchet_caps.signal_handler_base_exception`).
+- **Recommended upgrade command:** `pip install -U "rule0==2.10.0" && rule0 sync --repo-root . --show-upgrade-notes` (companion trio: `rule0==2.10.0`, `rule0-sdid==0.20.0`, `rule0-poweruser==0.5.0`).
+
 ## 2.9.0 (2027-01-01)
 
 Minor security release introducing a default-on, fail-closed **Public-Repo PR Author & Head-SHA TOCTOU Guard** (`PublicPrAuthorGuard`) across `gh pr` / `gh api` / `git fetch|pull` PR commands and hardened POSIX shell lexing (`#405`, PR #406).
