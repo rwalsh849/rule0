@@ -25,7 +25,16 @@ COMBINED_BARE_RULE0_OK_RE = re.compile(
     r"^#\s*(?:noqa|type\s*:|pragma\s*:|pylint\s*:|pyright\s*:|fmt\s*:).*?#\s*rule0-ok(?:\s*:?\s*)$",
     re.IGNORECASE,
 )
-ABS_PATH_RE = re.compile(r"(?i)(?:(?<![A-Za-z0-9_])[A-Z]:\\|/Users/|/home/)")  # rule0-ok: rule0 absolute-path detector regex
+ABS_PATH_RE = re.compile(r"(?:(?<![A-Za-z0-9_])[A-Za-z]:\\|(?:/Users/|/home/)[^\s/\"']+)")  # rule0-ok: rule0 absolute-path detector regex
+_HTTP_URL_PREFIX_RE = re.compile(r"^https?://", re.IGNORECASE)
+
+
+def is_hardcoded_local_path_literal(value: str) -> bool:
+    """Return True if a string literal embeds a local OS/user path (not an HTTP URL or bare route)."""
+    stripped = value.strip()
+    if not stripped or _HTTP_URL_PREFIX_RE.match(stripped):
+        return False
+    return bool(ABS_PATH_RE.search(value))
 VOCAB_WORD_RE = re.compile(r"^[A-Za-z][A-Za-z0-9 '&-]{1,40}$")
 
 # `Popen.__init__` does not accept `timeout=`; check the blocking execution helpers only.
@@ -857,7 +866,7 @@ def scan_python_file(
             parent = parent_map.get(node)
             if isinstance(parent, ast.Expr):
                 continue
-            if ABS_PATH_RE.search(node.value) and not has_rule0_ok(lines, node.lineno):
+            if is_hardcoded_local_path_literal(node.value) and not has_rule0_ok(lines, node.lineno):
                 hardcoded_paths.append(
                     {
                         "file": rel_posix,
