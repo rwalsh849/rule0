@@ -30,9 +30,9 @@ python3 <rule0>/rule0/guard.py --repo-root . --list-data-swallowers <scan_dirs>
 
 *(On brownfield repos using `ratchet_caps`, also run `--baseline-report` to verify whether any cap can be tightened downward or any clean directory locked in `locked_clean_paths`.)*
 
-## Step 3 — Cold-Context Deep Domain Probes
+## Step 3 — Cold-Context Deep Domain Probes (Symptom-Seeded Adversarial Passes)
 
-Dispatch a zero-backstory read-only review pass across the repository's configured source directories, `docs/agents/DOMAIN_PROBES.md`, and any newly harvested sibling failure classes from Step 1. Whenever the repository includes simulators, stateful test doubles, or safety/control/concurrency/boundary-envelope subsystems, run the 3-question **Test-Until-Failure & Harness-Honesty Audit Gate** (`standards/LOOKING_FOR_TROUBLE.md` §6 — negative harness calibration, constraint fidelity, and ledger-persisted failure thresholds). Write any temporary audit scripts strictly outside the Git working tree.
+Dispatch zero-backstory read-only review pass(es) across the repository's configured source directories, `docs/agents/DOMAIN_PROBES.md`, and any newly harvested sibling failure classes from Step 1. For large or critical runtime surfaces, prefer **2–3 narrow symptom-seeded adversarial passes** (e.g., Pass 1: *"Assume a worker/request hangs, deadlocks, or escapes its timeout/signal — trace how to break it"*; Pass 2: *"Assume a crash/retry happens mid-write or handoff — trace how state corrupts or silently drops work"*) over one broad *"scan everything"* pass. Enforce the **Presumption-of-Guilt + Proof-of-Breakage / Disproved-Hypotheses Contract** (`standards/LOOKING_FOR_TROUBLE.md` §1.3): every `P0`/`P1` requires a concrete causal execution trace (`Trigger -> File:Line A -> Propagation -> File:Line B -> Impact`), and a clean pass must list the exact attack hypotheses tested and disproved. Whenever the repository includes simulators, stateful test doubles, or safety/control/concurrency/boundary-envelope subsystems, run the 3-question **Test-Until-Failure & Harness-Honesty Audit Gate** (`standards/LOOKING_FOR_TROUBLE.md` §6 — negative harness calibration, constraint fidelity, and ledger-persisted failure thresholds). Write any temporary audit scripts strictly outside the Git working tree.
 
 ## Step 4 — Four-Bucket `P0`–`P2` Report, Defense-Loop Proposals & Approval Gate
 
@@ -52,13 +52,22 @@ Present numbered proposed actions and wait for explicit user approval before cre
 
 Use Mode B **before merging** when `rule0 review-pack` reports `Cold-Audit: ADVISED` or `MISSING_ATTESTATION` (triggered by high added production LOC, new production modules, `cold_audit_trigger_globs`, new `# rule0-ok:` exemptions, security/CI/hazard hotspots, or plugin triggers):
 
-1. **Dispatch One Fresh Zero-Context Read-Only Subagent** with **strictly bounded inputs** (~10k–25k tokens instead of full-repo ~150k+):
+1. **Generate the Tailored Failure-Inversion Brief & Dispatch One Fresh Zero-Context Read-Only Subagent** with **strictly bounded inputs** (~10k–25k tokens instead of full-repo ~150k+):
+   - Generate a deterministic, diff-tailored adversarial brief via:
+     ```bash
+     rule0 review-pack --repo-root . --base-ref <base> --cold-audit-brief
+     ```
+     (pass `--allow-dirty` before committing or `--json` for structured consumption) and seed the subagent prompt with its **Presumption-of-Guilt Attack Hypotheses**, **2-Hop Boundary Pull** targets, and **Disproved-Hypotheses** output contract.
    - Only `git diff <base-ref>...HEAD` (the PR diff),
    - The repository's `docs/agents/DOMAIN_PROBES.md` (if present),
    - Surgical SDID invariants (when SDID is installed) via the exact subcommand **`sdid spec --repo-root . --context-for <path>`** (always include the `spec` subcommand — never invoke bare `sdid --repo-root .`),
    - **Linked Git worktrees:** untracked virtualenvs (`.venv/`, `.local_env/`) are not inherited from the primary checkout. Always pass the resolved primary-checkout `rule0` and `sdid` executable paths (e.g., `<primary-checkout>/.venv/bin/rule0`, `<primary-checkout>/.venv/bin/sdid`, resolved via `git rev-parse --git-common-dir`) in the subagent prompt so the auditor runs them directly instead of probing relative `.venv/bin/*` paths.
    - Do **not** pass the implementing agent's chat transcript or rationalizations.
-2. **Adversarial Triage (`P0`/`P1` Only):** Hunt edge-case bugs, fail-open fallbacks, path/symlink/numeric/boundary hazards, and missing negative tests specifically introduced or exposed by the diff. When the diff touches simulators, harnesses, test doubles, or safety/control/boundary surfaces, also apply the 3-question Harness Honesty & Failure-Threshold check (`standards/LOOKING_FOR_TROUBLE.md` §6).
+2. **Presumption-of-Guilt Failure Inversion & 2-Hop Boundary Pull (`P0`/`P1` Only):**
+   - Instruct the auditor to **assume a latent `P0`/`P1` bug exists** in the diff and work backward from concrete failure symptoms (timeout/signal/cancellation mid-callee, crash/partial state, concurrency/fork/lock races, fail-open fallbacks, path/symlink/numeric/boundary hazards, and missing negative tests).
+   - **2-Hop Boundary Pull:** Whenever the diff touches `signal`, `timeout`, `subprocess`, `multiprocessing`/`fork`, locks, or `except`, the auditor MUST inspect outside the diff hunk: raised/caught exception base classes (`BaseException` vs `Exception`), process-wide `signal.signal(...)` handlers in the entrypoint, and direct callee `except` blocks.
+   - **Proof-of-Breakage Gate (Anti-Hallucination Valve):** Require a concrete causal trace (`Trigger -> File:Line A -> Propagation -> File:Line B -> Observable Failure`) for every `P0`/`P1` finding; explicitly allow `P0=0, P1=0` **only** with a **Disproved Attack Hypotheses** table citing the `file:line` defenses that defeated each attack.
+   - When the diff touches simulators, harnesses, test doubles, or safety/control/boundary surfaces, also apply the 3-question Harness Honesty & Failure-Threshold check (`standards/LOOKING_FOR_TROUBLE.md` §6).
 3. **Fix Before Merge & Seal Commit-Bound Attestation:**
    - Fix every confirmed `P0`/`P1` finding on the PR branch first, re-run `rule0 verify`, and then seal the commit-bound attestation outside the git-tracked working tree (e.g. `.git/cold_audit_attestation.json` so `--verify-receipt` never trips `[ReceiptDirtyTree]`):
      ```bash

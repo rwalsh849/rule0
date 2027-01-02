@@ -614,6 +614,11 @@ def _parse_rule0_section(raw: Mapping[str, Any]) -> Rule0Config:
         )
         if "check_unsafe_path_strip" in raw
         else defaults.check_unsafe_path_strip,
+        check_signal_handler_base_exception=_require_bool(
+            raw["check_signal_handler_base_exception"], "rule0.check_signal_handler_base_exception"
+        )
+        if "check_signal_handler_base_exception" in raw
+        else defaults.check_signal_handler_base_exception,
         check_workflow_version_pins=_require_bool(
             raw["check_workflow_version_pins"], "rule0.check_workflow_version_pins"
         )

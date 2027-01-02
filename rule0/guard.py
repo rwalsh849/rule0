@@ -59,7 +59,12 @@ from rule0._guard_assets import (
     save_turn_baseline,
     transcript_is_read_only,
 )
-from rule0._guard_ast import RULE0_OK_RE, format_function_complexity_violation, scan_python_file
+from rule0._guard_ast import (
+    RULE0_OK_RE,
+    format_function_complexity_violation,
+    format_signal_handler_exception_violation,
+    scan_python_file,
+)
 from rule0._guard_context import (
     DEFAULT_MAX_SESSION_TRANSCRIPT_BYTES,
     evaluate_preinvocation_context_advisory,
@@ -872,6 +877,17 @@ def audit_diff_rule0_invariants(
                     violations.append(
                         f"[Diff UnsafePathLstrip] {rel}:{item['line']} `.lstrip({item['chars']!r})` strips character sets and corrupts dot-directories; use `.removeprefix('./')` or `PurePosixPath`"
                     )
+        if r0.check_signal_handler_base_exception:
+            for item in res.get("signal_handler_exceptions", ()):
+                reg_lines = [int(ln) for ln in (item.get("reg_lines") or [item["reg_line"]])]
+                exc_lines = [int(ln) for ln in (item.get("exc_def_lines") or ())]
+                if not exc_lines and item.get("exc_def_line") is not None:
+                    exc_lines.append(int(item["exc_def_line"]))
+                candidate_lines = [int(item["line"]), int(item["handler_line"]), *reg_lines, *exc_lines]
+                if any(_is_touched(ln) for ln in candidate_lines):
+                    violations.append(
+                        format_signal_handler_exception_violation(item, prefix="[Diff SignalHandlerException]")
+                    )
         for item in res.get("function_complexity", ()):
             start_ln = int(item.get("span_start") or item["line"])
             end_ln = int(item.get("end_line") or item["line"])
@@ -1290,10 +1306,10 @@ def handle_hook_payload(
             "decision": "continue",
             "reason": (
                 "[Rule 0 Cold Diff Audit] Watched files changed during this turn. Run the `rule0-diff-audit` "
-                "cold-context diff review against `standards/RULE0.md`, execute `FIX_NOW` findings cleanly, "
-                "and log `LOG_ISSUE` tickets for out-of-scope harms. (Single-bounce nudge: the current diff "
-                "SHA has been recorded for this turn; further edits will re-trigger this prompt, and Git "
-                "hooks / CI enforce the final gate.)"
+                "failure-inversion cold review (`rule0 review-pack --allow-dirty --cold-audit-brief`) against "
+                "`standards/RULE0.md`, execute `FIX_NOW` findings cleanly, and log `LOG_ISSUE` tickets for "
+                "out-of-scope harms. (Single-bounce nudge: the current diff SHA has been recorded for this "
+                "turn; further edits will re-trigger this prompt, and Git hooks / CI enforce the final gate.)"
             ),
         }
 

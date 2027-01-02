@@ -26,13 +26,15 @@ from rule0._guard_ast import (
     COMBINED_LINTER_RULE0_OK_RE,
     DIRECTIVE_RULE0_OK_RE,
     format_function_complexity_violation,
+    format_signal_handler_exception_violation,
     scan_python_file,
+    scan_signal_handler_base_exceptions,
 )
 from rule0._guard_java import collect_java_category_findings, is_java_guard_enabled, is_java_test_file
 from rule0.config import DEFAULT_SKIP_DIRS, VALID_RATCHET_CATEGORIES, ProjectConfig, load_config
 from rule0.plugins import PluginLoadError, run_plugin_advise
 
-_AST_CACHE_VERSION = 8
+_AST_CACHE_VERSION = 9
 _AUX_SCAN_DIRS: frozenset[str] = frozenset({"tests", "test", "docs", "doc", "examples", "benchmarks"})
 _BASELINE_INFRA_SKIP_DIRS: frozenset[str] = frozenset(
     {".git", "__pycache__", "node_modules", ".venv", "venv", ".local_env", ".pytest_cache", ".mypy_cache", ".next", "build", "dist"}
@@ -168,6 +170,8 @@ def _guard_cache_key(cfg: ProjectConfig) -> str:
             list(r0.guard_module_globs),
             r0.guard_max_function_lines,
             r0.guard_max_cyclomatic_complexity,
+            bool(r0.check_unsafe_path_strip),
+            bool(r0.check_signal_handler_base_exception),
         ],
         separators=(",", ":"),
     ).encode("utf-8")
@@ -250,6 +254,7 @@ def collect_ast_category_findings(
         "runtime_airgap": [],
         "subprocess_timeout": [],
         "unsafe_path_strip": [],
+        "signal_handler_base_exception": [],
         "function_complexity": [],
     }
 
@@ -354,6 +359,11 @@ def collect_ast_category_findings(
                         rel,
                         f"[UnsafePathLstrip] {item['file']}:{item['line']} `.{method_name}({item['chars']!r})` strips character sets and corrupts dot-directories; use `.removeprefix('./')` or `PurePosixPath`",
                     )
+                )
+        if r0.check_signal_handler_base_exception:
+            for item in res.get("signal_handler_exceptions", ()):
+                by_category["signal_handler_base_exception"].append(
+                    (rel, format_signal_handler_exception_violation(item, prefix="[SignalHandlerException]"))
                 )
         for item in res.get("function_complexity", ()):
             by_category["function_complexity"].append(
@@ -989,6 +999,7 @@ _ADVICE_PRIORITY_TABLE: Dict[str, Tuple[int, str]] = {
     "sdid_ledger_verify": (35, "medium"),
     "sdid_eval_missing_warmstart_or_selection_gate": (36, "medium"),
     "unsafe_path_strip_guard": (36, "medium"),
+    "signal_handler_base_exception_guard": (36, "medium"),
     "sdid_unmapped_sibling_modules": (37, "low"),
     "polyglot_extensibility": (38, "medium"),
     "clustered_exemption_harvest": (39, "medium"),
@@ -1091,6 +1102,35 @@ def _count_unsafe_path_strip_calls(root: Path, cfg: ProjectConfig) -> int:
                     ln = lines[node.lineno - 1] if 0 < node.lineno <= len(lines) else ""
                     if not (DIRECTIVE_RULE0_OK_RE.search(ln) or COMBINED_LINTER_RULE0_OK_RE.search(ln)):
                         hits += 1
+    return hits
+
+
+def _count_signal_handler_exception_calls(root: Path, cfg: ProjectConfig) -> int:
+    """Count `signal.signal(...)` handlers raising `Exception` subclasses across scanned Python files."""
+    skip_dirs = set(cfg.rule0.skip_dirs)
+    seen: Set[Path] = set()
+    hits = 0
+    for rel_dir in cfg.rule0.scan_dirs:
+        base = (root / rel_dir).resolve()
+        if not base.is_relative_to(root):
+            continue
+        candidates: List[Path] = []
+        if base.is_file() and base.suffix == ".py" and not is_link_or_junction(base):
+            candidates = [base]
+        elif base.is_dir():
+            candidates = walk_py_files(base, skip_dirs)
+        for fp in candidates:
+            rfp = fp.resolve()
+            if rfp in seen or not rfp.is_relative_to(root):
+                continue
+            seen.add(rfp)
+            try:
+                source = rfp.read_text(encoding="utf-8-sig")
+                tree = ast.parse(source, filename=str(rfp))
+            except (OSError, UnicodeDecodeError, SyntaxError):
+                continue
+            rel_posix = rfp.relative_to(root).as_posix()
+            hits += len(scan_signal_handler_base_exceptions(tree, lines=source.splitlines(), rel_posix=rel_posix))
     return hits
 
 
@@ -1450,6 +1490,46 @@ def build_adoption_advice(
                     "priority_rank": 36,
                     "reason": "0 unsafe `.lstrip`/`.strip` path calls detected while `rule0.check_unsafe_path_strip` is false.",
                     "suggestion": "Set `rule0.check_unsafe_path_strip: true` in `.agents/rule0.json` to prevent dot-directory corruption with zero existing debt.",
+                    "hit_count": 0,
+                }
+            )
+
+    # 8b2. Opt-in 0-token SignalHandlerException AST guard
+    if not r0.check_signal_handler_base_exception:
+        sig_exc_hits = _count_signal_handler_exception_calls(root, cfg)
+        if sig_exc_hits > 0:
+            recommendations.append(
+                {
+                    "id": "signal_handler_base_exception_guard",
+                    "level": 1,
+                    "priority": "high",
+                    "priority_rank": 17,
+                    "reason": (
+                        f"{sig_exc_hits} `signal.signal(...)` handler(s) raise an `Exception` subclass "
+                        "(catchable by `except Exception:`) while `rule0.check_signal_handler_base_exception` is false."
+                    ),
+                    "suggestion": (
+                        "Inherit signal-raised exceptions from `BaseException` instead of `Exception` and set "
+                        "`rule0.check_signal_handler_base_exception: true` in `.agents/rule0.json`."
+                    ),
+                    "hit_count": sig_exc_hits,
+                }
+            )
+        elif int(baseline.get("total_files_scanned", 0)) >= 5:
+            recommendations.append(
+                {
+                    "id": "signal_handler_base_exception_guard",
+                    "level": 1,
+                    "priority": "medium",
+                    "priority_rank": 36,
+                    "reason": (
+                        "0 unsafe signal-handler `Exception` raises detected while "
+                        "`rule0.check_signal_handler_base_exception` is false."
+                    ),
+                    "suggestion": (
+                        "Set `rule0.check_signal_handler_base_exception: true` in `.agents/rule0.json` to prevent "
+                        "SIGTERM/SIGALRM handlers from being swallowed by `except Exception:` with zero existing debt."
+                    ),
                     "hit_count": 0,
                 }
             )

@@ -42,6 +42,7 @@
     "check_inline_vocab_in_diff": false,
     "check_subprocess_timeout": true,
     "check_unsafe_path_strip": true,
+    "check_signal_handler_base_exception": true,
     "max_module_lines": 2200,
     "enforce_pr_integration_guard": true,
     "enforce_dependabot_gate": true,

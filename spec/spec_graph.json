@@ -511,6 +511,7 @@
       ],
       "id": "CAP-002",
       "negative_verification_tests": [
+        "tests/test_cold_audit_brief_and_signal_guard.py::TestSignalHandlerBaseExceptionGuardDualProfile::test_config_validation_rejects_invalid_signal_guard_settings",
         "tests/test_complexity_and_oscillation.py::TestFunctionComplexityGuardDualProfile::test_config_validation_rejects_invalid_complexity_bounds"
       ],
       "owner_node": "guard_engine",
@@ -566,6 +567,9 @@
       "tier": "service",
       "title": "Rule 0 AST/Diff Guard, Air-Gap & Non-Intrusive Advisor",
       "verification_tests": [
+        "tests/test_cold_audit_brief_and_signal_guard.py::TestSignalHandlerBaseExceptionGuardDualProfile::test_ast_scanner_inheritance_aliases_scopes_and_exemptions",
+        "tests/test_cold_audit_brief_and_signal_guard.py::TestSignalHandlerBaseExceptionGuardDualProfile::test_profile_a_opt_in_default_off_and_cache_invalidation",
+        "tests/test_cold_audit_brief_and_signal_guard.py::TestSignalHandlerBaseExceptionGuardDualProfile::test_profile_b_monorepo_ratchet_diff_and_advise",
         "tests/test_complexity_and_oscillation.py::TestFunctionComplexityGuardDualProfile::test_cache_invalidation_async_compound_nesting_and_decorator_diff",
         "tests/test_complexity_and_oscillation.py::TestFunctionComplexityGuardDualProfile::test_cyclomatic_complexity_excludes_nested_defs_and_counts_match_cases",
         "tests/test_complexity_and_oscillation.py::TestFunctionComplexityGuardDualProfile::test_profile_a_guard_module_stricter_ceiling_and_rule0_ok_exemption",
@@ -625,6 +629,7 @@
       ],
       "id": "CAP-009",
       "negative_verification_tests": [
+        "tests/test_cold_audit_brief_and_signal_guard.py::TestColdAuditBriefDualProfile::test_profile_b_dirty_fail_closed_allow_dirty_workflows_and_harness_surface",
         "tests/test_complexity_and_oscillation.py::TestColdAuditOscillationCircuitBreaker::test_oscillation_fail_closed_on_invalid_inputs",
         "tests/test_plugins.py::TestPluginConfigAndDiscovery::test_plugin_co_amendment_prompts_hotspot_and_fallback_schema_parity",
         "tests/test_pre_merge_cold_audit.py::TestPreMergeColdAuditDualProfile::test_profile_b_unsafe_path_lstrip_ast_guard_and_config_validation",
@@ -664,6 +669,8 @@
       "tier": "service",
       "title": "Commit-Bound 3-Pillar PR Review Receipt & Risk-Tiered Review Routing",
       "verification_tests": [
+        "tests/test_cold_audit_brief_and_signal_guard.py::TestColdAuditBriefDualProfile::test_baseline_invariant_fallback_when_no_specialized_surface_matches",
+        "tests/test_cold_audit_brief_and_signal_guard.py::TestColdAuditBriefDualProfile::test_profile_a_committed_diff_emits_signal_and_except_hypotheses_and_contract",
         "tests/test_complexity_and_oscillation.py::TestColdAuditOscillationCircuitBreaker::test_oscillation_trajectories",
         "tests/test_complexity_and_oscillation.py::TestColdAuditOscillationCircuitBreaker::test_review_pack_cli_check_cold_audit_oscillation",
         "tests/test_plugins.py::TestPluginConfigAndDiscovery::test_plugin_co_amendment_prompts_hotspot_and_fallback_schema_parity",
