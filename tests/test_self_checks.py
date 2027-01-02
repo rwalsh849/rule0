@@ -98,6 +98,10 @@ def _write_minimal_repo(
         (REPO_ROOT / "spec" / "schemas" / "rule0_config.schema.json").read_text(encoding="utf-8"),
         encoding="utf-8",
     )
+    (root / "rule0" / "_config_models.py").write_text(
+        (REPO_ROOT / "rule0" / "_config_models.py").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
     (root / ".agents" / "rule0.json").write_text(
         json.dumps({"schema_version": "1.0"}),
         encoding="utf-8",
@@ -302,6 +306,282 @@ class TestRule0SelfChecks(unittest.TestCase):
             viols_missing = self.self_checks.audit_repo(root, None)
             self.assertTrue(
                 any("[SelfCheckConfigSchema]" in v and "mlflow_uri_env_var" in v for v in viols_missing)
+            )
+
+    def test_config_schema_parity_live_repo_and_no_site_packages_import(self) -> None:
+        violations: list[str] = []
+        self.self_checks._check_config_schema_parity(REPO_ROOT, violations)
+        self.assertEqual(violations, [])
+
+        # Guard against regressing back to importing installed `rule0.*` from site-packages
+        src_path = REPO_ROOT / "scripts" / "rule0_self_checks.py"
+        tree = ast.parse(src_path.read_text(encoding="utf-8"), filename=str(src_path))
+        rule0_imports: list[str] = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name == "rule0" or alias.name.startswith("rule0."):
+                        rule0_imports.append(alias.name)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                if node.module == "rule0" or node.module.startswith("rule0."):
+                    rule0_imports.append(node.module)
+        self.assertEqual(rule0_imports, [], f"scripts/rule0_self_checks.py must not import rule0: {rule0_imports}")
+
+    def test_config_schema_parity_version_skew_uses_target_repo_models(self) -> None:
+        from rule0.config import Rule0Config
+
+        self.assertFalse(hasattr(Rule0Config, "brand_new_skew_flag"))
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write_minimal_repo(root)
+
+            # Simulate version skew: target repo adds a new Rule0Config key, new local
+            # inherited section dataclasses (including skip-level inheritance through a mixin,
+            # Annotated/Union/pipe/whitespace string forward-ref annotations, @dataclasses.dataclass,
+            # and ClassVar/InitVar/KW_ONLY non-fields) not present in host Rule0Config.
+            models_path = root / "rule0" / "_config_models.py"
+            models_src = models_path.read_text(encoding="utf-8")
+            models_src = models_src.replace(
+                "    layer_gravity: Optional[LayerGravityConfig] = None\n",
+                "    layer_gravity: Optional[LayerGravityConfig] = None\n"
+                "    brand_new_skew_flag: bool = False\n"
+                "    _NON_FIELD_CLASSVAR: ClassVar[int] = 1\n"
+                "    _NON_FIELD_INITVAR: InitVar[str] = ''\n"
+                "    _: KW_ONLY\n"
+                "    _kw_sentinel: ' dataclasses.KW_ONLY '\n",
+                1,
+            )
+            models_src = models_src.replace(
+                "    scorecard: ScorecardConfig = field(default_factory=ScorecardConfig)\n",
+                "    scorecard: ScorecardConfig = field(default_factory=ScorecardConfig)\n"
+                "    future_section: Annotated[' FutureSectionConfig ', 'meta'] = field(default_factory=FutureSectionConfig)\n"
+                "    pipe_section: PipeSectionConfig | None = None\n"
+                "    union_section: Union[UnionSectionConfig, None] = None\n",
+                1,
+            )
+            models_src += (
+                "\n\n@dataclasses.dataclass(frozen=True)\n"
+                "class _FutureGrandBase:\n"
+                "    inherited_key: str = ''\n"
+                "\n\nclass _NonDataclassMixin(_FutureGrandBase):\n"
+                "    mixin_ignored_attr: int = 0\n"
+                "\n\n@dataclass(frozen=True)\n"
+                "class FutureSectionConfig(_NonDataclassMixin):\n"
+                "    section_flag: bool = False\n"
+                "\n\n@dataclasses.dataclass\n"
+                "class PipeSectionConfig:\n"
+                "    pipe_key: bool = True\n"
+                "\n\n@dataclass(frozen=True)\n"
+                "class UnionSectionConfig:\n"
+                "    union_key: int = 1\n"
+            )
+            models_path.write_text(models_src, encoding="utf-8")
+
+            schema_path = root / "spec" / "schemas" / "rule0_config.schema.json"
+            schema = json.loads(schema_path.read_text(encoding="utf-8"))
+            schema["properties"]["rule0"]["properties"]["brand_new_skew_flag"] = {
+                "type": "boolean",
+                "default": False,
+            }
+            schema["properties"]["future_section"] = {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "inherited_key": {"type": "string", "default": ""},
+                    "section_flag": {"type": "boolean", "default": False},
+                },
+            }
+            schema["properties"]["pipe_section"] = {
+                "type": ["object", "null"],
+                "additionalProperties": False,
+                "properties": {
+                    "pipe_key": {"type": "boolean", "default": True},
+                },
+            }
+            schema["properties"]["union_section"] = {
+                "type": ["object", "null"],
+                "additionalProperties": False,
+                "properties": {
+                    "union_key": {"type": "integer", "default": 1},
+                },
+            }
+            schema_path.write_text(json.dumps(schema), encoding="utf-8")
+
+            viols: list[str] = []
+            self.self_checks._check_config_schema_parity(root, viols)
+            self.assertEqual(viols, [])
+            self.assertEqual(self.self_checks.audit_repo(root, None), [])
+
+    def test_config_schema_parity_negative_and_malformed_local_models_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write_minimal_repo(root)
+            models_path = root / "rule0" / "_config_models.py"
+            schema_path = root / "spec" / "schemas" / "rule0_config.schema.json"
+            orig_models = models_path.read_text(encoding="utf-8")
+            orig_schema = schema_path.read_text(encoding="utf-8")
+
+            # 1. Local model adds a field missing from schema -> fails closed
+            models_path.write_text(
+                orig_models.replace(
+                    "    layer_gravity: Optional[LayerGravityConfig] = None\n",
+                    "    layer_gravity: Optional[LayerGravityConfig] = None\n    undocumented_flag: bool = False\n",
+                    1,
+                ),
+                encoding="utf-8",
+            )
+            viols_missing_schema: list[str] = []
+            self.self_checks._check_config_schema_parity(root, viols_missing_schema)
+            self.assertTrue(
+                any("[SelfCheckConfigSchema]" in v and "undocumented_flag" in v for v in viols_missing_schema),
+                viols_missing_schema,
+            )
+
+            # 2. Schema has an extra key not in local ScorecardConfig -> fails closed
+            models_path.write_text(orig_models, encoding="utf-8")
+            schema_extra = json.loads(orig_schema)
+            schema_extra["properties"]["scorecard"]["properties"]["phantom_key"] = {"type": "boolean"}
+            schema_path.write_text(json.dumps(schema_extra), encoding="utf-8")
+            viols_extra_schema: list[str] = []
+            self.self_checks._check_config_schema_parity(root, viols_extra_schema)
+            self.assertTrue(
+                any(
+                    "[SelfCheckConfigSchema]" in v and "scorecard" in v and "phantom_key" in v
+                    for v in viols_extra_schema
+                ),
+                viols_extra_schema,
+            )
+            schema_path.write_text(orig_schema, encoding="utf-8")
+
+            # 3. Missing rule0/_config_models.py -> fails closed cleanly
+            models_path.unlink()
+            viols_missing_file: list[str] = []
+            self.self_checks._check_config_schema_parity(root, viols_missing_file)
+            self.assertTrue(
+                any("[SelfCheckConfigSchema]" in v and "Missing rule0/_config_models.py" in v for v in viols_missing_file),
+                viols_missing_file,
+            )
+
+            # 4. Unparseable syntax in rule0/_config_models.py -> fails closed cleanly
+            models_path.write_text("class Rule0Config(:\n    pass\n", encoding="utf-8")
+            viols_syntax: list[str] = []
+            self.self_checks._check_config_schema_parity(root, viols_syntax)
+            self.assertTrue(
+                any("[SelfCheckConfigSchema]" in v and "Failed parsing rule0/_config_models.py" in v for v in viols_syntax),
+                viols_syntax,
+            )
+
+            # 5. External base class on a config dataclass -> fails closed cleanly
+            models_path.write_text(
+                orig_models.replace("class ScorecardConfig:\n", "class ScorecardConfig(ExternalBase):\n", 1),
+                encoding="utf-8",
+            )
+            viols_ext_base: list[str] = []
+            self.self_checks._check_config_schema_parity(root, viols_ext_base)
+            self.assertTrue(
+                any("[SelfCheckConfigSchema]" in v and "ExternalBase" in v for v in viols_ext_base),
+                viols_ext_base,
+            )
+
+            # 6. Missing @dataclass decorator -> fails closed cleanly
+            models_path.write_text(
+                orig_models.replace("@dataclass(frozen=True)\nclass ScorecardConfig:\n", "class ScorecardConfig:\n", 1),
+                encoding="utf-8",
+            )
+            viols_no_dc: list[str] = []
+            self.self_checks._check_config_schema_parity(root, viols_no_dc)
+            self.assertTrue(
+                any("[SelfCheckConfigSchema]" in v and "not decorated with @dataclass" in v for v in viols_no_dc),
+                viols_no_dc,
+            )
+
+            # 7. Duplicate class definition -> fails closed cleanly
+            models_path.write_text(
+                orig_models + "\n\n@dataclass(frozen=True)\nclass ScorecardConfig:\n    dup_key: bool = False\n",
+                encoding="utf-8",
+            )
+            viols_dup: list[str] = []
+            self.self_checks._check_config_schema_parity(root, viols_dup)
+            self.assertTrue(
+                any("[SelfCheckConfigSchema]" in v and "Duplicate class definition 'ScorecardConfig'" in v for v in viols_dup),
+                viols_dup,
+            )
+
+            # 8. Cyclic inheritance (routed through a non-dataclass mixin) -> fails closed cleanly
+            models_path.write_text(
+                orig_models.replace(
+                    "class ScorecardConfig:\n",
+                    "class _CycleMixin(ScorecardConfig):\n    pass\n\n@dataclass(frozen=True)\nclass ScorecardConfig(_CycleMixin):\n",
+                    1,
+                ).replace("@dataclass(frozen=True)\nclass _CycleMixin", "class _CycleMixin", 1),
+                encoding="utf-8",
+            )
+            viols_cycle: list[str] = []
+            self.self_checks._check_config_schema_parity(root, viols_cycle)
+            self.assertTrue(
+                any("[SelfCheckConfigSchema]" in v and "Cyclic inheritance" in v for v in viols_cycle),
+                viols_cycle,
+            )
+
+            # 9. External base wrapped inside a local non-dataclass mixin -> fails closed cleanly
+            models_path.write_text(
+                orig_models.replace(
+                    "@dataclass(frozen=True)\nclass ScorecardConfig:\n",
+                    "class _LocalExtMixin(ExternalBase):\n    pass\n\n@dataclass(frozen=True)\nclass ScorecardConfig(_LocalExtMixin):\n",
+                    1,
+                ),
+                encoding="utf-8",
+            )
+            viols_wrapped_ext: list[str] = []
+            self.self_checks._check_config_schema_parity(root, viols_wrapped_ext)
+            self.assertTrue(
+                any("[SelfCheckConfigSchema]" in v and "ExternalBase" in v for v in viols_wrapped_ext),
+                viols_wrapped_ext,
+            )
+
+            # 10. Dynamically discovered local section missing @dataclass -> fails closed cleanly
+            models_non_dc_sec = orig_models.replace(
+                "    scorecard: ScorecardConfig = field(default_factory=ScorecardConfig)\n",
+                "    scorecard: ScorecardConfig = field(default_factory=ScorecardConfig)\n"
+                "    extra_sec: ExtraSectionModel = field(default_factory=ExtraSectionModel)\n",
+                1,
+            ) + "\n\nclass ExtraSectionModel:\n    flag: bool = False\n"
+            models_path.write_text(models_non_dc_sec, encoding="utf-8")
+            schema_extra_sec = json.loads(orig_schema)
+            schema_extra_sec["properties"]["extra_sec"] = {
+                "type": "object",
+                "properties": {"flag": {"type": "boolean"}},
+            }
+            schema_path.write_text(json.dumps(schema_extra_sec), encoding="utf-8")
+            viols_non_dc_sec: list[str] = []
+            self.self_checks._check_config_schema_parity(root, viols_non_dc_sec)
+            self.assertTrue(
+                any(
+                    "[SelfCheckConfigSchema]" in v and "ExtraSectionModel" in v and "not decorated with @dataclass" in v
+                    for v in viols_non_dc_sec
+                ),
+                viols_non_dc_sec,
+            )
+
+            # 11. Schema object section whose ProjectConfig field points to an external type -> fails closed cleanly
+            models_ext_sec = orig_models.replace(
+                "    scorecard: ScorecardConfig = field(default_factory=ScorecardConfig)\n",
+                "    scorecard: ScorecardConfig = field(default_factory=ScorecardConfig)\n"
+                "    extra_sec: ExternalSectionType = field(default_factory=ExternalSectionType)\n",
+                1,
+            )
+            models_path.write_text(models_ext_sec, encoding="utf-8")
+            viols_ext_sec: list[str] = []
+            self.self_checks._check_config_schema_parity(root, viols_ext_sec)
+            self.assertTrue(
+                any(
+                    "[SelfCheckConfigSchema]" in v
+                    and "section 'extra_sec'" in v
+                    and "does not resolve to a local dataclass" in v
+                    for v in viols_ext_sec
+                ),
+                viols_ext_sec,
             )
 
     def test_ci_workflow_parity_and_input_injection_fail_closed(self) -> None:
@@ -774,7 +1054,8 @@ class TestRule0SelfChecks(unittest.TestCase):
                 any("[SelfCheckUnusedConfigField]" in v and "Rule0Config.kw_only_key" in v for v in viols),
                 viols,
             )
-            self.assertFalse(any("used_key" in v for v in viols), viols)
+            unused_viols = [v for v in viols if "[SelfCheckUnusedConfigField]" in v]
+            self.assertFalse(any("used_key" in v for v in unused_viols), unused_viols)
 
             # Fail closed if config dataclasses move out of tracked files (0 fields discovered)
             (root / "rule0" / "_config_models.py").unlink()

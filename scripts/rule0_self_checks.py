@@ -16,7 +16,7 @@ Enforces non-negotiable release & documentation parity invariants:
      `examples/trackers/*.py` template is documented in `README.md` (and
      `HARNESS_INTEGRATION.md` for tracker templates).
   8. `spec/schemas/rule0_config.schema.json` matches every public dataclass field in
-     `rule0.config`, and `.agents/rule0.json` + all `examples/*/rule0.json` conform to it.
+     `rule0/_config_models.py`, and `.agents/rule0.json` + all `examples/*/rule0.json` conform to it.
   9. `.github/workflows/rule0-ci.yml` and `enforcement/github-actions/rule0-ci.yml` match
      from `name:` onward, and no workflow or root `action.yml`/`action.yaml` `run:` block
      interpolates `${{ inputs.* }}`, `${{ github.* }}`, or `${{ secrets.* }}`.
@@ -31,7 +31,6 @@ from __future__ import annotations
 
 import ast
 from contextlib import redirect_stderr
-import dataclasses
 import importlib
 import io
 import json
@@ -42,17 +41,6 @@ import shlex
 import subprocess
 import tomllib
 from typing import Any, Dict, List, Optional, Tuple
-
-from rule0.config import (
-    LedgerConfig,
-    ProjectConfig,
-    QueueConfig,
-    Rule0Config,
-    SpecConfig,
-    TestAuditConfig,
-    TrainConfig,
-    WorktreeConfig,
-)
 
 _SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 _TAG_SEMVER_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
@@ -100,17 +88,19 @@ _REPO_WIDE_SKIP_RELPATHS = frozenset(
 )
 _REPO_WIDE_SKIP_PREFIXES: Tuple[str, ...] = ("tests/", "spec/decisions/")
 CONFIG_SCHEMA_RELPATH = "spec/schemas/rule0_config.schema.json"
+_CONFIG_MODELS_RELPATH = "rule0/_config_models.py"
 HOSTED_CI_WORKFLOW_RELPATH = ".github/workflows/rule0-ci.yml"
 TEMPLATE_CI_WORKFLOW_RELPATH = "enforcement/github-actions/rule0-ci.yml"
 DOMAIN_PROBES_RELPATH = "docs/agents/DOMAIN_PROBES.md"
-_SECTION_DATACLASSES: Tuple[Tuple[str, type], ...] = (
-    ("rule0", Rule0Config),
-    ("queue", QueueConfig),
-    ("train", TrainConfig),
-    ("worktree", WorktreeConfig),
-    ("ledger", LedgerConfig),
-    ("spec", SpecConfig),
-    ("test_audit", TestAuditConfig),
+_SECTION_DATACLASSES: Tuple[Tuple[str, str], ...] = (
+    ("rule0", "Rule0Config"),
+    ("queue", "QueueConfig"),
+    ("train", "TrainConfig"),
+    ("worktree", "WorktreeConfig"),
+    ("ledger", "LedgerConfig"),
+    ("spec", "SpecConfig"),
+    ("test_audit", "TestAuditConfig"),
+    ("scorecard", "ScorecardConfig"),
 )
 _UNSAFE_RUN_EXPR_RE = re.compile(
     r"\$\{\{(?:(?!\}\}).)*\b(?:inputs|github|secrets)\s*(?:\.|\[)"
@@ -663,6 +653,169 @@ def _validate_against_schema(
                 _validate_against_schema(item, item_schema, f"{path_label}[{idx}]", file_rel, violations)
 
 
+def _is_dataclass_decorator(dec: ast.expr) -> bool:
+    target = dec.func if isinstance(dec, ast.Call) else dec
+    if isinstance(target, ast.Name):
+        return target.id == "dataclass"
+    if isinstance(target, ast.Attribute):
+        return target.attr == "dataclass"
+    return False
+
+
+def _is_non_dataclass_field_annotation(ann: ast.expr) -> bool:
+    """Return True for `ClassVar`/`InitVar`/`KW_ONLY` annotations excluded from `dataclasses.fields()`."""
+    node: ast.expr = ann
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        try:
+            node = ast.parse(node.value.strip(), mode="eval").body
+        except SyntaxError:
+            return False
+    if isinstance(node, ast.Subscript):
+        node = node.value
+    if isinstance(node, ast.Name):
+        return node.id in {"ClassVar", "InitVar", "KW_ONLY"}
+    if isinstance(node, ast.Attribute):
+        return node.attr in {"ClassVar", "InitVar", "KW_ONLY"}
+    return False
+
+
+def _extract_annotation_class_name(ann: ast.expr) -> Optional[str]:
+    """Extract a referenced local class name from `T`, `Optional[T]`, `Union[T, None]`, `Annotated[T, ...]`, or `T | None`."""
+    node: ast.expr = ann
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        try:
+            node = ast.parse(node.value.strip(), mode="eval").body
+        except SyntaxError:
+            return None
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Subscript):
+        base = node.value
+        base_name = base.id if isinstance(base, ast.Name) else (base.attr if isinstance(base, ast.Attribute) else None)
+        if base_name == "Optional":
+            return _extract_annotation_class_name(node.slice)
+        if base_name == "Annotated":
+            first_arg = node.slice.elts[0] if isinstance(node.slice, ast.Tuple) and node.slice.elts else node.slice
+            return _extract_annotation_class_name(first_arg)
+        if base_name == "Union":
+            elts = node.slice.elts if isinstance(node.slice, ast.Tuple) else [node.slice]
+            non_none = [
+                elt for elt in elts if not (isinstance(elt, ast.Constant) and elt.value is None)
+            ]
+            if len(non_none) == 1:
+                return _extract_annotation_class_name(non_none[0])
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+        left_is_none = isinstance(node.left, ast.Constant) and node.left.value is None
+        right_is_none = isinstance(node.right, ast.Constant) and node.right.value is None
+        if left_is_none and not right_is_none:
+            return _extract_annotation_class_name(node.right)
+        if right_is_none and not left_is_none:
+            return _extract_annotation_class_name(node.left)
+    return None
+
+
+def _load_local_config_model_classes(
+    root: Path,
+    violations: List[str],
+) -> Optional[Tuple[Dict[str, ast.ClassDef], set[str]]]:
+    """Parse `<repo_root>/rule0/_config_models.py` locally via AST (independent of installed site-packages)."""
+    models_path = root / _CONFIG_MODELS_RELPATH
+    if not models_path.is_file():
+        violations.append(f"[SelfCheckConfigSchema] Missing {_CONFIG_MODELS_RELPATH}")
+        return None
+    try:
+        tree = ast.parse(models_path.read_text(encoding="utf-8"), filename=_CONFIG_MODELS_RELPATH)
+    except (OSError, UnicodeDecodeError, SyntaxError) as exc:
+        violations.append(f"[SelfCheckConfigSchema] Failed parsing {_CONFIG_MODELS_RELPATH}: {exc}")
+        return None
+
+    classes_by_name: Dict[str, ast.ClassDef] = {}
+    duplicate_classes: set[str] = set()
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef):
+            if node.name in classes_by_name:
+                duplicate_classes.add(node.name)
+            classes_by_name[node.name] = node
+    return classes_by_name, duplicate_classes
+
+
+def _extract_dataclass_fields_ast(
+    cls_name: str,
+    classes_by_name: Dict[str, ast.ClassDef],
+    duplicate_classes: set[str],
+    violations: List[str],
+    *,
+    visiting: Optional[set[str]] = None,
+    require_dataclass: bool = True,
+) -> Optional[Tuple[set[str], Dict[str, Optional[str]]]]:
+    """Extract dataclass field names and annotated class names from a parsed `_config_models.py` AST."""
+    if cls_name in duplicate_classes:
+        violations.append(
+            f"[SelfCheckConfigSchema] Duplicate class definition '{cls_name}' in {_CONFIG_MODELS_RELPATH}"
+        )
+        return None
+    cls_node = classes_by_name.get(cls_name)
+    if cls_node is None:
+        violations.append(
+            f"[SelfCheckConfigSchema] Missing dataclass '{cls_name}' in {_CONFIG_MODELS_RELPATH}"
+        )
+        return None
+    is_dc = any(_is_dataclass_decorator(dec) for dec in cls_node.decorator_list)
+    if require_dataclass and not is_dc:
+        violations.append(
+            f"[SelfCheckConfigSchema] Class '{cls_name}' in {_CONFIG_MODELS_RELPATH} is not decorated with @dataclass"
+        )
+        return None
+
+    active = visiting if visiting is not None else set()
+    if cls_name in active:
+        violations.append(
+            f"[SelfCheckConfigSchema] Cyclic inheritance involving '{cls_name}' in {_CONFIG_MODELS_RELPATH}"
+        )
+        return None
+    active.add(cls_name)
+    try:
+        fields_set: set[str] = set()
+        field_types: Dict[str, Optional[str]] = {}
+        # Traverse bases right-to-left so earlier bases win in field_types (matching Python MRO).
+        for base in reversed(cls_node.bases):
+            if isinstance(base, ast.Name) and base.id == "object":
+                continue
+            if isinstance(base, ast.Name) and base.id in classes_by_name:
+                base_res = _extract_dataclass_fields_ast(
+                    base.id,
+                    classes_by_name,
+                    duplicate_classes,
+                    violations,
+                    visiting=active,
+                    require_dataclass=False,
+                )
+                if base_res is None:
+                    return None
+                base_fields, base_types = base_res
+                fields_set.update(base_fields)
+                field_types.update(base_types)
+                continue
+            violations.append(
+                f"[SelfCheckConfigSchema] Class '{cls_name}' in {_CONFIG_MODELS_RELPATH} inherits from "
+                f"external base '{ast.unparse(base)}'; cannot verify schema parity via local AST"
+            )
+            return None
+
+        if is_dc:
+            for stmt in cls_node.body:
+                if not isinstance(stmt, ast.AnnAssign) or not isinstance(stmt.target, ast.Name):
+                    continue
+                if _is_non_dataclass_field_annotation(stmt.annotation):
+                    continue
+                fname = stmt.target.id
+                fields_set.add(fname)
+                field_types[fname] = _extract_annotation_class_name(stmt.annotation)
+        return fields_set, field_types
+    finally:
+        active.discard(cls_name)
+
+
 def _check_config_schema_parity(root: Path, violations: List[str]) -> None:
     schema_path = root / CONFIG_SCHEMA_RELPATH
     if not schema_path.is_file():
@@ -677,32 +830,71 @@ def _check_config_schema_parity(root: Path, violations: List[str]) -> None:
         violations.append(f"[SelfCheckConfigSchema] {CONFIG_SCHEMA_RELPATH} must define object 'properties'")
         return
 
-    top_props = schema["properties"]
-    expected_top = {f.name for f in dataclasses.fields(ProjectConfig) if f.name != "config_path"}
-    actual_top = set(top_props.keys())
-    if expected_top != actual_top:
-        missing = sorted(expected_top - actual_top)
-        extra = sorted(actual_top - expected_top)
-        violations.append(
-            f"[SelfCheckConfigSchema] {CONFIG_SCHEMA_RELPATH} top-level properties mismatch "
-            f"rule0.config.ProjectConfig (missing={missing}, extra={extra})"
-        )
+    loaded_models = _load_local_config_model_classes(root, violations)
+    if loaded_models is None:
+        return
+    classes_by_name, duplicate_classes = loaded_models
 
-    for section_name, section_cls in _SECTION_DATACLASSES:
+    top_props = schema["properties"]
+    proj_res = _extract_dataclass_fields_ast("ProjectConfig", classes_by_name, duplicate_classes, violations)
+    proj_field_types: Dict[str, Optional[str]] = {}
+    expected_top: set[str] = set()
+    if proj_res is not None:
+        proj_fields, proj_field_types = proj_res
+        expected_top = {name for name in proj_fields if name != "config_path"}
+        actual_top = set(top_props.keys())
+        if expected_top != actual_top:
+            missing = sorted(expected_top - actual_top)
+            extra = sorted(actual_top - expected_top)
+            violations.append(
+                f"[SelfCheckConfigSchema] {CONFIG_SCHEMA_RELPATH} top-level properties mismatch "
+                f"{_CONFIG_MODELS_RELPATH}::ProjectConfig (missing={missing}, extra={extra})"
+            )
+
+    sections_to_check: List[Tuple[str, str]] = list(_SECTION_DATACLASSES)
+    seen_sections = {sec for sec, _ in sections_to_check}
+    for field_name, ann_cls_name in sorted(proj_field_types.items()):
+        if field_name == "config_path" or field_name in seen_sections or not ann_cls_name:
+            continue
+        if ann_cls_name in classes_by_name:
+            sections_to_check.append((field_name, ann_cls_name))
+            seen_sections.add(field_name)
+
+    if proj_res is not None:
+        for sec_name, sec_schema in sorted(top_props.items()):
+            if (
+                sec_name in expected_top
+                and sec_name not in seen_sections
+                and isinstance(sec_schema, dict)
+                and isinstance(sec_schema.get("properties"), dict)
+            ):
+                violations.append(
+                    f"[SelfCheckConfigSchema] {CONFIG_SCHEMA_RELPATH} section '{sec_name}' defines object "
+                    f"'properties' but ProjectConfig.{sec_name} does not resolve to a local dataclass in "
+                    f"{_CONFIG_MODELS_RELPATH}"
+                )
+
+    for section_name, section_cls_name in sections_to_check:
         sec_schema = top_props.get(section_name)
         if not isinstance(sec_schema, dict) or not isinstance(sec_schema.get("properties"), dict):
             violations.append(
                 f"[SelfCheckConfigSchema] {CONFIG_SCHEMA_RELPATH} missing object properties for '{section_name}'"
             )
             continue
-        expected_keys = {f.name for f in dataclasses.fields(section_cls) if f.name != "extra"}
+        sec_res = _extract_dataclass_fields_ast(
+            section_cls_name, classes_by_name, duplicate_classes, violations
+        )
+        if sec_res is None:
+            continue
+        sec_fields, _ = sec_res
+        expected_keys = {name for name in sec_fields if name != "extra"}
         actual_keys = set(sec_schema["properties"].keys())
         if expected_keys != actual_keys:
             missing = sorted(expected_keys - actual_keys)
             extra = sorted(actual_keys - expected_keys)
             violations.append(
                 f"[SelfCheckConfigSchema] {CONFIG_SCHEMA_RELPATH} section '{section_name}' properties mismatch "
-                f"{section_cls.__name__} (missing={missing}, extra={extra})"
+                f"{section_cls_name} (missing={missing}, extra={extra})"
             )
 
     config_files: List[Path] = []
