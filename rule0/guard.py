@@ -83,6 +83,7 @@ from rule0._guard_issue_claim import (
     check_issue_claim_command_guard,
     check_public_issue_author_guard,
 )
+from rule0._guard_pr_author import check_public_pr_author_guard
 from rule0._guard_java import (
     audit_diff_java_guard,
     has_java_header_rule0_ok,
@@ -1143,6 +1144,15 @@ def handle_hook_payload(
         )
         if public_issue_violation:
             return {"decision": "deny", "reason": record_hook_block(hook_root, source="pre_tool_use", reason=public_issue_violation, config=hook_cfg)}
+
+        public_pr_violation = check_public_pr_author_guard(
+            cmd_line,
+            cmd_worktree,
+            config=hook_cfg,
+            source_root=root,
+        )
+        if public_pr_violation:
+            return {"decision": "deny", "reason": record_hook_block(hook_root, source="pre_tool_use", reason=public_pr_violation, config=hook_cfg)}
 
         claim_violation, claim_warnings = check_issue_claim_command_guard(
             cmd_line,

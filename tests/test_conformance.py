@@ -12,6 +12,7 @@ from typing import Any, Dict, List
 import unittest
 
 from rule0._guard_hooks import check_cross_repo_gh_leak_guard, check_pr_integration_command_guard
+from rule0._guard_pr_author import check_public_pr_author_guard
 from rule0.config import ConfigError, load_config
 from rule0.guard import _check_dockerignore_airgap, handle_hook_payload
 from tests._sdid_test_helper import ensure_sdid_plugin_registered
@@ -576,6 +577,31 @@ class TestConformanceFixtures(unittest.TestCase):
                             root,
                             config=cfg,
                             visibility_resolver=lambda slug, m=vis_map: m.get(slug.lower()),
+                        )
+                        if exp["blocked"]:
+                            self.assertIsNotNone(reason)
+                            self.assertIn(exp["reason_contains"], reason or "")
+                        else:
+                            self.assertIsNone(reason)
+                    elif inp.get("kind") == "public_pr_guard":
+                        cfg_path = root / ".agents" / "rule0.json"
+                        cfg_path.parent.mkdir(parents=True, exist_ok=True)
+                        cfg_path.write_text(json.dumps(inp["config"]), encoding="utf-8")
+                        cfg = load_config(root, config_path=cfg_path)
+                        vis_map = {k.lower(): v for k, v in inp.get("visibility", {}).items()}
+                        pr_meta_map = inp.get("pr_metadata", {})
+
+                        def _fetch_pr(selector: str, _slug: str, m=pr_meta_map):
+                            if selector in m:
+                                return m[selector], None
+                            return None, f"PR {selector!r} not found"
+
+                        reason = check_public_pr_author_guard(
+                            inp["command"],
+                            root,
+                            config=cfg,
+                            visibility_resolver=lambda slug, m=vis_map: m.get(slug.lower()),
+                            pr_fetcher=_fetch_pr,
                         )
                         if exp["blocked"]:
                             self.assertIsNotNone(reason)
