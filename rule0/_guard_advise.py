@@ -1111,11 +1111,14 @@ def _count_signal_handler_exception_calls(root: Path, cfg: ProjectConfig) -> int
     seen: Set[Path] = set()
     hits = 0
     for rel_dir in cfg.rule0.scan_dirs:
-        base = (root / rel_dir).resolve()
+        raw_base = root / rel_dir
+        if is_link_or_junction(raw_base):
+            continue
+        base = raw_base.resolve()
         if not base.is_relative_to(root):
             continue
         candidates: List[Path] = []
-        if base.is_file() and base.suffix == ".py" and not is_link_or_junction(base):
+        if base.is_file() and base.suffix == ".py":
             candidates = [base]
         elif base.is_dir():
             candidates = walk_py_files(base, skip_dirs)

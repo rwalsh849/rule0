@@ -848,18 +848,18 @@ def _path_has_link_or_junction(root: Path, rel_posix: str) -> bool:
 def _matches_skip_dirs(rel_posix: str, skip_dirs: Sequence[str]) -> bool:
     if not skip_dirs:
         return False
-    parts = [p for p in rel_posix.replace("\\", "/").split("/") if p]
+    parts = [p for p in rel_posix.replace("\\", "/").split("/") if p and p != "."]
     parent_parts = parts[:-1]
     single_names: Set[str] = set()
     multi_prefixes: List[str] = []
     for raw in skip_dirs:
-        clean = str(raw).replace("\\", "/").strip("/")
-        if not clean:
+        norm_parts = [p for p in str(raw).replace("\\", "/").split("/") if p and p != "."]
+        if not norm_parts:
             continue
-        if "/" in clean:
-            multi_prefixes.append(clean)
+        if len(norm_parts) == 1:
+            single_names.add(norm_parts[0])
         else:
-            single_names.add(clean)
+            multi_prefixes.append("/".join(norm_parts))
     if any(p in single_names for p in parent_parts):
         return True
     norm = "/".join(parts)
@@ -875,7 +875,11 @@ def _extract_added_lines_by_file(diff_text: str) -> Dict[str, List[str]]:
     cur_file: Optional[str] = None
     old_rem = 0
     new_rem = 0
-    for line in diff_text.splitlines():
+    raw_lines = diff_text.split("\n")
+    if raw_lines and raw_lines[-1] == "":
+        raw_lines = raw_lines[:-1]
+    for raw_line in raw_lines:
+        line = raw_line[:-1] if raw_line.endswith("\r") else raw_line
         if old_rem > 0 or new_rem > 0:
             if line.startswith("\\ No newline at end of file"):
                 continue
@@ -981,19 +985,16 @@ def _collect_brief_diff_payload(
         proc = subprocess.run(
             build_canonical_git_diff_cmd(root, ["-U0", diff_spec]),
             capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
             check=False,
             timeout=15.0,
         )
     except subprocess.TimeoutExpired as exc:
         raise ValueError(f"[ColdAuditBriefGitError] git diff timed out after {exc.timeout}s") from exc
     if proc.returncode != 0:
-        detail = (proc.stderr or proc.stdout or "").strip()
+        detail = (proc.stderr or proc.stdout or b"").decode("utf-8", errors="replace").strip()
         raise ValueError(f"[ColdAuditBriefGitError] git diff failed ({proc.returncode}): {detail}")
 
-    added_by_file = _extract_added_lines_by_file(proc.stdout)
+    added_by_file = _extract_added_lines_by_file(proc.stdout.decode("utf-8", errors="replace"))
     for rel in list(added_by_file.keys()):
         if rel in excl:
             del added_by_file[rel]

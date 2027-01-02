@@ -879,11 +879,18 @@ def audit_diff_rule0_invariants(
                     )
         if r0.check_signal_handler_base_exception:
             for item in res.get("signal_handler_exceptions", ()):
+                raise_start = int(item["line"])
+                raise_end = int(item.get("end_line") or raise_start)
                 reg_lines = [int(ln) for ln in (item.get("reg_lines") or [item["reg_line"]])]
                 exc_lines = [int(ln) for ln in (item.get("exc_def_lines") or ())]
                 if not exc_lines and item.get("exc_def_line") is not None:
                     exc_lines.append(int(item["exc_def_line"]))
-                candidate_lines = [int(item["line"]), int(item["handler_line"]), *reg_lines, *exc_lines]
+                candidate_lines = [
+                    *range(raise_start, raise_end + 1),
+                    int(item["handler_line"]),
+                    *reg_lines,
+                    *exc_lines,
+                ]
                 if any(_is_touched(ln) for ln in candidate_lines):
                     violations.append(
                         format_signal_handler_exception_violation(item, prefix="[Diff SignalHandlerException]")

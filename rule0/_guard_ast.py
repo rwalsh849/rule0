@@ -1737,7 +1737,9 @@ def _classify_exception_name(
                     visited=seen,
                 )
                 if kind == "exception":
-                    for ln in (cls_def.lineno, *anc_lines):
+                    b_start = getattr(base_expr, "lineno", cls_def.lineno)
+                    b_end = getattr(base_expr, "end_lineno", None) or b_start
+                    for ln in (cls_def.lineno, *range(b_start, b_end + 1), *anc_lines):
                         if ln not in exc_chain_lines:
                             exc_chain_lines.append(ln)
                 elif kind == "base_exception":
@@ -1829,22 +1831,28 @@ def scan_signal_handler_base_exceptions(
             )
             if kind != "exception":
                 continue
-            extra_lns = [node.lineno, handler_def.lineno, *exc_def_lines]
+            reg_end = getattr(node, "end_lineno", None) or node.lineno
+            reg_span = list(range(node.lineno, reg_end + 1))
+            raise_end = getattr(inner, "end_lineno", None) or inner.lineno
+            raise_span = list(range(inner.lineno, raise_end + 1))
+            extra_lns = [*raise_span, *reg_span, handler_def.lineno, *exc_def_lines]
             if has_rule0_ok(lines, inner.lineno, extra_lns):
                 continue
             dedup_key = (inner.lineno, exc_name)
             existing = findings_by_key.get(dedup_key)
             if existing is not None:
-                if node.lineno not in existing["reg_lines"]:
-                    existing["reg_lines"].append(node.lineno)
-                    existing["reg_lines"].sort()
-                    existing["reg_line"] = existing["reg_lines"][0]
+                for rln in reg_span:
+                    if rln not in existing["reg_lines"]:
+                        existing["reg_lines"].append(rln)
+                existing["reg_lines"].sort()
+                existing["reg_line"] = existing["reg_lines"][0]
                 continue
             findings_by_key[dedup_key] = {
                 "file": rel_posix,
                 "line": inner.lineno,
+                "end_line": raise_end,
                 "reg_line": node.lineno,
-                "reg_lines": [node.lineno],
+                "reg_lines": reg_span,
                 "handler_line": handler_def.lineno,
                 "exc_def_line": exc_def_lines[0] if exc_def_lines else None,
                 "exc_def_lines": list(exc_def_lines),

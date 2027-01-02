@@ -599,6 +599,72 @@ class TestColdAuditBriefDualProfile(unittest.TestCase):
             err_doc = json.loads(buf.getvalue())
             self.assertFalse(err_doc["ok"])
 
+    def test_cold_audit_round2_multiline_diff_and_control_char_regressions(self) -> None:
+        # Round-2 P1-1: multiline signal.signal(...) handler edit AND multiline class base edit
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _init_git_repo(root)
+            _write_json(
+                root / ".agents/rule0.json",
+                {
+                    "schema_version": "1.0",
+                    "repo_name": "r2_multiline",
+                    "rule0": {
+                        "scan_dirs": ["src"],
+                        "strict_src_dirs": ["src"],
+                        "check_signal_handler_base_exception": True,
+                        "skip_dirs": [".git", "./build"],
+                    },
+                },
+            )
+            (root / "src").mkdir(parents=True, exist_ok=True)
+            worker = root / "src/worker.py"
+            worker.write_text(
+                "import signal\n"
+                "class Mixin:\n"
+                "    pass\n"
+                "class BaseTerm(\n"
+                "    Mixin,\n"
+                "    BaseException,\n"
+                "):\n"
+                "    pass\n"
+                "class UnsafeTerm(Exception):\n"
+                "    pass\n"
+                "def _safe(s, f):\n"
+                "    raise BaseTerm('ok')\n"
+                "def _unsafe(s, f):\n"
+                "    raise UnsafeTerm('bad')\n"
+                "signal.signal(\n"
+                "    signal.SIGTERM,\n"
+                "    _safe,\n"
+                ")\n",
+                encoding="utf-8",
+            )
+            _git_commit_all(root, "base")
+
+            # Edit ONLY the handler line inside multiline signal.signal(...)
+            worker.write_text(worker.read_text(encoding="utf-8").replace("    _safe,\n", "    _unsafe,\n"), encoding="utf-8")
+            diff_multi_reg = check_diff(root, base_ref="HEAD", use_cache=False)
+            self.assertTrue(any("[Diff SignalHandlerException]" in v and "_unsafe" in v for v in diff_multi_reg), diff_multi_reg)
+
+            # Revert handler, edit ONLY the BaseException line inside multiline class BaseTerm(...)
+            worker.write_text(
+                worker.read_text(encoding="utf-8")
+                .replace("    _unsafe,\n", "    _safe,\n")
+                .replace("    BaseException,\n", "    Exception,\n"),
+                encoding="utf-8",
+            )
+            diff_multi_cls = check_diff(root, base_ref="HEAD", use_cache=False)
+            self.assertTrue(any("[Diff SignalHandlerException]" in v and "BaseTerm" in v for v in diff_multi_cls), diff_multi_cls)
+
+            # Round-2 P2-1 (\x0c in diff line must not desync hunk) + P2-3 (./build skip_dirs normalization)
+            (root / "src/ctrl.py").write_text('X = "a\x0cb"\nimport signal\nsignal.signal(signal.SIGTERM, lambda s, f: None)\n', encoding="utf-8")
+            (root / "build").mkdir(parents=True, exist_ok=True)
+            (root / "build/ignored.py").write_text("import sqlite3\n", encoding="utf-8")
+            brief = build_cold_audit_brief(root, base_ref="main", allow_dirty=True)
+            self.assertIn("signals_and_subprocesses", brief["risk_surfaces"])
+            self.assertNotIn("build/ignored.py", brief["changed_files"])
+
 
 if __name__ == "__main__":
     unittest.main()
