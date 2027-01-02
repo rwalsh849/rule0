@@ -73,6 +73,17 @@
           "default": [],
           "description": "Optional additional trusted GitHub author logins allowed on PUBLIC repositories alongside `@me` and the repository owner."
         },
+        "enforce_public_pr_author_guard": {
+          "type": "boolean",
+          "default": true,
+          "description": "Fail-closed PreToolUse guard protecting PUBLIC (and visibility-unverifiable) GitHub repositories against untrusted external/fork PRs on `gh pr list/view/diff/checks/checkout/merge`, `gh search prs`, `git fetch/pull ... pull/<N>/...`, and `gh api .../pulls...`, and requiring `--match-head-commit <sha>` on merges."
+        },
+        "trusted_pr_authors": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "default": [],
+          "description": "Optional additional trusted GitHub PR author logins allowed on PUBLIC repositories alongside `@me` and the repository owner (same-repo head still required)."
+        },
         "use_ast_cache": { "type": "boolean", "default": true },
         "extra_checks_module": { "type": ["string", "null"], "default": null },
         "plugin_modules": { "type": "array", "items": { "type": "string", "minLength": 1 }, "default": [], "description": "Optional list of repo-confined Python module paths exposing create_plugin(repo_root, config) -> Rule0Plugin (DEC-021)." },

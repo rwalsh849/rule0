@@ -251,6 +251,160 @@
       "expected": {
         "blocked": false
       }
+    },
+    {
+      "id": "ptu-pr-author-deny-unfiltered-list-public",
+      "description": "Blocks unfiltered gh pr list targeting a PUBLIC repository.",
+      "input": {
+        "kind": "public_pr_guard",
+        "command": "gh pr list --state open",
+        "config": {
+          "schema_version": "1.0",
+          "github_repo": "owner/pub-repo"
+        },
+        "visibility": {
+          "owner/pub-repo": "PUBLIC"
+        }
+      },
+      "expected": {
+        "blocked": true,
+        "reason_contains": "[PublicPrAuthorGuard]"
+      }
+    },
+    {
+      "id": "ptu-pr-author-allow-owner-pr-merge-with-head-sha",
+      "description": "Allows gh pr merge for trusted owner same-repo PR with matching 40-char --match-head-commit SHA.",
+      "input": {
+        "kind": "public_pr_guard",
+        "command": "gh pr merge 42 --merge --match-head-commit 1111111111111111111111111111111111111111",
+        "config": {
+          "schema_version": "1.0",
+          "github_repo": "owner/pub-repo"
+        },
+        "visibility": {
+          "owner/pub-repo": "PUBLIC"
+        },
+        "pr_metadata": {
+          "42": {
+            "author": { "login": "owner" },
+            "isCrossRepository": false,
+            "headRepositoryOwner": { "login": "owner" },
+            "headRefOid": "1111111111111111111111111111111111111111",
+            "url": "https://github.com/owner/pub-repo/pull/42"
+          }
+        }
+      },
+      "expected": {
+        "blocked": false
+      }
+    },
+    {
+      "id": "ptu-pr-author-deny-fork-pr-checkout",
+      "description": "Blocks gh pr checkout on a cross-repository fork PR on a PUBLIC repo.",
+      "input": {
+        "kind": "public_pr_guard",
+        "command": "gh pr checkout 43",
+        "config": {
+          "schema_version": "1.0",
+          "github_repo": "owner/pub-repo"
+        },
+        "visibility": {
+          "owner/pub-repo": "PUBLIC"
+        },
+        "pr_metadata": {
+          "43": {
+            "author": { "login": "owner" },
+            "isCrossRepository": true,
+            "headRepositoryOwner": { "login": "attacker" },
+            "headRefOid": "2222222222222222222222222222222222222222",
+            "url": "https://github.com/owner/pub-repo/pull/43"
+          }
+        }
+      },
+      "expected": {
+        "blocked": true,
+        "reason_contains": "cross-repository fork"
+      }
+    },
+    {
+      "id": "ptu-pr-author-deny-merge-missing-head-sha",
+      "description": "Blocks gh pr merge when --match-head-commit is omitted on a PUBLIC repo.",
+      "input": {
+        "kind": "public_pr_guard",
+        "command": "gh pr merge 42 --merge",
+        "config": {
+          "schema_version": "1.0",
+          "github_repo": "owner/pub-repo"
+        },
+        "visibility": {
+          "owner/pub-repo": "PUBLIC"
+        },
+        "pr_metadata": {
+          "42": {
+            "author": { "login": "owner" },
+            "isCrossRepository": false,
+            "headRepositoryOwner": { "login": "owner" },
+            "headRefOid": "1111111111111111111111111111111111111111",
+            "url": "https://github.com/owner/pub-repo/pull/42"
+          }
+        }
+      },
+      "expected": {
+        "blocked": true,
+        "reason_contains": "--match-head-commit"
+      }
+    },
+    {
+      "id": "ptu-pr-author-deny-merge-mismatched-head-sha",
+      "description": "Blocks gh pr merge when --match-head-commit does not match live headRefOid (TOCTOU protection).",
+      "input": {
+        "kind": "public_pr_guard",
+        "command": "gh pr merge 42 --merge --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "config": {
+          "schema_version": "1.0",
+          "github_repo": "owner/pub-repo"
+        },
+        "visibility": {
+          "owner/pub-repo": "PUBLIC"
+        },
+        "pr_metadata": {
+          "42": {
+            "author": { "login": "owner" },
+            "isCrossRepository": false,
+            "headRepositoryOwner": { "login": "owner" },
+            "headRefOid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "url": "https://github.com/owner/pub-repo/pull/42"
+          }
+        }
+      },
+      "expected": {
+        "blocked": true,
+        "reason_contains": "SHA mismatch"
+      }
+    },
+    {
+      "id": "ptu-pr-author-deny-missing-metadata-fail-closed",
+      "description": "Fails closed when PR metadata lookup omits required author/headRepositoryOwner fields.",
+      "input": {
+        "kind": "public_pr_guard",
+        "command": "gh pr view 44",
+        "config": {
+          "schema_version": "1.0",
+          "github_repo": "owner/pub-repo"
+        },
+        "visibility": {
+          "owner/pub-repo": "PUBLIC"
+        },
+        "pr_metadata": {
+          "44": {
+            "isCrossRepository": false
+          }
+        }
+      },
+      "expected": {
+        "blocked": true,
+        "reason_contains": "[PublicPrAuthorGuard]"
+      }
     }
   ]
 }

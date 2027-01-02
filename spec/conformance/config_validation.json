@@ -232,6 +232,48 @@
         "ok": false,
         "error_contains": "max_module_lines"
       }
+    },
+    {
+      "id": "cfg-valid-public-pr-author-guard",
+      "description": "Valid rule0.enforce_public_pr_author_guard and rule0.trusted_pr_authors configuration.",
+      "input": {
+        "schema_version": "1.0",
+        "rule0": {
+          "enforce_public_pr_author_guard": true,
+          "trusted_pr_authors": ["maintainer-a", "@maintainer-b"]
+        }
+      },
+      "expected": {
+        "ok": true
+      }
+    },
+    {
+      "id": "cfg-invalid-public-pr-author-guard-non-bool",
+      "description": "Non-boolean rule0.enforce_public_pr_author_guard fails closed.",
+      "input": {
+        "schema_version": "1.0",
+        "rule0": {
+          "enforce_public_pr_author_guard": "yes"
+        }
+      },
+      "expected": {
+        "ok": false,
+        "error_contains": "enforce_public_pr_author_guard"
+      }
+    },
+    {
+      "id": "cfg-invalid-trusted-pr-authors-non-array",
+      "description": "Non-list rule0.trusted_pr_authors fails closed.",
+      "input": {
+        "schema_version": "1.0",
+        "rule0": {
+          "trusted_pr_authors": "alice"
+        }
+      },
+      "expected": {
+        "ok": false,
+        "error_contains": "trusted_pr_authors"
+      }
     }
   ]
 }
