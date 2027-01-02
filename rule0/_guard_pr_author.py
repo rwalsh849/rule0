@@ -1289,7 +1289,11 @@ class _PrGuardRunner:
                 f"[PublicPrAuthorGuard] Blocked `git -c ... {subcmd}` on {vis} repository `{repo_label}`: "
                 "cannot statically verify dynamic `remote.*.fetch` config override."
             )
-        assert parsed_fetch is not None
+        if parsed_fetch is None:
+            return (
+                f"[PublicPrAuthorGuard] Blocked `git {subcmd}` on {vis} repository `{repo_label}`: "
+                "unable to parse PR fetch refspecs."
+            )
         if parsed_fetch.has_stdin_flag:
             return (
                 f"[PublicPrAuthorGuard] Blocked `git {subcmd} --stdin` on {vis} repository `{repo_label}`: "
