@@ -91,6 +91,7 @@ VALID_RATCHET_CATEGORIES: Tuple[str, ...] = (
     "runtime_airgap",
     "subprocess_timeout",
     "unsafe_path_strip",
+    "signal_handler_base_exception",
     "function_complexity",
 )
 
@@ -338,6 +339,7 @@ class Rule0Config:
     cold_audit_min_prod_loc: int = 200
     cold_audit_trigger_globs: Tuple[str, ...] = ()
     check_unsafe_path_strip: bool = False
+    check_signal_handler_base_exception: bool = False
     check_workflow_version_pins: bool = False
     private_package_prefix: Optional[str] = None
     forbid_public_pypi_publish: bool = False
@@ -623,6 +625,7 @@ KNOWN_RULE0_KEYS = frozenset(
         "cold_audit_min_prod_loc",
         "cold_audit_trigger_globs",
         "check_unsafe_path_strip",
+        "check_signal_handler_base_exception",
         "check_workflow_version_pins",
         "private_package_prefix",
         "forbid_public_pypi_publish",

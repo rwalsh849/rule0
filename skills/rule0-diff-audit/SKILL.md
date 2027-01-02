@@ -34,9 +34,14 @@ Because the authoring context develops sunk-cost bias, perform a cold review (us
 - Repository `AGENTS.md` + `standards/RULE0.md`
 - Active diff and untracked files (`git status -sb`, `git diff <base>...HEAD`, `git diff`)
 - **Minimal mechanical slices generated upfront** (zero new library code; run only what applies to the repo):
-  1. **Risk & Hotspot Slice (PR / branch diffs):** Run `rule0 review-pack --repo-root . --base-ref <base> --allow-dirty --json` and inspect `risk_tier` + every `attention_hotspots` item (`rule0_ok_exemption`, `hazard_touch`, `test_*`, `security_or_hook_boundary`, `ci_or_release_workflow`) before reading surrounding files.
+  1. **Risk, Hotspot & Failure-Inversion Brief Slice (PR / branch diffs):** Run `rule0 review-pack --repo-root . --base-ref <base> --allow-dirty --json` and `rule0 review-pack --repo-root . --base-ref <base> --allow-dirty --cold-audit-brief` to inspect `risk_tier`, every `attention_hotspots` item (`rule0_ok_exemption`, `hazard_touch`, `test_*`, `security_or_hook_boundary`, `ci_or_release_workflow`), and diff-tailored **Presumption-of-Guilt Attack Hypotheses** before reading surrounding files.
   2. **Spec & Reopen-Trigger Slice (when `spec/` exists):** Run `sdid spec --repo-root . --context-for <changed_files>` and `sdid spec --repo-root . --reopen-triggers` so the cold reviewer checks `anti_specs` and whether the diff silently trips an `accepted` decision's `reopen_triggers`.
   3. **Duplication & Untested-Guard Slice:** On changed source files, check diff hunks for newly copy-pasted `>= 12`-line blocks across siblings, orphaned `_private` helpers or unused imports introduced by refactoring, and run `rule0 test-audit --repo-root . --check-diff --base-ref <base>` (add `--mutate-diff --max-mutants 25` on focused feature/bug PRs).
+
+**Presumption-of-Guilt & Falsification Framing (Do Not Scan Passively):**
+- Assume a latent `P0`/`P1` defect exists in the diff and trace **backward** from concrete failure modes (timeout/signal/cancellation mid-callee, crash/partial state, concurrency/fork races, boundary/type/clock cliffs).
+- **2-Hop Boundary Pull:** Whenever the diff touches `signal`, `timeout`, `subprocess`, `multiprocessing`/`fork`, locks, or `except`, inspect outside the diff hunk to check raised/caught exception base classes (`BaseException` vs `Exception`), process-wide `signal.signal(...)` handlers, and direct callee `except` blocks.
+- **Proof-of-Breakage Gate:** Anchor every `P0`/`P1` finding to an exact causal execution trace (`Trigger -> File:Line A -> Propagation -> File:Line B -> Observable Failure`). Certifying `0` blocking findings is valid **only** alongside a concise **Disproved Attack Hypotheses** list citing the exact `file:line` defenses that defeated each attack.
 
 Audit specifically for:
 1. Safety, supervisor, pipeline, or schema bypasses and fail-open error handlers

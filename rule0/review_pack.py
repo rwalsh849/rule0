@@ -39,11 +39,13 @@ if __package__ in (None, ""):
 from rule0._guard_test_mutation import DEFAULT_MAX_MUTANTS
 from rule0._review_cold_audit import (
     build_cold_audit_attestation,
+    build_cold_audit_brief,
     evaluate_cold_audit_gate,
     evaluate_cold_audit_oscillation,
     load_cold_audit_attestation_file,
     normalize_base_ref_branch,
     parse_round_counts_arg,
+    render_cold_audit_brief_markdown,
     validate_cold_audit_attestation,
 )
 from rule0._review_pillars import (
@@ -79,6 +81,7 @@ from rule0.plugins import PluginLoadError, run_plugin_review_pack
 
 __all__ = [
     "build_cold_audit_attestation",
+    "build_cold_audit_brief",
     "build_parser",
     "build_review_receipt",
     "compute_commit_range_diff_sha256",
@@ -89,6 +92,7 @@ __all__ = [
     "evaluate_cold_audit_oscillation",
     "extract_receipt_payload_from_text",
     "main",
+    "render_cold_audit_brief_markdown",
     "render_review_receipt_markdown",
     "validate_cold_audit_attestation",
     "validate_review_receipt_schema",
@@ -1233,6 +1237,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=2,
         help="With --check-cold-audit-oscillation, consecutive non-decreasing transitions before triggering circuit-breaker (default: 2)",
     )
+    parser.add_argument(
+        "--cold-audit-brief",
+        action="store_true",
+        help="Emit a deterministic, diff-tailored Presumption-of-Guilt Cold-Audit Brief (Markdown or --json) and exit",
+    )
     return parser
 
 
@@ -1288,6 +1297,37 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(f"[ColdAuditOscillation] {tag}: rounds=[{seq}]{reasons_txt}")
             print(f"  Recommendation: {osc['recommendation']}")
         return 1 if osc["triggered"] else 0
+
+    if args.cold_audit_brief:
+        try:
+            cfg = load_config(root, config_path=Path(args.config) if args.config else None)
+            out_path = (
+                (Path(args.output).resolve() if Path(args.output).is_absolute() else (root / args.output).resolve())
+                if args.output
+                else None
+            )
+            brief = build_cold_audit_brief(
+                root,
+                base_ref=args.base_ref,
+                config=cfg,
+                allow_dirty=bool(args.allow_dirty),
+                output_path=out_path,
+            )
+            rendered_brief = (
+                json.dumps({"ok": True, **brief}, indent=2, sort_keys=True, ensure_ascii=True, allow_nan=False) + "\n"
+                if emit_json
+                else str(brief["prompt_markdown"])
+            )
+            if out_path is not None:
+                _atomic_write_text(out_path, rendered_brief)
+        except (ConfigError, FileNotFoundError, ValueError, OSError) as exc:
+            if emit_json:
+                print(json.dumps({"ok": False, "repo_root": str(root), "error": str(exc)}, indent=2, allow_nan=False))
+            else:
+                print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
+        print(rendered_brief, end="" if rendered_brief.endswith("\n") else "\n")
+        return 0
 
     if args.record_cold_audit is not None:
         try:

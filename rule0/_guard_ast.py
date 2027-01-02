@@ -7,6 +7,7 @@ and under `rule0.max_module_lines`.
 from __future__ import annotations
 
 import ast
+import builtins
 from pathlib import Path
 import re
 from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Set, Tuple
@@ -729,6 +730,7 @@ def scan_python_file(
     nan_equalities: List[Dict[str, Any]] = []
     non_atomic_state_writes: List[Dict[str, Any]] = []
     unsafe_path_strips: List[Dict[str, Any]] = []
+    signal_handler_exceptions: List[Dict[str, Any]] = []
     magic_numbers: List[Dict[str, Any]] = []
     unguarded_env_casts: List[Dict[str, Any]] = []
 
@@ -955,6 +957,14 @@ def scan_python_file(
                 {"file": rel_posix, "line": node.lineno, "method": node.func.attr, "chars": node.args[0].value}
             )
 
+    if r0.check_signal_handler_base_exception:
+        signal_handler_exceptions = scan_signal_handler_base_exceptions(
+            tree,
+            lines=lines,
+            rel_posix=rel_posix,
+            parent_map=parent_map,
+        )
+
     if in_strict_src and r0.check_magic_numbers_in_diff:
         magic_numbers, unguarded_env_casts = _scan_magic_numbers_and_env_casts(
             tree,
@@ -999,6 +1009,7 @@ def scan_python_file(
         "nan_equalities": nan_equalities,
         "non_atomic_state_writes": non_atomic_state_writes,
         "unsafe_path_strips": unsafe_path_strips,
+        "signal_handler_exceptions": signal_handler_exceptions,
         "magic_numbers": magic_numbers,
         "unguarded_env_casts": unguarded_env_casts,
         "function_complexity": function_complexity,
@@ -1498,3 +1509,371 @@ def format_function_complexity_violation(item: Mapping[str, Any], *, prefix: str
         else "decompose into cohesive helpers or a simpler structural pattern"
     )
     return f"{prefix} {item['file']}:{item['line']} `{item['func']}()` exceeds complexity ceiling ({detail}; {hint})"
+
+
+def _collect_signal_aliases(tree: ast.AST) -> Tuple[Set[str], Set[str], Set[str], Set[str]]:
+    """Collect aliases for `signal`, `signal.signal`, `functools`, and `functools.partial`."""
+    sig_mod_aliases: Set[str] = set()
+    sig_fn_aliases: Set[str] = set()
+    ft_mod_aliases: Set[str] = set()
+    partial_fn_aliases: Set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "signal":
+                    sig_mod_aliases.add(alias.asname or "signal")
+                elif alias.name == "functools":
+                    ft_mod_aliases.add(alias.asname or "functools")
+        elif isinstance(node, ast.ImportFrom) and node.level == 0:
+            if node.module == "signal":
+                for alias in node.names:
+                    if alias.name == "signal":
+                        sig_fn_aliases.add(alias.asname or "signal")
+            elif node.module == "functools":
+                for alias in node.names:
+                    if alias.name == "partial":
+                        partial_fn_aliases.add(alias.asname or "partial")
+    return sig_mod_aliases, sig_fn_aliases, ft_mod_aliases, partial_fn_aliases
+
+
+def _is_partial_call(
+    node: ast.Call,
+    ft_mod_aliases: Set[str],
+    partial_fn_aliases: Set[str],
+) -> bool:
+    if isinstance(node.func, ast.Name) and node.func.id in partial_fn_aliases:
+        return True
+    if (
+        isinstance(node.func, ast.Attribute)
+        and node.func.attr == "partial"
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id in ft_mod_aliases
+    ):
+        return True
+    return False
+
+
+def _is_signal_register_call(
+    node: ast.Call,
+    signal_mod_aliases: Set[str],
+    signal_fn_aliases: Set[str],
+) -> bool:
+    if isinstance(node.func, ast.Name) and node.func.id in signal_fn_aliases:
+        return True
+    if (
+        isinstance(node.func, ast.Attribute)
+        and node.func.attr == "signal"
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id in signal_mod_aliases
+    ):
+        return True
+    return False
+
+
+def _collect_scope_func_defs(stmts: Sequence[ast.stmt]) -> Dict[str, List[ast.FunctionDef | ast.AsyncFunctionDef]]:
+    """Collect function defs in the current lexical scope (including inside if/try/with/loops) without entering nested defs/classes."""
+    found: Dict[str, List[ast.FunctionDef | ast.AsyncFunctionDef]] = {}
+    stack: List[ast.AST] = list(reversed(stmts))
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            found.setdefault(cur.name, []).append(cur)
+            continue
+        if isinstance(cur, ast.ClassDef):
+            continue
+        for child in reversed(list(ast.iter_child_nodes(cur))):
+            if isinstance(child, (ast.stmt, ast.excepthandler, ast.match_case)):
+                stack.append(child)
+    return found
+
+
+def _collect_scope_class_defs(stmts: Sequence[ast.stmt]) -> Dict[str, List[ast.ClassDef]]:
+    """Collect class defs in the current lexical scope without descending into nested defs/classes."""
+    found: Dict[str, List[ast.ClassDef]] = {}
+    stack: List[ast.AST] = list(reversed(stmts))
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, ast.ClassDef):
+            found.setdefault(cur.name, []).append(cur)
+            continue
+        if isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for child in reversed(list(ast.iter_child_nodes(cur))):
+            if isinstance(child, (ast.stmt, ast.excepthandler, ast.match_case)):
+                stack.append(child)
+    return found
+
+
+def _resolve_enclosing_scopes(node: ast.AST, parent_map: Mapping[ast.AST, ast.AST]) -> List[ast.AST]:
+    scopes: List[ast.AST] = []
+    cur: Optional[ast.AST] = node
+    while cur is not None:
+        cur = parent_map.get(cur)
+        if isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Module)):
+            scopes.append(cur)
+    return scopes
+
+
+def _resolve_legb_scopes(
+    node: ast.AST,
+    parent_map: Mapping[ast.AST, ast.AST],
+    *,
+    include_self: bool = False,
+) -> List[ast.AST]:
+    """Return Python LEGB lexical scopes (functions + module, skipping enclosing `ClassDef` bodies)."""
+    scopes: List[ast.AST] = []
+    if include_self and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Module)):
+        scopes.append(node)
+    for sc in _resolve_enclosing_scopes(node, parent_map):
+        if not isinstance(sc, ast.ClassDef):
+            scopes.append(sc)
+    return scopes
+
+
+def _pick_nearest_def(
+    defs: Sequence[ast.FunctionDef | ast.AsyncFunctionDef],
+    before_line: int,
+) -> ast.FunctionDef | ast.AsyncFunctionDef:
+    prior = [d for d in defs if d.lineno <= before_line]
+    return prior[-1] if prior else defs[-1]
+
+
+def _resolve_signal_handler_def(
+    handler_expr: ast.AST,
+    call_node: ast.Call,
+    parent_map: Mapping[ast.AST, ast.AST],
+    scope_fn_cache: Dict[ast.AST, Dict[str, List[ast.FunctionDef | ast.AsyncFunctionDef]]],
+    ft_mod_aliases: Set[str],
+    partial_fn_aliases: Set[str],
+) -> Optional[ast.FunctionDef | ast.AsyncFunctionDef]:
+    target = handler_expr
+    if isinstance(target, ast.Call) and _is_partial_call(target, ft_mod_aliases, partial_fn_aliases) and target.args:
+        target = target.args[0]
+
+    scopes = _resolve_enclosing_scopes(call_node, parent_map)
+    if isinstance(target, ast.Name):
+        fn_name = target.id
+        for sc in scopes:
+            if isinstance(sc, ast.ClassDef):
+                continue
+            fn_map = scope_fn_cache.get(sc)
+            if fn_map is None:
+                fn_map = _collect_scope_func_defs(getattr(sc, "body", ()))
+                scope_fn_cache[sc] = fn_map
+            if fn_name in fn_map:
+                return _pick_nearest_def(fn_map[fn_name], call_node.lineno)
+        return None
+
+    if (
+        isinstance(target, ast.Attribute)
+        and isinstance(target.value, ast.Name)
+        and target.value.id in ("self", "cls")
+    ):
+        method_name = target.attr
+        for sc in scopes:
+            if isinstance(sc, ast.ClassDef):
+                fn_map = scope_fn_cache.get(sc)
+                if fn_map is None:
+                    fn_map = _collect_scope_func_defs(sc.body)
+                    scope_fn_cache[sc] = fn_map
+                if method_name in fn_map:
+                    return _pick_nearest_def(fn_map[method_name], call_node.lineno)
+                break
+    return None
+
+
+def _classify_exception_name(
+    exc_name: str,
+    *,
+    lookup_scopes: Sequence[ast.AST],
+    parent_map: Mapping[ast.AST, ast.AST],
+    scope_cls_cache: Dict[ast.AST, Dict[str, List[ast.ClassDef]]],
+    module_classes: Mapping[str, List[ast.ClassDef]],
+    visited: Optional[Set[str]] = None,
+) -> Tuple[str, List[int]]:
+    """Return ``('exception' | 'base_exception' | 'unknown', def_linenos)`` for an exception symbol."""
+    seen = set(visited) if visited is not None else set()
+    clean = exc_name.strip()
+    if not clean or clean in seen:
+        return "unknown", []
+    seen.add(clean)
+
+    bare = clean
+    is_builtin_qualified = False
+    for pref in ("builtins.", "__builtins__."):
+        if clean.startswith(pref):
+            bare = clean[len(pref) :]
+            is_builtin_qualified = True
+            break
+
+    if not is_builtin_qualified and "." not in clean:
+        cls_def: Optional[ast.ClassDef] = None
+        for sc in lookup_scopes:
+            if isinstance(sc, ast.ClassDef):
+                continue
+            cls_map = scope_cls_cache.get(sc)
+            if cls_map is None:
+                cls_map = _collect_scope_class_defs(getattr(sc, "body", ()))
+                scope_cls_cache[sc] = cls_map
+            if bare in cls_map:
+                cls_def = cls_map[bare][-1]
+                break
+        if cls_def is None and bare in module_classes:
+            cls_def = module_classes[bare][-1]
+        if cls_def is not None:
+            base_scopes = _resolve_legb_scopes(cls_def, parent_map, include_self=False)
+            saw_base_exc = False
+            exc_chain_lines: List[int] = []
+            for base_expr in cls_def.bases:
+                base_name = _dotted_expr_name(base_expr)
+                if not base_name:
+                    continue
+                kind, anc_lines = _classify_exception_name(
+                    base_name,
+                    lookup_scopes=base_scopes,
+                    parent_map=parent_map,
+                    scope_cls_cache=scope_cls_cache,
+                    module_classes=module_classes,
+                    visited=seen,
+                )
+                if kind == "exception":
+                    b_start = getattr(base_expr, "lineno", cls_def.lineno)
+                    b_end = getattr(base_expr, "end_lineno", None) or b_start
+                    for ln in (cls_def.lineno, *range(b_start, b_end + 1), *anc_lines):
+                        if ln not in exc_chain_lines:
+                            exc_chain_lines.append(ln)
+                elif kind == "base_exception":
+                    saw_base_exc = True
+            if exc_chain_lines:
+                return "exception", exc_chain_lines
+            return ("base_exception" if saw_base_exc else "unknown"), [cls_def.lineno]
+
+    if is_builtin_qualified or "." not in clean:
+        builtin_obj = getattr(builtins, bare, None)
+        if isinstance(builtin_obj, type):
+            if issubclass(builtin_obj, Exception):
+                return "exception", []
+            if issubclass(builtin_obj, BaseException):
+                return "base_exception", []
+
+    return "unknown", []
+
+
+def scan_signal_handler_base_exceptions(
+    tree: ast.AST,
+    *,
+    lines: Sequence[str],
+    rel_posix: str,
+    parent_map: Optional[Mapping[ast.AST, ast.AST]] = None,
+) -> List[Dict[str, Any]]:
+    """Flag `signal.signal(...)` handlers that raise `Exception` subclasses instead of `BaseException`."""
+    signal_mod_aliases, signal_fn_aliases, ft_mod_aliases, partial_fn_aliases = _collect_signal_aliases(tree)
+    if not signal_mod_aliases and not signal_fn_aliases:
+        return []
+
+    eff_parents: Mapping[ast.AST, ast.AST]
+    if parent_map is not None:
+        eff_parents = parent_map
+    else:
+        built: Dict[ast.AST, ast.AST] = {}
+        for pnode in ast.walk(tree):
+            for child in ast.iter_child_nodes(pnode):
+                built[child] = pnode
+        eff_parents = built
+
+    module_classes = _collect_scope_class_defs(getattr(tree, "body", ()))
+    scope_fn_cache: Dict[ast.AST, Dict[str, List[ast.FunctionDef | ast.AsyncFunctionDef]]] = {}
+    scope_cls_cache: Dict[ast.AST, Dict[str, List[ast.ClassDef]]] = {}
+
+    findings_by_key: Dict[Tuple[int, str], Dict[str, Any]] = {}
+
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        if not _is_signal_register_call(node, signal_mod_aliases, signal_fn_aliases):
+            continue
+        handler_expr: Optional[ast.AST] = None
+        if len(node.args) >= 2:
+            handler_expr = node.args[1]
+        else:
+            for kw in node.keywords:
+                if kw.arg == "handler":
+                    handler_expr = kw.value
+                    break
+        if handler_expr is None:
+            continue
+
+        handler_def = _resolve_signal_handler_def(
+            handler_expr,
+            node,
+            eff_parents,
+            scope_fn_cache,
+            ft_mod_aliases,
+            partial_fn_aliases,
+        )
+        if handler_def is None:
+            continue
+        handler_legb_scopes = _resolve_legb_scopes(handler_def, eff_parents, include_self=True)
+
+        for inner in _walk_no_nested_defs(handler_def.body):
+            if not isinstance(inner, ast.Raise) or inner.exc is None:
+                continue
+            exc_target = inner.exc.func if isinstance(inner.exc, ast.Call) else inner.exc
+            exc_name = _dotted_expr_name(exc_target)
+            if not exc_name:
+                continue
+            kind, exc_def_lines = _classify_exception_name(
+                exc_name,
+                lookup_scopes=handler_legb_scopes,
+                parent_map=eff_parents,
+                scope_cls_cache=scope_cls_cache,
+                module_classes=module_classes,
+            )
+            if kind != "exception":
+                continue
+            reg_end = getattr(node, "end_lineno", None) or node.lineno
+            reg_span = list(range(node.lineno, reg_end + 1))
+            raise_end = getattr(inner, "end_lineno", None) or inner.lineno
+            raise_span = list(range(inner.lineno, raise_end + 1))
+            extra_lns = [*raise_span, *reg_span, handler_def.lineno, *exc_def_lines]
+            if has_rule0_ok(lines, inner.lineno, extra_lns):
+                continue
+            dedup_key = (inner.lineno, exc_name)
+            existing = findings_by_key.get(dedup_key)
+            if existing is not None:
+                for rln in reg_span:
+                    if rln not in existing["reg_lines"]:
+                        existing["reg_lines"].append(rln)
+                existing["reg_lines"].sort()
+                existing["reg_line"] = existing["reg_lines"][0]
+                continue
+            findings_by_key[dedup_key] = {
+                "file": rel_posix,
+                "line": inner.lineno,
+                "end_line": raise_end,
+                "reg_line": node.lineno,
+                "reg_lines": reg_span,
+                "handler_line": handler_def.lineno,
+                "exc_def_line": exc_def_lines[0] if exc_def_lines else None,
+                "exc_def_lines": list(exc_def_lines),
+                "handler": handler_def.name,
+                "exception": exc_name,
+            }
+
+    findings = list(findings_by_key.values())
+    findings.sort(key=lambda item: (int(item["line"]), str(item["exception"])))
+    return findings
+
+
+def format_signal_handler_exception_violation(
+    item: Mapping[str, Any],
+    *,
+    prefix: str = "[SignalHandlerException]",
+) -> str:
+    """Format a deterministic signal-handler `Exception` inheritance violation message."""
+    return (
+        f"{prefix} {item['file']}:{item['line']} signal handler `{item['handler']}()` "
+        f"(registered at line {item['reg_line']}) raises `{item['exception']}` which inherits from "
+        f"`Exception` and can be swallowed by callee/forked-worker `except Exception:` handlers — "
+        f"inherit from `BaseException` instead (or annotate `# rule0-ok:`)"
+    )
