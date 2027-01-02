@@ -551,6 +551,7 @@
         "375",
         "38",
         "39",
+        "395",
         "397",
         "4",
         "400",
@@ -574,6 +575,7 @@
         "tests/test_complexity_and_oscillation.py::TestFunctionComplexityGuardDualProfile::test_cyclomatic_complexity_excludes_nested_defs_and_counts_match_cases",
         "tests/test_complexity_and_oscillation.py::TestFunctionComplexityGuardDualProfile::test_profile_a_guard_module_stricter_ceiling_and_rule0_ok_exemption",
         "tests/test_complexity_and_oscillation.py::TestFunctionComplexityGuardDualProfile::test_profile_b_monorepo_ratchet_locked_clean_paths_and_diff_check",
+        "tests/test_guard.py::TestRule0GuardDualProfile::test_dual_profile_hardcoded_path_ignores_url_routes_and_keeps_os_paths_395",
         "tests/test_zero_config_and_tier2_outputs.py::TestZeroConfigOnboardingWedge::test_profile_a_and_b_zero_config_diff_and_verify_without_manifest"
       ]
     },
@@ -698,7 +700,7 @@
     "spec/contracts/CONTRACT-005-sdid-frontmatter-and-defrag.md"
   ],
   "coverage": {
-    "issue_count": 70,
+    "issue_count": 71,
     "issues": {
       "124": {
         "capabilities": [
@@ -1122,6 +1124,12 @@
         ],
         "decisions": []
       },
+      "395": {
+        "capabilities": [
+          "CAP-002"
+        ],
+        "decisions": []
+      },
       "397": {
         "capabilities": [
           "CAP-002"
@@ -1336,6 +1344,7 @@
       "385",
       "39",
       "390",
+      "395",
       "397",
       "399",
       "4",
