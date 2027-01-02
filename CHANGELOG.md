@@ -2,6 +2,20 @@
 
 All notable changes to `rule0` are documented here. Consumer repositories should pin explicit tags or commit SHAs before upgrading.
 
+## 2.9.0 (2027-01-01)
+
+Minor security release introducing a default-on, fail-closed **Public-Repo PR Author & Head-SHA TOCTOU Guard** (`PublicPrAuthorGuard`) across `gh pr` / `gh api` / `git fetch|pull` PR commands and hardened POSIX shell lexing (`#405`, PR #406).
+
+### Added & Hardened
+- **Public-Repo PR Author & Head-SHA TOCTOU Guard (`rule0/_guard_pr_author.py`, `rule0/_guard_pr_shell.py`, `rule0/_config_models.py`, `rule0/config.py`, `rule0/guard.py`, `spec/schemas/rule0_config.schema.json`, `spec/contracts/CONTRACT-004-hook-protocols.md`, `standards/GITHUB_WORKFLOW.md`, `tests/test_public_pr_author_guard.py`, `tests/test_conformance.py` — `#405`, PR #406):**
+  - Added typed config fields `rule0.enforce_public_pr_author_guard` (`bool`, default `true`) and `rule0.trusted_pr_authors` (`tuple[str, ...]`, default `()`) with strict GitHub login validation and schema/conformance coverage.
+  - Added fail-closed `PreToolUse` enforcement (`[PublicPrAuthorGuard]`) guarding `gh pr view|diff|checkout|merge|review|comment|edit|close|reopen|ready|checks`, `gh pr list` (requiring `--author @me` or a trusted author), `gh api` PR endpoints, and `git fetch|pull` targeting `refs/pull/*` or dynamic PR refmaps/configs on `PUBLIC` GitHub repositories.
+  - Enforced `--match-head-commit <40-hex-sha>` TOCTOU protection on `gh pr merge` targeting public repositories, verified PR author and same-repo head branch invariants, and added hardened POSIX shell lexing (`rule0/_guard_pr_shell.py`) to fail closed on dynamic substitutions, `xargs`, and shell bypasses.
+
+### Upgrade Notes
+- **New default-ON security behavior (`2.8.0` → `2.9.0`):** On `PUBLIC` GitHub repositories, `PreToolUse` shell hooks now enforce `[PublicPrAuthorGuard]` by default: PR read/write/checkout/merge commands require the PR author to be the repository owner (`OWNER`) or listed in `rule0.trusted_pr_authors`, `gh pr list` requires `--author @me` (or a trusted author), and `gh pr merge` requires `--match-head-commit <sha>`. Set `"rule0": {"enforce_public_pr_author_guard": false}` in `.agents/rule0.json` to opt out. Private/internal repositories are unaffected.
+- **Recommended upgrade command:** `pip install -U "rule0==2.9.0" && rule0 sync --repo-root . --show-upgrade-notes` (companion trio: `rule0==2.9.0`, `rule0-sdid==0.19.0`, `rule0-poweruser==0.4.0`).
+
 ## 2.8.0 (2026-12-31)
 
 Minor feature release introducing opt-in Python per-function complexity ceilings, a Mode B cold-audit `P1`-oscillation circuit-breaker, `risk_tier`/`receipt_sha256` reusable workflow outputs for two-layer Tier-2 semantic review gating, a zero-config single-command + 10-line GitHub Action onboarding wedge, and explicit Python-deep core scoping (`#396`–`#401`, PR #402, PR #403), hardened via Pre-Release Tier-2 Zero-Context Cold Audit.
